@@ -75,6 +75,22 @@ it("shows one itemized half-month statement from payroll and SO reconciliation",
       requiresScreenshot: true,
     },
   ];
+  data.reports = [
+    {
+      id: "rep-classin-lesson",
+      lessonId: "classin-lesson",
+      studentId: data.lessons[0].studentId,
+      teacherId: teacher.id,
+      date: "2026-10-28",
+      material: data.lessons[0].material,
+      from: "P1",
+      to: "P4",
+      rating: 5,
+      comment: "Completed",
+      suggestedLevel: "",
+      screenshot: "data:image/png;base64,YQ==",
+    },
+  ];
   function provider() {
     return {
       data,

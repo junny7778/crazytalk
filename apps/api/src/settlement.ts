@@ -2,6 +2,11 @@ import { database, lockBusiness, readState, writeState } from "./store";
 import { configureBusinessClock } from "../../../packages/shared/src/model";
 import { transition } from "../../../packages/shared/src/domain";
 import { autoSettleLessons } from "../../../packages/shared/src/autoLessonSettlement";
+import { scanMissingCheckInAlerts } from "../../../packages/shared/src/checkIn";
+import { hasPostClassPhoto, requiresPostClassPhoto } from "../../../packages/shared/src/lessonAttendance";
+import { rulesForPeriod } from "../../../packages/shared/src/halfMonthPayroll";
+import { endTime } from "../../../packages/shared/src/seed";
+
 export async function settleCompletedLessons() {
   return database.$transaction(
     async (tx) => {
@@ -47,7 +52,34 @@ export async function settleCompletedLessons() {
           }).data;
         }
       }
-      const after = autoSettleLessons(updated);
+      let after = scanMissingCheckInAlerts(autoSettleLessons(updated, now), now);
+      const cancelMinutes = rulesForPeriod(after).studentCancelMinutes;
+      for (const lesson of after.lessons) {
+        if (!requiresPostClassPhoto(lesson, cancelMinutes)) continue;
+        if (hasPostClassPhoto(after.reports, lesson.id)) continue;
+        const endMs = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) + lesson.duration * 60_000;
+        if (now < endMs + 2 * 60 * 60_000) continue;
+        const relatedId = `missing-photo:${lesson.id}`;
+        if (after.teacherMessages?.some((m) => m.relatedId === relatedId)) continue;
+        const studentName = after.students.find((s) => s.id === lesson.studentId)?.name || "";
+        after = {
+          ...after,
+          teacherMessages: [
+            {
+              id: `msg:${relatedId}`,
+              teacherId: lesson.teacherId,
+              category: "academic",
+              title: "课后传图提醒 / Post-Class Photo Reminder",
+              body: `${lesson.date} ${lesson.time}-${endTime(lesson.time, lesson.duration)} ${studentName} 尚未上传教材进度图片，请尽快补传。`,
+              createdAt: new Date(now).toISOString(),
+              targetPath: `/lessons/${lesson.id}/close`,
+              relatedId,
+              createdBy: "系统提醒",
+            },
+            ...(after.teacherMessages ?? []),
+          ],
+        };
+      }
       if (after !== before) await writeState(tx, after, before);
     },
     { timeout: 30000 },

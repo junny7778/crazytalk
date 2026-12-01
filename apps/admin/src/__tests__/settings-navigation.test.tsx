@@ -378,8 +378,9 @@ describe("角色详情权限与删除约束", () => {
               role.name === "专项验证角色" &&
               role.permissions.includes("student.view") &&
               role.permissions.includes("credit.add") &&
+              role.permissions.includes("lesson.waive_extra") &&
               role.permissions.includes("dashboard.overview") &&
-              role.permissions.length === 13,
+              role.permissions.length === 14,
           ),
       ).toBe(true),
     );

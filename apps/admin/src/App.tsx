@@ -177,6 +177,12 @@ export default function App() {
   const feedbackCount = data.feedback.filter(
     (f) => f.status !== "已完成",
   ).length;
+  const missedCheckIns = (data.teacherCheckIns ?? []).filter(
+    (item) =>
+      item.status === "missed" &&
+      !item.resolvedAt &&
+      (roleId === "admin" || !accountId || item.alertRecipientIds.includes(accountId)),
+  );
   const settingVisible = [
     "account.manage",
     "role.manage",
@@ -341,7 +347,7 @@ export default function App() {
                 onClick={() => setNotifications(true)}
               >
                 <Bell size={18} />
-                <i />
+                {(missedCheckIns.length > 0 || data.lessons.some(hasSyncIssue) || data.lessons.some(l => l.attendanceMessages?.老师 || l.attendanceMessages?.学员)) && <i />}
               </button>
             )}
             {!isSettings && settingVisible && (
@@ -606,6 +612,51 @@ export default function App() {
         width={420}
       >
         <div className="stack">
+          {missedCheckIns.map((chk) => {
+            const teacher = data.teachers.find((t) => t.id === chk.teacherId);
+            const firstLesson = data.lessons.find((l) => l.id === chk.firstLessonId);
+            const student = firstLesson
+              ? data.students.find((s) => s.id === firstLesson.studentId)
+              : undefined;
+            return (
+              <div className="inset" key={chk.id}>
+                <strong>老师未上班打卡提醒</strong>
+                <p>
+                  {teacher?.name || chk.teacherId} · {chk.date} 首课{" "}
+                  {chk.firstLessonStart}–{chk.firstLessonEnd}
+                  {student ? `（学员 ${student.name}）` : ""}
+                </p>
+                {chk.alertSentAt && (
+                  <small className="muted">
+                    提醒时间：{chk.alertSentAt.slice(0, 16).replace("T", " ")}
+                  </small>
+                )}
+                <div className="row" style={{ marginTop: 8 }}>
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      navigate(`/teachers/${chk.teacherId}`);
+                      setNotifications(false);
+                    }}
+                  >
+                    查看老师
+                  </Button>
+                  {firstLesson && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        navigate(`/lessons?lesson=${encodeURIComponent(firstLesson.id)}`);
+                        setNotifications(false);
+                      }}
+                    >
+                      查看首节课
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
           {can("lesson.view") && data.lessons.flatMap(l => (["学员","老师"] as const).flatMap(person => {
             const at = l.attendanceMessages?.[person];
             if (!at || !(roleId === "admin" || roleId === (person === "老师" ? "tm" : "ops"))) return [];

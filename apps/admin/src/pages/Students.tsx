@@ -19,7 +19,6 @@ import {
   type Student,
   type Lesson,
   canChangeStudentLesson,
-  teacherName,
   DEMO_TODAY,
   getStudentSummary,
   addDays,
@@ -29,7 +28,6 @@ import {
   Badge,
   Button,
   Panel,
-  Modal,
   PageHeader,
   SearchInput,
   EmptyState,
@@ -124,8 +122,11 @@ export default function Students() {
   const requestedPage = Math.max(1, Number(params.get("page")) || 1);
   const [quick, setQuick] = useState<string | null>(null);
   const [visitId, setVisitId] = useState<string | null>(null);
-  const [pickId, setPickId] = useState<string | null>(null);
-  const [cancelId, setCancelId] = useState<string | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<{
+    studentId: string;
+    lessonId?: string;
+    candidateLessonIds: string[];
+  } | null>(null);
   const canCancel = can("student.reschedule");
   const canVisit = can("student.edit");
   const cancellable = useMemo(() => {
@@ -142,7 +143,6 @@ export default function Students() {
     return grouped;
   }, [data.students, data.lessons]);
   const visitStudent = data.students.find(s => s.id === visitId);
-  const pickStudent = data.students.find(s => s.id === pickId);
   const [newOpen, setNew] = useState(false);
   const [importOpen, setImport] = useState(false);
   const [sort, setSort] = useState<SortingState>([]);
@@ -453,7 +453,11 @@ export default function Students() {
             </Button>
             {canCancel && <span title={lessons.length ? undefined : unavailable}>
               <Button size="xs" variant="ghost" disabled={!lessons.length}
-                onClick={() => lessons.length === 1 ? setCancelId(lessons[0].id) : setPickId(student.id)}>
+                onClick={() => setCancelTarget({
+                  studentId: student.id,
+                  lessonId: lessons.length === 1 ? lessons[0].id : undefined,
+                  candidateLessonIds: lessons.map((item) => item.id),
+                })}>
                 取消课
               </Button>
             </span>}
@@ -694,16 +698,15 @@ export default function Students() {
         )}
       </Panel>
       {canVisit && visitStudent && <StudentActionModal key={visitStudent.id} student={visitStudent} action="visit" onClose={() => setVisitId(null)} />}
-      {canCancel && pickStudent && <Modal open title="选择要取消的课程" description={pickStudent.name} onClose={() => setPickId(null)}>
-        <div className="stack">
-          {(cancellable.get(pickStudent.id) ?? []).map(lesson =>
-            <Button key={lesson.id} onClick={() => { setPickId(null); setCancelId(lesson.id); }}>
-              {lesson.date} {lesson.time} · {teacherName(data, lesson.teacherId)}
-            </Button>)}
-          {!cancellable.has(pickStudent.id) && <p>暂无可取消的课程</p>}
-        </div>
-      </Modal>}
-      {canCancel && cancelId && <StudentLessonDrawer lessonId={cancelId} cancelDirectly onClose={() => setCancelId(null)} />}
+      {canCancel && cancelTarget && (
+        <StudentLessonDrawer
+          lessonId={cancelTarget.lessonId ?? null}
+          studentId={cancelTarget.studentId}
+          candidateLessonIds={cancelTarget.candidateLessonIds}
+          cancelDirectly
+          onClose={() => setCancelTarget(null)}
+        />
+      )}
       <StudentQuickView id={quick} onClose={() => setQuick(null)} />
       <NewStudentModal open={newOpen} onClose={() => setNew(false)} />
       {creditStudent && (

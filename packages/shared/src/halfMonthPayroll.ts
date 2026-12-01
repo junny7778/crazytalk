@@ -390,7 +390,7 @@ function calculateStatement(
     const basis = data.lessonPayBasis?.[l.id];
     const rules = basis?.rules ?? rulesAt(data, completedAt(l));
     const outcome = lessonAttendanceForPay(l, rules.lateLimit);
-    const blocker = lessonAttendanceBlocker(l, now);
+    const blocker = lessonAttendanceBlocker(l, now, data.reports, rules.studentCancelMinutes);
     if (blocker) {
       const row = add(blocker.category, "lesson-review:" + l.id, l.date, blocker.title, blocker.detail, l.id);
       row.lessonId = l.id;
@@ -838,11 +838,19 @@ function calculateStatement(
       for (const lesson of candidates.filter(
         (l) => l.studentId === studentId,
       )) {
+        const candidateRules =
+          data.lessonPayBasis?.[lesson.id]?.rules ??
+          rulesAt(data, completedAt(lesson));
         const result = lessonAttendanceForPay(
           lesson,
-          (data.lessonPayBasis?.[lesson.id]?.rules ?? rulesAt(data, completedAt(lesson))).lateLimit,
+          candidateRules.lateLimit,
         );
-        const blocker = lessonAttendanceBlocker(lesson, now);
+        const blocker = lessonAttendanceBlocker(
+          lesson,
+          now,
+          data.reports,
+          candidateRules.studentCancelMinutes,
+        );
         if (!blocker && result.completed) {
           lastCompleted = lesson;
           possibleOwners.add(lesson.teacherId);

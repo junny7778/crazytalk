@@ -5,10 +5,12 @@ import {
   permissionGroups,
   superAdminRole,
 } from "./model";
+import { operationsNow } from "./clock";
+import { beijingDateString } from "./checkIn";
 import type { HalfMonthRecord } from "./halfMonthPayrollSchema";
 import { studentImportMatches } from "./domain";
 import { studentInScope } from "./organization";
-import { sharedBalanceGroup } from "./packageBalances";
+import { getStudentCancelEntitlement, sharedBalanceGroup } from "./packageBalances";
 import { withScopedReservations } from "./scheduleCredits";
 
 export type BusinessIdentity = {
@@ -92,6 +94,10 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "catalog.save": "basics.manage",
   "feedback-category.delete": "basics.manage",
   "rules.save": "rule.manage",
+  "announcement.save": "teacher.edit",
+  "announcement.delete": "teacher.edit",
+  "teacherMessage.send": "teacher.edit",
+  "trainingCourse.save": "training.edit",
 };
 export function assertCommandAccess(
   state: DemoState,
@@ -129,38 +135,28 @@ export function assertCommandAccess(
           throw new Error("只能为本人课程提交报告");
         return;
       }
-      case "leave.request":
-        if (command.leave.teacherId !== identity.teacherId)
-          throw new Error("只能登记本人请假");
+      case "checkin.submit":
+        if (command.teacherId !== identity.teacherId)
+          throw new Error("只能提交本人上班打卡");
         return;
-      case "teacher.save": {
-        const existing = state.teachers.find(
-          (item) => item.id === identity.teacherId,
-        );
-        if (!existing || command.teacher.id !== identity.teacherId)
-          throw new Error("只能修改本人时间");
-        if (existing.payMode === "OP")
-          throw new Error("OP 老师不可自助修改可上课时间，请联系教务调整");
-        if (command.scheduleEffectiveDate || command.clearPendingSchedule)
-          throw new Error("老师仅可编辑本人可上课时间");
-        const {
-          availability,
-          availabilityFrom,
-          availabilityNote,
-          availabilitySource,
-          ...submitted
-        } = command.teacher;
-        const {
-          availability: oldAvailability,
-          availabilityFrom: oldFrom,
-          availabilityNote: oldNote,
-          availabilitySource: oldSource,
-          ...original
-        } = existing;
-        if (JSON.stringify(submitted) !== JSON.stringify(original))
-          throw new Error("老师仅可编辑本人可上课时间");
+      case "teacherMessage.read": {
+        const msg = state.teacherMessages?.find((item) => item.id === command.id);
+        if (!msg || msg.teacherId !== identity.teacherId)
+          throw new Error("只能标记本人消息为已读");
         return;
       }
+      case "teacherMessage.readAll":
+        if (command.teacherId !== identity.teacherId)
+          throw new Error("只能操作本人收件箱");
+        return;
+      case "training.attempt.submit":
+        if (command.teacherId !== identity.teacherId)
+          throw new Error("只能提交本人培训测验");
+        return;
+      case "leave.request":
+        throw new Error("老师端暂不支持自助请假，请联系 TM 处理");
+      case "teacher.save":
+        throw new Error("可上课时间由教务维护，如需修改请联系 TM");
       case "language.set":
         return;
       default:
@@ -231,6 +227,41 @@ export function assertCommandAccess(
     checkStudent(
       state.lessons.find((item) => item.id === command.id)?.studentId,
     );
+  if (command.type === "lesson.cancel") {
+    const targetLesson = state.lessons.find((item) => item.id === command.id);
+    const wantsWaiver =
+      command.waiverMode === "entitlement" ||
+      command.waiverMode === "leader_override" ||
+      (command.waiverMode === undefined && Boolean(command.waived));
+    const isStudentLeave =
+      command.responsibility === "学员" &&
+      (command.kind === "学员请假" || !command.kind);
+    if (targetLesson && wantsWaiver && isStudentLeave) {
+      const cancelAt =
+        command.cancelledAt || new Date(operationsNow()).toISOString();
+      const leadMinutes =
+        (Date.parse(targetLesson.date + "T" + targetLesson.time + ":00+08:00") -
+          Date.parse(cancelAt)) /
+        60000;
+      if (Number.isFinite(leadMinutes) && leadMinutes < 180) {
+        const entitlement = getStudentCancelEntitlement(
+          state,
+          targetLesson.studentId,
+        );
+        if (command.waiverMode === "leader_override") {
+          if (!can("lesson.waive_extra"))
+            throw new Error("二次及以上免扣课时仅教务组长或管理员可特批");
+        } else if (entitlement.remaining <= 0) {
+          if (command.waiverMode === "entitlement")
+            throw new Error("当前学员没有可用的新购免扣权益");
+          if (!can("lesson.waive_extra"))
+            throw new Error(
+              "当前学员新购免扣权益已用完，二次及以上免扣需教务组长特批",
+            );
+        }
+      }
+    }
+  }
   if (command.type === "lesson.resolve")
     command.ids.forEach((id) =>
       checkStudent(state.lessons.find((item) => item.id === id)?.studentId),
@@ -516,6 +547,7 @@ export function scopeState(
   );
   const lessonIds = new Set(lessons.map((lesson) => lesson.id));
   const canSeePay = !teacherId && can("payroll.view") && can("field.pay_amount");
+  const todayBeijing = beijingDateString();
   const visible: DemoState = {
     ...state,
     students: state.students
@@ -647,6 +679,35 @@ export function scopeState(
       ),
     actions: state.actions.filter((item) => teacherIds.has(item.teacherId)),
     leaves: state.leaves.filter((item) => teacherIds.has(item.teacherId)),
+    teacherCheckIns: (state.teacherCheckIns ?? []).filter((item) =>
+      teacherId
+        ? item.teacherId === teacherId
+        : identity.roleId === "admin" ||
+          teacherIds.has(item.teacherId) ||
+          item.alertRecipientIds.includes(identity.accountId),
+    ),
+    announcements: (state.announcements ?? []).filter((item) =>
+      teacherId
+        ? item.active && (!item.expiresAt || item.expiresAt >= todayBeijing)
+        : true,
+    ),
+    teacherMessages: (state.teacherMessages ?? []).filter((item) =>
+      teacherId ? item.teacherId === teacherId : teacherIds.has(item.teacherId),
+    ),
+    trainingCourses: teacherId
+      ? (state.trainingCourses ?? [])
+          .filter((course) => course.active)
+          .map((course) => ({
+            ...course,
+            questions: course.questions.map((question) => ({
+              ...question,
+              answerIndices: [],
+            })),
+          }))
+      : (state.trainingCourses ?? []),
+    trainingAttempts: (state.trainingAttempts ?? []).filter((item) =>
+      teacherId ? item.teacherId === teacherId : teacherIds.has(item.teacherId),
+    ),
     roles: identity.roleId === "admin"
       ? [superAdminRole(), ...state.roles.filter((role) => role.id !== "admin")]
       : state.roles.filter(

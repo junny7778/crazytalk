@@ -1,6 +1,45 @@
 import { operationsNow } from "./clock";
-import type { Lesson } from "./model";
+import { canSubmitLessonReport, type DemoState, type Lesson, type Report } from "./model";
 export const cancellationAttendanceConflict = "课程已取消，但最终考勤显示师生均已到堂，请核实本节实际上课结果";
+
+export function lessonPayPeriod(date: string): string {
+  return `${date.slice(0, 7)}-${Number(date.slice(8, 10)) <= 15 ? 1 : 2}`;
+}
+
+export function hasPostClassPhoto(reports: Report[] | undefined, lessonId: string): boolean {
+  return Boolean(reports?.some((report) => report.lessonId === lessonId && Boolean(report.screenshot)));
+}
+
+export function requiresPostClassPhoto(
+  lesson: Lesson,
+  studentCancelMinutes = 30,
+): boolean {
+  if (!lesson.requiresScreenshot) return false;
+  if (lesson.status === "已取消" || lesson.status === "未开始" || lesson.status === "缺席") {
+    return false;
+  }
+  if (lesson.incident?.networkOutcome === "取消") return false;
+  if (
+    lesson.attendance === "老师缺席" ||
+    lesson.attendance === "学员缺席" ||
+    lesson.teacherAttendance?.includes("缺席") ||
+    lesson.studentAttendance?.includes("缺席") ||
+    isTeacherStudentAbsent(lesson, studentCancelMinutes)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function canEditReportInPayPeriod(state: DemoState, lesson: Lesson): boolean {
+  if (!canSubmitLessonReport(lesson)) return false;
+  const period = lessonPayPeriod(lesson.date);
+  const payrollRecord = state.halfMonthPayroll?.find(
+    (item) => item.teacherId === lesson.teacherId && item.period === period,
+  );
+  if (!payrollRecord) return true;
+  return payrollRecord.status !== "已确认" && payrollRecord.status !== "已发放";
+}
 export function bothAttendedInClassIn(lesson: Lesson): boolean {
   return !!(lesson.classInAttendanceReceived && !lesson.classInAttendanceIssue &&
     lesson.teacherIn && lesson.teacherOut && lesson.studentIn && lesson.studentOut &&
@@ -30,7 +69,12 @@ export function halfMonthLastDay(date: string) {
   return day <= 15 ? 15 : new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
-export function lessonAttendanceBlocker(l: Lesson, now: number):
+export function lessonAttendanceBlocker(
+  l: Lesson,
+  now: number,
+  reports?: Report[],
+  studentCancelMinutes = 30,
+):
   { category: "等待" | "待核"; title: string; detail: string; dataStatus?: "等待回传" | "数据缺失"; nextChangeAt?: number } | undefined {
   const start = Date.parse(l.date + "T" + l.time + ":00+08:00");
   const end = start + l.duration * 60000;
@@ -57,6 +101,19 @@ export function lessonAttendanceBlocker(l: Lesson, now: number):
   if (l.classInAttendanceReceived) {
     if (!hasFinalPayrollAttendance(l)) {
       return { category: "待核", title: "课程考勤待核", dataStatus: "数据缺失", detail: "数据缺失：请核实最终摘要中的双方考勤及老师异常分钟数" };
+    }
+    if (
+      reports &&
+      !l.incident &&
+      requiresPostClassPhoto(l, studentCancelMinutes) &&
+      !hasPostClassPhoto(reports, l.id)
+    ) {
+      return {
+        category: "待核",
+        title: "待老师下课打卡传图",
+        dataStatus: "数据缺失",
+        detail: "该节已正常授课但老师尚未上传教材进度图片，需老师补传后方可自动完课计薪",
+      };
     }
     return;
   }

@@ -15,9 +15,8 @@ import { DemoProvider } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
 import { demoRepository } from "../../../../packages/shared/src/repository";
 import App from "../App";
-import { CloseLesson } from "../../../teacher/src/screens";
-import zh from "../../../teacher/src/locales/zh";
-import { DEMO_TODAY, halfMonthStatement, type Report } from "@crazytalk/shared";
+import TeacherApp from "../../../teacher/src/App";
+import { DEMO_TODAY, halfMonthStatement } from "@crazytalk/shared";
 
 function mount(path: string) {
   return render(
@@ -81,37 +80,44 @@ describe("学员课程入口与人工确认", () => {
     );
     const beforeBalance = student.balance;
     const beforeStatus = student.status;
-    const save = vi.fn((report: Omit<Report, "id">) =>
-      demoRepository.execute({ type: "report.save", report }),
-    );
+    demoRepository.execute({ type: "language.set", language: "zh" });
     render(
-      <CloseLesson
-        lesson={lesson}
-        student={student}
-        existing={undefined}
-        t={(key) => zh[key]}
-        language="zh"
-        dateLabel={(date) => date}
-        onSave={save}
-      />,
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <DemoProvider>
+          <ToastProvider>
+            <MemoryRouter initialEntries={[`/lessons/${lesson.id}/close`]}>
+              <TeacherApp />
+            </MemoryRouter>
+          </ToastProvider>
+        </DemoProvider>
+      </QueryClientProvider>,
     );
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: /提交结课/ })); });
-    expect(screen.getByRole("alert").textContent).toMatch(/截图/);
-    expect(save).not.toHaveBeenCalled();
-    await testAct(async () => { fireEvent.change(screen.getByLabelText(/教材结束页截图/),{target:{files:[new File(["data"],"page.png",{type:"image/png"})]}}); });
-    await screen.findByRole("img",{name:"结束页"});
-    await testAct(async () => { fireEvent.change(screen.getByRole("textbox", { name: /教材/ }), {
-      target: { value: "新版教材" },
-    }); });
-    await testAct(async () => { fireEvent.change(screen.getByRole("spinbutton", { name: "页码" }), {
-      target: { value: "12" },
-    }); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: /提交结课/ })); });
-    expect(save).toHaveBeenCalledOnce();
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: /提交下课打卡/ })); });
+    expect(screen.getByRole("alert").textContent).toMatch(/图片/);
+    expect(demoRepository.read().reports.some((r) => r.lessonId === lesson.id)).toBe(false);
+    await testAct(async () => {
+      fireEvent.change(screen.getByLabelText(/教材进度图片/), {
+        target: { files: [new File(["data"], "page.png", { type: "image/png" })] },
+      });
+    });
+    await screen.findByRole("img", { name: "教材进度图片" });
+    await testAct(async () => {
+      fireEvent.change(screen.getByRole("textbox", { name: /当前教材/ }), {
+        target: { value: "新版教材" },
+      });
+    });
+    await testAct(async () => {
+      fireEvent.change(screen.getByRole("textbox", { name: /单元 \/ 页码/ }), {
+        target: { value: "P12" },
+      });
+    });
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: /提交下课打卡/ })); });
     const after = demoRepository.read();
     expect(
       after.reports.find((report) => report.lessonId === lesson.id),
-    ).toMatchObject({ material: "新版教材", rating: 0, comment: "" });
+    ).toMatchObject({ material: "新版教材", comment: "" });
     expect(after.students[0]).toMatchObject({
       material: "新版教材",
       balance: beforeBalance,

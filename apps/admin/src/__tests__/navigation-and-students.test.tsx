@@ -147,8 +147,9 @@ describe("后台导航和学员建档", () => {
   it("老师端独立入口仍显示老师首页", async () => {
     mount("/teacher");
     await waitFor(() =>
-      expect(screen.getByRole("heading", { name: "Hi Carol" })).toBeTruthy(),
+      expect(screen.getByRole("navigation", { name: "Primary navigation" })).toBeTruthy(),
     );
+    expect(screen.getByRole("banner")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "薪资" })).toBeNull();
   });
   it("新建学员反复打开、输入、关闭后仍可操作列表", async () => {

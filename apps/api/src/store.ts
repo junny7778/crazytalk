@@ -31,6 +31,11 @@ const collections = {
   slotLocks: "SlotLock",
   payTerms: "PayTerms",
   settlements: "Settlement",
+  teacherCheckIns: "TeacherCheckIn",
+  announcements: "Announcement",
+  teacherMessages: "TeacherMessage",
+  trainingCourses: "TrainingCourse",
+  trainingAttempts: "TrainingAttempt",
 } as const;
 const columns: Record<string, string[]> = {
   students: ["owner", "project", "channel"],

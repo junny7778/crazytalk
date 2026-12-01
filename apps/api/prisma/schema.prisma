@@ -278,3 +278,33 @@ model ClassInClass {
   externalFacts Json?
   @@unique([studentId, teacherId])
 }
+
+model TeacherCheckIn {
+  id       String @id
+  position Int
+  data     Json
+}
+
+model Announcement {
+  id       String @id
+  position Int
+  data     Json
+}
+
+model TeacherMessage {
+  id       String @id
+  position Int
+  data     Json
+}
+
+model TrainingCourse {
+  id       String @id
+  position Int
+  data     Json
+}
+
+model TrainingAttempt {
+  id       String @id
+  position Int
+  data     Json
+}

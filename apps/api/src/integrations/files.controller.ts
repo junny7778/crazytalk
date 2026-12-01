@@ -12,7 +12,7 @@ import { database, readState } from "../store";
 import { randomUUID } from "node:crypto";
 import { attachmentOss, newAttachmentBucket } from "./attachment-oss";
 
-const uploadSchema = z.object({ data: z.string().regex(/^data:((image\/(png|jpeg|webp|gif)|video\/(mp4|webm)));base64,[A-Za-z0-9+/]+=*$/) });
+const uploadSchema = z.object({ data: z.string().regex(/^data:((image\/(png|jpeg|webp|gif)|video\/(mp4|webm)|application\/pdf));base64,[A-Za-z0-9+/]+=*$/) });
 @Controller("files")
 export class FilesController {
   @Post()
@@ -28,7 +28,7 @@ export class FilesController {
   @Post("raw")
   async uploadRaw(@Req() request: IncomingMessage) {
     const identity = await requireIdentity(request, true);
-    const mime = z.enum(["image/png", "image/jpeg", "image/webp", "image/gif", "video/mp4", "video/webm"]).parse(request.headers["content-type"]);
+    const mime = z.enum(["image/png", "image/jpeg", "image/webp", "image/gif", "video/mp4", "video/webm", "application/pdf"]).parse(request.headers["content-type"]);
     return this.save(identity.accountId, mime, request);
   }
 

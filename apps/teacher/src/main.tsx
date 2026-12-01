@@ -6,19 +6,34 @@ import { DemoProvider, BusinessProvider, businessMode } from "@crazytalk/shared/
 import { LoadingFailureScreen, LoadingScreen, ToastProvider } from "@crazytalk/ui";
 import "@crazytalk/ui/styles.css";
 import App from "./App";
+import { TeacherLoginPage } from "./pages/LoginPage";
+
 if (!businessMode()) {
   configureDemoClock();
   demoRepository.initializeDemoSamples();
 }
-const app = <ToastProvider><App /></ToastProvider>;
-const entry = businessMode()
-  ? <BusinessProvider failureScreen={LoadingFailureScreen} loadingScreen={<LoadingScreen message="正在加载业务数据…" />}>{app}</BusinessProvider>
-  : <DemoProvider>{app}</DemoProvider>;
+
+const app = (
+  <ToastProvider>
+    <App />
+  </ToastProvider>
+);
+
+const entry = businessMode() ? (
+  <BusinessProvider
+    failureScreen={LoadingFailureScreen}
+    loadingScreen={<LoadingScreen message="正在加载业务数据…" />}
+    loginPage={TeacherLoginPage}
+  >
+    {app}
+  </BusinessProvider>
+) : (
+  <DemoProvider>{app}</DemoProvider>
+);
+
 const client = new QueryClient();
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <QueryClientProvider client={client}>
-      {entry}
-    </QueryClientProvider>
+    <QueryClientProvider client={client}>{entry}</QueryClientProvider>
   </React.StrictMode>,
 );

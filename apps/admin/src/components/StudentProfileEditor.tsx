@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   emptyStudentProfile,
+  isOpsRole,
   matchingSurveyOptions,
   maxSurveyInterests,
   studentSurveyDetails,
@@ -391,7 +392,7 @@ export default function StudentProfileEditor({
             <Field label="负责教务">
               <Select aria-label="负责教务" value={draft.ownerAccountId || ""} onValueChange={ownerAccountId => patch({ownerAccountId, owner: data.accounts.find(a => a.id === ownerAccountId)?.name || ""})}>
                 <option value="">{draft.owner && !draft.ownerAccountId ? `${draft.owner}（待关联账号）` : "未分配"}</option>
-                {data.accounts.filter(a => a.roleId === "ops" && (a.enabled || a.id === draft.ownerAccountId)).map(a => <option key={a.id} value={a.id} disabled={!a.enabled}>{a.name} · {a.team || "未分队"} / {a.group || "未分组"}</option>)}
+                {data.accounts.filter(a => isOpsRole(a.roleId) && (a.enabled || a.id === draft.ownerAccountId)).map(a => <option key={a.id} value={a.id} disabled={!a.enabled}>{a.name} · {a.team || "未分队"} / {a.group || "未分组"}</option>)}
               </Select>
             </Field>
             <Field label="所属队伍"><input disabled className="student-organization-value" value={organization.team}/></Field>

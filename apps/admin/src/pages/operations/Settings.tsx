@@ -38,6 +38,7 @@ import {
   feedbackCategoryPath,
   feedbackCategoryDeletionError,
   scopeLabel,
+  isOpsRole,
   isSystemRole,
   permissionGroups,
   permissionLabels,
@@ -1403,7 +1404,7 @@ export default function Settings() {
                     >
                       <option value="">选择接手人</option>
                       {data.accounts
-                        .filter((a) => a.id !== account.id && a.enabled && a.roleId === "ops")
+                        .filter((a) => a.id !== account.id && a.enabled && isOpsRole(a.roleId))
                         .map((a) => (
                           <option key={a.id} value={a.id}>
                             {a.name}

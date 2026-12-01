@@ -1,18 +1,30 @@
-import type { DemoState, Lesson } from "./model";
-import { attendanceLabels } from "./lessonAttendance";
+import type { DemoState, Lesson, Report } from "./model";
+import {
+  attendanceLabels,
+  hasPostClassPhoto,
+  requiresPostClassPhoto,
+} from "./lessonAttendance";
 import { transition } from "./domain";
 function settlementUnits(lesson: Lesson) {
   return lesson.confirmedUnits ?? (lesson.classInAttendanceReceived ? lesson.plannedUnits : undefined);
 }
-export function canAutoSettleLesson(lesson: Lesson, now: number): boolean {
+export function canAutoSettleLesson(
+  lesson: Lesson,
+  now: number,
+  reports?: Report[],
+): boolean {
   const end =
     Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) +
     lesson.duration * 60_000;
   const attendance = attendanceLabels(lesson);
+  const photoReady =
+    !requiresPostClassPhoto(lesson) ||
+    hasPostClassPhoto(reports, lesson.id);
   return (
     lesson.status === "待确认" &&
     lesson.attendance === "正常" &&
     (!lesson.requiresScreenshot || lesson.classInAttendanceReceived === true) &&
+    photoReady &&
     !lesson.autoSettlementPaused &&
     !(lesson.attendanceMessages?.学员 && !lesson.studentIn) &&
     !(lesson.attendanceMessages?.老师 && !lesson.teacherIn) &&
@@ -31,7 +43,7 @@ export function autoSettleLessons(
   const individualBalances = new Map(input.students.map(s => [s.id, s.balance]));
   const batches: { units: number; ids: string[] }[] = [];
   for (const lesson of input.lessons) {
-    if (!canAutoSettleLesson(lesson, now)) continue;
+    if (!canAutoSettleLesson(lesson, now, input.reports)) continue;
     const memberOrders = input.orders?.filter(order => order.studentIds.includes(lesson.studentId)) ?? [];
     const order = lesson.orderId ? input.orders?.find(item => item.id === lesson.orderId)
       : memberOrders.length === 1 ? memberOrders[0] : undefined;

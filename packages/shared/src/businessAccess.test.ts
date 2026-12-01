@@ -182,13 +182,24 @@ describe("业务接口权限边界", () => {
         type: "teacher.save",
         teacher: { ...teacher, so: "other" },
       }),
-    ).toThrow("仅可编辑");
+    ).toThrow("联系 TM");
     expect(() =>
       assertCommandAccess(state, identity, {
         type: "teacher.save",
         teacher: { ...teacher, availability: [] },
       }),
-    ).not.toThrow();
+    ).toThrow("联系 TM");
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "leave.request",
+        leave: {
+          teacherId: teacher.id,
+          start: "2026-11-01T10:00",
+          end: "2026-11-01T12:00",
+          reason: "事假",
+        },
+      }),
+    ).toThrow("暂不支持自助请假");
     const lesson = state.lessons.find((item) => item.teacherId === teacher.id)!;
     const student = state.students.find((item) => item.id === lesson.studentId)!;
     student.email = "student@example.com";

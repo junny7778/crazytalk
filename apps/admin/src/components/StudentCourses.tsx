@@ -21,6 +21,7 @@ import {
   reportSubmittedAt,
   StudentLessonDrawer,
 } from "./StudentLessonDrawer";
+import { ImageLightbox } from "./ImageLightbox";
 import "./student-courses.css";
 import "./weekly-calendar.css";
 import { CalendarStatusLegend, calendarLessonStatus } from "./CalendarStatusLegend";
@@ -65,6 +66,7 @@ export default function StudentCourses({
   const monthlyDetailsId = useId();
   const [showAllMonthly, setShowAllMonthly] = useState(false);
   const [showAllProgress, setShowAllProgress] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; caption?: string } | null>(null);
   const summary = getStudentSummary(data, student.id, month);
   const monthlyLessons = (
     monthlyMode === "actual"
@@ -615,24 +617,75 @@ export default function StudentCourses({
             )}
           </Panel>
           <Panel title="教材与学习进度">
-            <div className="sc-progress-summary">
-              <span className="muted">当前学到</span>
-              <strong>
-                {summary.progress.material || "教材未填写"} /{" "}
-                {formatStudentProgress(summary.progress.unit) ||
-                  "尚未记录学习进度"}
-              </strong>
-              {latestReportLesson && (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => openCourse(latestReportLesson.id)}
-                >
-                  查看对应课程
-                </Button>
-              )}
-            </div>
-            <h3 className="sc-progress-heading">逐节学习记录</h3>
+            {(() => {
+              const latestWithPhoto = reports.find((r) => r.screenshot);
+              const latestPhotoLesson = latestWithPhoto
+                ? lessons.find((l) => l.id === latestWithPhoto.lessonId)
+                : latestReportLesson;
+              return (
+                <div className="sc-progress-summary">
+                  {latestWithPhoto?.screenshot ? (
+                    <button
+                      type="button"
+                      style={{
+                        border: 0,
+                        background: "transparent",
+                        padding: 0,
+                        textAlign: "left",
+                        cursor: "zoom-in",
+                      }}
+                      onClick={() =>
+                        setLightbox({
+                          src: latestWithPhoto.screenshot!,
+                          caption: `${latestWithPhoto.material} · ${
+                            latestPhotoLesson
+                              ? `${latestPhotoLesson.date} ${latestPhotoLesson.time}`
+                              : latestWithPhoto.date
+                          } · ${teacherName(data, latestWithPhoto.teacherId)}`,
+                        })
+                      }
+                    >
+                      <img
+                        src={latestWithPhoto.screenshot}
+                        alt="最新教材进度图"
+                        style={{
+                          width: "100%",
+                          maxWidth: 360,
+                          maxHeight: 220,
+                          objectFit: "cover",
+                          borderRadius: 12,
+                          border: "1px solid var(--ct-gray-200)",
+                          display: "block",
+                        }}
+                      />
+                    </button>
+                  ) : null}
+                  <div className="row between wrap">
+                    <div>
+                      <span className="muted">当前学到：</span>
+                      <strong>
+                        {summary.progress.material || "教材未填写"}
+                        {summary.progress.unit
+                          ? ` / ${formatStudentProgress(summary.progress.unit)}`
+                          : latestWithPhoto?.screenshot
+                            ? "（已上传最新教材进度图）"
+                            : " / 尚未记录学习进度"}
+                      </strong>
+                    </div>
+                    {latestPhotoLesson && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => openCourse(latestPhotoLesson.id)}
+                      >
+                        查看对应课程
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+            <h3 className="sc-progress-heading">逐节教材进度墙</h3>
             {reports.length ? (
               <div className="sc-progress-list">
                 {(showAllProgress ? reports : reports.slice(0, 5)).map(
@@ -660,18 +713,46 @@ export default function StudentCourses({
                           )}
                         </div>
                         <p>
-                          {report.material} /{" "}
-                          {report.from
-                            ? `${formatStudentProgress(report.from)} → `
-                            : ""}
-                          {formatStudentProgress(report.to)}
+                          {report.material}
+                          {report.to ? (
+                            <>
+                              {" / "}
+                              {report.from
+                                ? `${formatStudentProgress(report.from)} → `
+                                : ""}
+                              {formatStudentProgress(report.to)}
+                            </>
+                          ) : null}
                         </p>
                         {report.screenshot && (
-                          <img
-                            src={report.screenshot}
-                            width={200}
-                            alt="当节教材结束页"
-                          />
+                          <button
+                            type="button"
+                            style={{
+                              border: 0,
+                              background: "transparent",
+                              padding: 0,
+                              cursor: "zoom-in",
+                            }}
+                            onClick={() =>
+                              setLightbox({
+                                src: report.screenshot!,
+                                caption: `${report.material} · ${
+                                  lesson ? `${lesson.date} ${lesson.time}` : report.date
+                                } · ${teacherName(data, report.teacherId)}`,
+                              })
+                            }
+                          >
+                            <img
+                              src={report.screenshot}
+                              width={220}
+                              alt="当节教材结束页"
+                              style={{
+                                borderRadius: 10,
+                                border: "1px solid var(--ct-gray-200)",
+                                display: "block",
+                              }}
+                            />
+                          </button>
                         )}
                         {report.comment && <p>{report.comment}</p>}
                         <small>
@@ -708,6 +789,11 @@ export default function StudentCourses({
         lessonId={lessonId}
         onClose={() => setLessonId(null)}
         onReschedule={onReschedule}
+      />
+      <ImageLightbox
+        src={lightbox?.src ?? null}
+        caption={lightbox?.caption}
+        onClose={() => setLightbox(null)}
       />
       <Modal
         open={materialModalOpen}

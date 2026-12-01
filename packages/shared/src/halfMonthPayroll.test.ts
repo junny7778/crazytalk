@@ -34,7 +34,7 @@ function setup(mode: "OP" | "NP" = "NP") {
     teacherAttendance: ["正常"],
     studentAttendance: ["正常"],
     classInAttendanceReceived: true,
-    requiresScreenshot: true,
+    requiresScreenshot: false,
     cancellation: undefined,
     incident: undefined,
     fixedOrigin: undefined,
@@ -102,12 +102,13 @@ describe("half-month payroll", () => {
     );
   });
 
-  it("pays normal ClassIn NP attendance without a screenshot and halves qualifying student cancellations", () => {
+  it("requires post-class textbook photo before auto-settlement and payroll when requiresScreenshot is true, and halves qualifying student cancellations", () => {
     const { data, teacher, lesson } = setup();
+    const gatedLesson = { ...lesson, requiresScreenshot: true };
     data.lessons = [
-      lesson,
+      gatedLesson,
       {
-        ...lesson,
+        ...gatedLesson,
         id: "half",
         status: "已取消",
         cancellation: {
@@ -118,7 +119,7 @@ describe("half-month payroll", () => {
         },
       },
       {
-        ...lesson,
+        ...gatedLesson,
         id: "zero",
         status: "已取消",
         cancellation: {
@@ -129,23 +130,49 @@ describe("half-month payroll", () => {
         },
       },
     ];
-    const statement = halfMonthStatement(data, teacher, period);
-    expect(statement.rows).toEqual([
-      expect.objectContaining({ source: "pay-test", teacher: 180, office: 60 }),
+    const blocked = halfMonthStatement(data, teacher, period);
+    expect(blocked.rows).toEqual([
+      expect.objectContaining({ source: "pay-test", category: "待核", title: "待老师下课打卡传图" }),
       expect.objectContaining({ source: "half", teacher: 90, office: 30 }),
     ]);
+
     const draft = {
-      ...lesson,
+      ...gatedLesson,
       status: "待确认" as const,
       deducted: false,
       confirmedUnits: 1,
       attendanceMessages: undefined,
     };
-    expect(canAutoSettleLesson(draft, Date.parse(afterPeriod))).toBe(true);
+    expect(canAutoSettleLesson(draft, Date.parse(afterPeriod), data.reports)).toBe(false);
+
+    data.reports = [
+      {
+        id: "rep-pay-test",
+        lessonId: "pay-test",
+        studentId: gatedLesson.studentId,
+        teacherId: gatedLesson.teacherId,
+        date: gatedLesson.date,
+        material: gatedLesson.material,
+        from: "P1",
+        to: "P4",
+        rating: 5,
+        comment: "Great",
+        suggestedLevel: "",
+        screenshot: "data:image/png;base64,YQ==",
+      },
+    ];
+
+    const statement = halfMonthStatement(data, teacher, period);
+    expect(statement.rows).toEqual([
+      expect.objectContaining({ source: "pay-test", teacher: 180, office: 60 }),
+      expect.objectContaining({ source: "half", teacher: 90, office: 30 }),
+    ]);
+    expect(canAutoSettleLesson(draft, Date.parse(afterPeriod), data.reports)).toBe(true);
     expect(
       canAutoSettleLesson(
         { ...draft, classInAttendanceReceived: undefined },
         Date.parse(afterPeriod),
+        data.reports,
       ),
     ).toBe(false);
   });

@@ -6,9 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ToastProvider } from "@crazytalk/ui";
 import { createSeed, DEMO_TODAY, type Lesson } from "@crazytalk/shared";
 import Lessons from "../pages/operations/Lessons";
-import { ScheduleView } from "../../../teacher/src/screens";
-import zh from "../../../teacher/src/locales/zh";
-import en from "../../../teacher/src/locales/en";
+import { StudentLessonDrawer } from "../components/StudentLessonDrawer";
+import TeacherApp from "../../../teacher/src/App";
 
 const context = vi.hoisted(() => ({ useDemo: vi.fn() }));
 vi.mock("@crazytalk/shared/react", async (original) => ({
@@ -140,47 +139,238 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
 
   it("老师端课表在保留已取消状态下，仅 30 分钟内取消（含豁免）显示独立的学员缺席标签", () => {
     const { data, lessons } = lessonFixture();
-    const tZh = (key: keyof typeof zh) => zh[key];
-    const findStudent = (id: string) => data.students.find((s) => s.id === id);
+    const demoState = { ...data, lessons, language: "zh" as const };
+    context.useDemo.mockReturnValue({
+      data: demoState,
+      can: () => false,
+      act: vi.fn(),
+      roleId: "teacher",
+      teacherId: data.teachers[0].id,
+      setRole: vi.fn(),
+      preview: false,
+      scope: "本人",
+      reset: vi.fn(),
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
 
     const { rerender } = render(
-      <ScheduleView
-        lessons={lessons}
-        t={tZh}
-        language="zh"
-        openLesson={vi.fn()}
-        findStudent={findStudent}
-        dateLabel={(d) => d}
-        studentCancelMinutes={30}
-      />,
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <MemoryRouter initialEntries={["/schedule"]}>
+            <TeacherApp />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
     );
 
-    const row19 = within(screen.getByText("19:00").closest("button")!);
+    const row19 = within(screen.getByText("19:00").closest(".th5-timeline-row")!);
     expect(row19.getByText("已取消")).toBeTruthy();
     expect(row19.queryByText("学员缺席")).toBeNull();
 
-    const row20 = within(screen.getByText("20:00").closest("button")!);
+    const row20 = within(screen.getByText("20:00").closest(".th5-timeline-row")!);
     expect(row20.getByText("已取消")).toBeTruthy();
     expect(row20.getByText("学员缺席")).toBeTruthy();
 
-    const row21 = within(screen.getByText("21:00").closest("button")!);
+    const row21 = within(screen.getByText("21:00").closest(".th5-timeline-row")!);
     expect(row21.getByText("已取消")).toBeTruthy();
     expect(row21.queryByText("学员缺席")).toBeNull();
 
-    const tEn = (key: keyof typeof en) => en[key];
+    context.useDemo.mockReturnValue({
+      data: { ...demoState, language: "en" as const },
+      can: () => false,
+      act: vi.fn(),
+      roleId: "teacher",
+      teacherId: data.teachers[0].id,
+      setRole: vi.fn(),
+      preview: false,
+      scope: "本人",
+      reset: vi.fn(),
+    });
     rerender(
-      <ScheduleView
-        lessons={lessons}
-        t={tEn}
-        language="en"
-        openLesson={vi.fn()}
-        findStudent={findStudent}
-        dateLabel={(d) => d}
-        studentCancelMinutes={30}
-      />,
+      <QueryClientProvider client={queryClient}>
+        <ToastProvider>
+          <MemoryRouter initialEntries={["/schedule"]}>
+            <TeacherApp />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
     );
-    const row20En = within(screen.getByText("20:00").closest("button")!);
+    const row20En = within(screen.getByText("20:00").closest(".th5-timeline-row")!);
     expect(row20En.getByText("Cancelled")).toBeTruthy();
-    expect(row20En.getByText("Student absent")).toBeTruthy();
+    expect(row20En.getByText("Student Absent")).toBeTruthy();
+  });
+
+  it("单侧边抽屉选课不含3小时标签，支持更换课程与分级免扣权限交互", () => {
+    const data = createSeed();
+    const student = data.students[0];
+    const teacher = data.teachers[0];
+    const base = data.lessons[0];
+    data.orders = [
+      {
+        id: "ord-new-72",
+        studentIds: [student.id],
+        units: 72,
+        balance: 72,
+        date: "2026-10-20",
+        kind: "新购",
+        channel: student.channel,
+        project: student.project,
+      },
+    ];
+    data.credits = [
+      {
+        id: "cred-new-72",
+        orderId: "ord-new-72",
+        purchaseId: "ord-new-72",
+        purchaseStudentIds: [student.id],
+        studentId: student.id,
+        date: "2026-10-20",
+        type: "新购",
+        units: 72,
+        balance: 72,
+        note: "新购",
+        operator: "Rita",
+      },
+    ];
+    data.lessons = [
+      {
+        ...base,
+        id: "pick-within",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-10-31",
+        time: "18:00",
+        duration: 25,
+        kind: "固定课",
+        material: "Power Up 3",
+        status: "未开始",
+      },
+      {
+        ...base,
+        id: "pick-over",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-05",
+        time: "18:00",
+        duration: 25,
+        kind: "固定课",
+        material: "Power Up 3",
+        status: "未开始",
+      },
+    ];
+
+    const act = vi.fn();
+    let hasExtraWaive = false;
+    context.useDemo.mockImplementation(() => ({
+      data,
+      allData: data,
+      can: (perm: string) => perm !== "lesson.waive_extra" || hasExtraWaive,
+      act,
+    }));
+
+    const { rerender } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <MemoryRouter>
+            <StudentLessonDrawer
+              lessonId={null}
+              studentId={student.id}
+              candidateLessonIds={["pick-within", "pick-over"]}
+              cancelDirectly
+              onClose={vi.fn()}
+            />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+
+    const picker = within(screen.getByRole("dialog", { name: "选择要取消的课程" }));
+    expect(picker.getByText(/3 小时内新购免扣权益剩余 1 \/ 1 次/)).toBeTruthy();
+    expect(picker.queryByText(/3h 内|提前 ≥3h|需扣课时/)).toBeNull();
+    const cards = picker.getAllByRole("button", { name: /T\. Carol/ });
+    expect(cards).toHaveLength(2);
+
+    fireEvent.click(cards[0]);
+    const formWithin = within(screen.getByRole("dialog", { name: "取消课程" }));
+    expect(formWithin.getByText(/课前 3 小时内请假/)).toBeTruthy();
+    expect(formWithin.getByText(/使用 1 次新购免扣权益/)).toBeTruthy();
+
+    fireEvent.change(formWithin.getByLabelText("实际取消时间"), {
+      target: { value: "2026-10-31T16:30" },
+    });
+    fireEvent.click(formWithin.getByRole("radio", { name: /使用 1 次新购免扣权益/ }));
+    expect(formWithin.getByText("预计扣除 0 课时")).toBeTruthy();
+    expect(formWithin.getByText("使用新购免扣权益")).toBeTruthy();
+
+    fireEvent.click(formWithin.getByRole("button", { name: "更换课程" }));
+    const pickerAgain = within(screen.getByRole("dialog", { name: "选择要取消的课程" }));
+    fireEvent.click(pickerAgain.getAllByRole("button", { name: /T\. Carol/ })[1]);
+    const formOver = within(screen.getByRole("dialog", { name: "取消课程" }));
+    fireEvent.change(formOver.getByLabelText("实际取消时间"), {
+      target: { value: "2026-11-05T14:00" },
+    });
+    expect(formOver.getByText(/提前 3 小时以上请假 · 不扣学员课时/)).toBeTruthy();
+    expect(formOver.queryByRole("radiogroup")).toBeNull();
+
+    data.lessons.push({
+      ...base,
+      id: "used-up",
+      studentId: student.id,
+      teacherId: teacher.id,
+      date: "2026-10-29",
+      time: "19:00",
+      status: "已取消",
+      cancellation: {
+        kind: "学员请假",
+        responsibility: "学员",
+        at: "2026-10-29T18:00:00+08:00",
+        waived: true,
+        waiverType: "entitlement",
+      },
+    });
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <MemoryRouter>
+            <StudentLessonDrawer
+              lessonId="pick-within"
+              studentId={student.id}
+              cancelDirectly
+              onClose={vi.fn()}
+            />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    const opsForm = within(screen.getByRole("dialog", { name: "取消课程" }));
+    fireEvent.change(opsForm.getByLabelText("实际取消时间"), {
+      target: { value: "2026-10-31T17:40" },
+    });
+    expect(opsForm.getByText(/新购免扣权益已用完/)).toBeTruthy();
+    expect(opsForm.getByText(/请联系教务组长或管理员操作/)).toBeTruthy();
+    expect(opsForm.queryByRole("radio", { name: /教务组长特批免扣/ })).toBeNull();
+
+    hasExtraWaive = true;
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <MemoryRouter>
+            <StudentLessonDrawer
+              lessonId="pick-within"
+              studentId={student.id}
+              cancelDirectly
+              onClose={vi.fn()}
+            />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    const leadForm = within(screen.getByRole("dialog", { name: "取消课程" }));
+    fireEvent.click(leadForm.getByRole("radio", { name: /教务组长特批免扣课时/ }));
+    expect(leadForm.getByText("组长特批免扣")).toBeTruthy();
+    expect(leadForm.getByText(/课前 30 分钟内取消，NP 老师与 SO 仍按 50% 计薪/)).toBeTruthy();
   });
 });

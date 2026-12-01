@@ -244,6 +244,10 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "catalog.save": "basics.manage",
   "feedback-category.delete": "basics.manage",
   "rules.save": "rule.manage",
+  "announcement.save": "teacher.edit",
+  "announcement.delete": "teacher.edit",
+  "teacherMessage.send": "teacher.edit",
+  "trainingCourse.save": "training.edit",
 };
 
 export function assertFeedbackCommandAccess(

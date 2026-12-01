@@ -18,6 +18,9 @@ import {
   reportSchema,
   leaveSchema,
   stateSchema,
+  teacherMessageSchema,
+  trainingMaterialSchema,
+  trainingQuestionSchema,
   type Command,
 } from "./model";
 
@@ -279,6 +282,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     kind: text.optional(),
     cancelledAt: text.datetime({ offset: true }).optional(),
     waived: z.boolean().optional(),
+    waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
   }),
   z.object({
     type: z.literal("lesson.changeTeacher"),
@@ -419,6 +423,51 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("leave.review"), id, approve: z.boolean() }),
   z.object({ type: z.literal("language.set"), language: z.enum(["zh", "en"]) }),
+  z.object({ type: z.literal("checkin.submit"), teacherId: id, date: date.optional() }),
+  z.object({
+    type: z.literal("announcement.save"),
+    announcement: z.object({
+      id: id.optional(),
+      title: id,
+      body: text,
+      publishedAt: text.optional(),
+      expiresAt: text.optional(),
+      pinned: z.boolean().default(true),
+      active: z.boolean().default(true),
+      createdBy: id,
+    }),
+  }),
+  z.object({ type: z.literal("announcement.delete"), id }),
+  z.object({
+    type: z.literal("teacherMessage.send"),
+    teacherIds: z.array(id).min(1),
+    category: teacherMessageSchema.shape.category,
+    title: id,
+    body: text,
+    targetPath: text.optional(),
+  }),
+  z.object({ type: z.literal("teacherMessage.read"), id }),
+  z.object({ type: z.literal("teacherMessage.readAll"), teacherId: id }),
+  z.object({
+    type: z.literal("trainingCourse.save"),
+    course: z.object({
+      id: id.optional(),
+      title: id,
+      summary: text,
+      required: z.boolean().default(true),
+      materials: z.array(trainingMaterialSchema).default([]),
+      questions: z.array(trainingQuestionSchema).default([]),
+      passScore: z.number().int().min(0).max(100).default(80),
+      updatedAt: text.optional(),
+      active: z.boolean().default(true),
+    }),
+  }),
+  z.object({
+    type: z.literal("training.attempt.submit"),
+    courseId: id,
+    teacherId: id,
+    answers: z.record(z.string(), z.array(z.number().int().nonnegative())),
+  }),
 ]);
 
 export function parseCommand(input: unknown): Command {

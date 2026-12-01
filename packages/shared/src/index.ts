@@ -27,7 +27,7 @@ export * from "./projectMetrics";
 
 export * from "./studentSurvey";
 export * from "./studentNames";
-export { sharedBalanceGroup, sharedClassIn, schedulingAccountIssue, accountBalanceAlignmentIssue, accountBalanceReviewIssue } from "./packageBalances";
+export { sharedBalanceGroup, sharedClassIn, schedulingAccountIssue, accountBalanceAlignmentIssue, accountBalanceReviewIssue, getStudentCancelEntitlement, type StudentCancelEntitlement } from "./packageBalances";
 
 export { accountPasswordHint, accountPasswordSchema } from "./accountPassword";
 
@@ -38,5 +38,7 @@ export * from "./teacherOffboard";
 export * from "./materials";
 export * from "./halfMonthPayroll";
 export * from "./halfMonthPayrollSchema";
+export * from "./checkIn";
+export * from "./autoLessonSettlement";
 
 export { schedulingBookingIssue, teacherSchedulingAccountIssue } from "./schedulingAccounts";

@@ -2,7 +2,12 @@ import { creditTypeLabel } from "../lib/creditLabels";
 import { Link } from "react-router-dom";
 import { useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
-import { getScheduleCredits, getStudentSummary, type Student } from "@crazytalk/shared";
+import {
+  getScheduleCredits,
+  getStudentCancelEntitlement,
+  getStudentSummary,
+  type Student,
+} from "@crazytalk/shared";
 import { Button, EmptyState, Field, Modal, Panel, useToast } from "@crazytalk/ui";
 import type { StudentAction } from "./StudentActions";
 import type { StudentRecordTarget } from "../lib/studentActivity";
@@ -20,6 +25,7 @@ export default function StudentCredits({
   const { data, can, act } = useDemo();
   const toast = useToast();
   const summary = getStudentSummary(data, student.id);
+  const cancelEntitlement = getStudentCancelEntitlement(data, student.id);
   const [deductOpen, setDeductOpen] = useState(false);
   const [deductUnits, setDeductUnits] = useState("");
   const [deductReason, setDeductReason] = useState("");
@@ -105,6 +111,10 @@ export default function StudentCredits({
             ],
             ["买单日期", summary.purchaseDate],
             ["是否续课", summary.renewalStatus],
+            [
+              "3h 内免扣权益",
+              `共 ${cancelEntitlement.granted} 次（新购累计）· 已用 ${cancelEntitlement.used} 次 · 剩余 ${cancelEntitlement.remaining} 次${cancelEntitlement.overrideCount ? ` · 另组长特批 ${cancelEntitlement.overrideCount} 次` : ""}`,
+            ],
           ]}
         />
       </Panel>

@@ -191,13 +191,18 @@ export default function Lessons() {
   const currentPage = Math.min(page, pageCount);
   const visible = filtered.slice((currentPage - 1) * 25, currentPage * 25);
   const deciding = data.lessons.find((l) => l.id === decision?.id);
-  const reviewReason = deciding && lessonAttendanceBlocker(deciding, now)?.detail;
-  const detailBlocker = detail && lessonAttendanceBlocker(detail, now);
+  const reviewReason = deciding && lessonAttendanceBlocker(deciding, now, allData.reports)?.detail;
+  const detailBlocker = detail && lessonAttendanceBlocker(detail, now, allData.reports);
   useEffect(() => {
     setPage(1);
   }, [params.toString()]);
   function creditConfirmation(l: Lesson) {
-    return l.status === "待确认" && hasFinalPayrollAttendance(l) && !l.incident;
+    return (
+      l.status === "待确认" &&
+      hasFinalPayrollAttendance(l) &&
+      !l.incident &&
+      !lessonAttendanceBlocker(l, now, allData.reports)
+    );
   }
   function reviewLabel(l: Lesson) {
     if (l.attendance === "账号待关联") return "关联学员";
@@ -613,11 +618,18 @@ export default function Lessons() {
             <CourseSyncLink lesson={detail} detail />
             {detail.status === "已取消" && detail.cancellation && (() => {
               const lead = studentCancellationLeadMinutes(detail);
+              const waiverNote = !detail.cancellation.waived
+                ? ""
+                : detail.cancellation.waiverType === "leader_override"
+                  ? " · 教务组长特批免扣"
+                  : detail.cancellation.waiverType === "entitlement"
+                    ? " · 使用新购免扣权益"
+                    : " · 已豁免学员扣课";
               return (
                 <p>
                   取消记录：{detail.cancellation.kind}
                   {lead !== null ? ` · ${formatCancellationLead(lead)}` : ""}
-                  {detail.cancellation.waived ? " · 已豁免学员扣课" : ""}
+                  {waiverNote}
                   {" · "}
                   {new Date(detail.cancellation.at).toLocaleString("zh-CN", {
                     timeZone: "Asia/Shanghai",

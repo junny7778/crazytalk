@@ -23,8 +23,7 @@ import {
 } from "../../../../packages/shared/src/model";
 import { DEMO_TODAY, type Command } from "@crazytalk/shared";
 import Teachers from "../pages/operations/Teachers";
-import { Availability } from "../../../teacher/src/screens";
-import en from "../../../teacher/src/locales/en";
+import TeacherApp from "../../../teacher/src/App";
 
 function mount(path: string) {
   const result = render(
@@ -650,33 +649,26 @@ describe("教师常规可用时间表单", () => {
     });
   });
 
-  it("教师端用英文维护同一份半小时可用时间，不发起虚假的请假申请", async () => {
-    const data = demoRepository.read();
-    const run = vi.fn((command: Command) => {
-      demoRepository.execute(command);
-      return true;
-    });
+  it("教师端以卡片方式只读查看每周可上课时间，不提供自行修改和请假提交", () => {
+    demoRepository.execute({ type: "language.set", language: "en" });
     render(
-      <Availability
-        teacher={data.teachers[0]}
-        lessons={data.lessons.filter((lesson) => lesson.teacherId === "t1")}
-        leaves={[]}
-        t={(key) => en[key]}
-        language="en"
-        run={run}
-      />,
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <DemoProvider>
+          <ToastProvider>
+            <MemoryRouter initialEntries={["/me/availability"]}>
+              <TeacherApp />
+            </MemoryRouter>
+          </ToastProvider>
+        </DemoProvider>
+      </QueryClientProvider>,
     );
-    fireEvent.click(screen.getByRole("button",{name:"By day"}));
-    await chooseTime("Mon end 1", "17:30");
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "Save availability" })); });
-    expect(run).toHaveBeenCalledOnce();
-    expect(run.mock.calls[0][0].type).toBe("teacher.save");
-    expect(
-      demoRepository
-        .read()
-        .teachers[0].availability.find((range) => range.day === 1)?.end,
-    ).toBe("17:30");
-    expect(demoRepository.read().leaves).toHaveLength(data.leaves.length);
+    expect(screen.getByText(/contact your TM/i)).toBeTruthy();
+    expect(screen.getByText("Monday")).toBeTruthy();
+    expect(screen.getAllByText("10:00–18:00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByRole("button", { name: /Save availability/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Request leave/i })).toBeNull();
   });
 });
 

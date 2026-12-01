@@ -389,4 +389,269 @@
     grid-template-columns: 1fr;
     gap: 8px;
   }
+  .sc-cancel-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sc-cancel-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  background: var(--ct-success-bg);
+  color: var(--ct-success);
+}
+.sc-cancel-banner-body {
+  display: grid;
+  gap: 4px;
+}
+.sc-cancel-banner-body strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+.sc-cancel-banner-body p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ct-gray-700);
+}
+.sc-cancel-banner-art {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  background: var(--ct-white);
+  color: var(--ct-success);
+  flex-shrink: 0;
+}
+.sc-cancel-pick-list {
+  display: grid;
+  gap: 10px;
+}
+.sc-cancel-pick-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 14px 16px;
+  border: 1px solid var(--ct-gray-200);
+  border-radius: 16px;
+  background: var(--ct-white);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+}
+.sc-cancel-pick-card:hover {
+  border-color: var(--ct-brand-200);
+  box-shadow: 0 8px 20px color-mix(in srgb, var(--ct-gray-900) 6%, transparent);
+  transform: translateY(-1px);
+}
+.sc-cancel-pick-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.sc-cancel-pick-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ct-gray-900);
+}
+.sc-cancel-pick-sub {
+  font-size: 13px;
+  color: var(--ct-gray-500);
+}
+.sc-cancel-pick-meta {
+  font-size: 12px;
+}
+.sc-cancel-pick-teacher {
+  font-weight: 500;
+  color: var(--ct-teal);
+}
+.sc-cancel-pick-dur {
+  color: var(--ct-gray-500);
+}
+.sc-cancel-pick-aside {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.sc-cancel-date-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  color: var(--ct-white);
+  line-height: 1.1;
+}
+.sc-cancel-date-tile small {
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.9;
+}
+.sc-cancel-date-tile strong {
+  font-size: 18px;
+  font-weight: 600;
+}
+.sc-cancel-date-tile.is-tone-0 {
+  background: linear-gradient(135deg, var(--ct-info), var(--ct-brand-500));
+  box-shadow: 0 8px 18px color-mix(in srgb, var(--ct-info) 24%, transparent);
+}
+.sc-cancel-date-tile.is-tone-1 {
+  background: linear-gradient(135deg, var(--ct-teal), var(--ct-success));
+  box-shadow: 0 8px 18px color-mix(in srgb, var(--ct-teal) 24%, transparent);
+}
+.sc-cancel-date-tile.is-tone-2 {
+  background: linear-gradient(135deg, var(--ct-brand-500), var(--ct-brand-600));
+  box-shadow: 0 8px 18px color-mix(in srgb, var(--ct-brand-500) 24%, transparent);
+}
+.sc-cancel-date-tile.is-tone-3 {
+  background: linear-gradient(135deg, var(--ct-purple), var(--ct-info));
+  box-shadow: 0 8px 18px color-mix(in srgb, var(--ct-purple) 24%, transparent);
+}
+.sc-cancel-pick-arrow {
+  color: var(--ct-gray-400);
+}
+
+.sc-cancel-summary-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--ct-gray-200);
+  background: var(--ct-white);
+}
+.sc-cancel-summary-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.sc-cancel-summary-head > div:first-child {
+  display: grid;
+  gap: 4px;
+}
+.sc-cancel-summary-head strong {
+  font-size: 14px;
+  color: var(--ct-gray-900);
+}
+.sc-cancel-summary-head span {
+  font-size: 13px;
+  color: var(--ct-gray-500);
+}
+.sc-cancel-editor {
+  border: 1px solid var(--ct-gray-200);
+}
+.sc-cancel-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.sc-entitlement-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ct-gray-200);
+  background: var(--ct-white);
+}
+.sc-entitlement-card.is-free {
+  border-color: color-mix(in srgb, var(--ct-success) 30%, transparent);
+  background: var(--ct-success-bg);
+}
+.sc-entitlement-card.is-within {
+  border-color: color-mix(in srgb, var(--ct-warning) 30%, transparent);
+  background: var(--ct-warning-bg);
+}
+.sc-entitlement-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.sc-entitlement-card.is-free .sc-entitlement-head {
+  color: var(--ct-success);
+}
+.sc-entitlement-card.is-within .sc-entitlement-head {
+  color: var(--ct-warning);
+}
+.sc-entitlement-desc {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ct-gray-700);
+}
+.sc-waiver-options {
+  display: grid;
+  gap: 8px;
+}
+.sc-waiver-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ct-gray-200);
+  background: var(--ct-white);
+  cursor: pointer;
+}
+.sc-waiver-option input {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.sc-waiver-option > div {
+  display: grid;
+  gap: 2px;
+}
+.sc-waiver-option strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ct-gray-900);
+}
+.sc-waiver-option span {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+}
+.sc-waiver-option.is-selected {
+  border-color: var(--ct-brand-500);
+  background: var(--ct-brand-50);
+}
+.sc-entitlement-readonly-note,
+.sc-entitlement-platform-note {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ct-white);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ct-gray-700);
+}
+.sc-cancel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+.sc-cancel-charge-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.sc-cancel-charge-summary small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ct-gray-700);
+}
+.sc-cancel-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
 }

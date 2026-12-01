@@ -10,6 +10,7 @@ import { withDemoSchedulingSamples } from "./demoSchedulingSamples";
 import { withDemoPayrollSamples, withErikaSamples } from "./demoPayrollSamples";
 import LZString from "lz-string";
 import { autoSettleLessons } from "./autoLessonSettlement";
+import { scanMissingCheckInAlerts } from "./checkIn";
 import { restoreLessonSyncNotice } from "./restoreLessonSyncNotice";
 import { migrateFeedbackCatalog } from "./feedbackCatalog";
 import { z } from "zod";
@@ -297,7 +298,8 @@ export const demoRepository = {
         }).data;
       }
     }
-    const after = autoSettleLessons(updated, now);
+    const settled = autoSettleLessons(updated, now);
+    const after = scanMissingCheckInAlerts(settled, now);
     if (after !== before) save(after);
     return after;
   },

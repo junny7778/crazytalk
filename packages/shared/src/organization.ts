@@ -1,4 +1,4 @@
-import type { Account, CatalogEntry, DemoState, Student } from "./model";
+import { isOpsRole, type Account, type CatalogEntry, type DemoState, type Student } from "./model";
 
 export function scopeLabel(_catalog: CatalogEntry[], scope: string) {
   return scope;
@@ -108,7 +108,7 @@ export function migrateStudentOwners(data: DemoState) {
   let changed = false;
   for (const student of data.students) {
     if (student.ownerAccountId || !student.owner) continue;
-    const candidates = data.accounts.filter(a => a.roleId === "ops" && a.name === student.owner &&
+    const candidates = data.accounts.filter(a => isOpsRole(a.roleId) && a.name === student.owner &&
       (!student.roster?.fields["队别"] || a.team === student.roster.fields["队别"]) &&
       (!student.roster?.fields["组别"] || a.group === student.roster.fields["组别"]));
     if (candidates.length !== 1) continue;

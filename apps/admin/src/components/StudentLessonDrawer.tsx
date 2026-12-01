@@ -1,3 +1,10 @@
+import {
+  CheckCircle2,
+  ChevronRight,
+  Clock3,
+  ShieldAlert,
+  Sparkles,
+} from "lucide-react";
 import { operationsNow } from "@crazytalk/shared";
 import ClassInOperationFeedback from "./ClassInOperationFeedback";
 import { formatStudentProgress } from "@crazytalk/shared";
@@ -14,7 +21,12 @@ import {
   adminCancellationAbsenceTag,
   studentCancellationLeadMinutes,
   formatCancellationLead,
+  requiresPostClassPhoto,
+  hasPostClassPhoto,
+  getStudentCancelEntitlement,
+  scheduleUnits,
 } from "@crazytalk/shared";
+import { ImageLightbox } from "./ImageLightbox";
 import {
   Badge,
   Button,
@@ -51,14 +63,31 @@ export function lessonCharge(lesson: Lesson) {
     : "未扣课时";
 }
 
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+function weekdayLabel(date: string) {
+  const day = new Date(`${date}T12:00:00+08:00`).getUTCDay();
+  return WEEKDAYS[day] ?? "";
+}
+
+function cancellationWaiverLabel(cancellation?: Lesson["cancellation"]) {
+  if (!cancellation?.waived) return "";
+  if (cancellation.waiverType === "leader_override") return "教务组长特批免扣";
+  if (cancellation.waiverType === "entitlement") return "已使用新购免扣权益";
+  return "已豁免学员扣课";
+}
+
 export function StudentLessonDrawer({
   lessonId,
+  studentId,
+  candidateLessonIds,
   onClose,
   onReschedule,
   cancelDirectly = false,
   showStudentInDetails = false,
 }: {
   lessonId: string | null;
+  studentId?: string | null;
+  candidateLessonIds?: string[];
   onClose: () => void;
   cancelDirectly?: boolean;
   showStudentInDetails?: boolean;
@@ -68,6 +97,7 @@ export function StudentLessonDrawer({
   const toast = useToast();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const [pickedLessonId, setPickedLessonId] = useState<string | null>(lessonId);
   const [editing, setEditing] = useState<
     "correct" | "cancel" | "report" | "incident" | null
   >(null);
@@ -79,7 +109,10 @@ export function StudentLessonDrawer({
   const [reportMaterial, setReportMaterial] = useState("");
   const [reportFrom, setReportFrom] = useState("");
   const [reportTo, setReportTo] = useState("");
-  const [cancelKind,setCancelKind]=useState("学员请假"),[waived,setWaived]=useState(false);
+  const [cancelKind, setCancelKind] = useState("学员请假");
+  const [waiverMode, setWaiverMode] = useState<
+    "none" | "entitlement" | "leader_override"
+  >("none");
   const [cancelledAt, setCancelledAt] = useState("");
   const [responsibility, setResponsibility] = useState<
     "学员" | "老师" | "平台"
@@ -89,9 +122,20 @@ export function StudentLessonDrawer({
   const [attendance, setAttendance] = useState<Lesson["attendance"]>("正常");
   const [result, setResult] = useState<"已完成" | "缺席">("已完成");
   const [discard, setDiscard] = useState<"close" | "back" | null>(null);
-  const lesson = data.lessons.find((item) => item.id === lessonId);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const candidateKey = candidateLessonIds?.join(",") ?? "";
   useEffect(() => {
-    setEditing(cancelDirectly ? "cancel" : null);setCancelKind("学员请假");setWaived(false);setResponsibility("学员");
+    setPickedLessonId(lessonId);
+  }, [lessonId, studentId, candidateKey]);
+  const candidateLessons = (candidateLessonIds ?? [])
+    .map((id) => data.lessons.find((item) => item.id === id))
+    .filter((item): item is Lesson => Boolean(item));
+  const lesson = data.lessons.find((item) => item.id === pickedLessonId);
+  useEffect(() => {
+    setEditing(cancelDirectly && pickedLessonId ? "cancel" : null);
+    setCancelKind("学员请假");
+    setWaiverMode("none");
+    setResponsibility("学员");
     setCancelledAt("");
     setIncidentReason("学员缺席");
     setIncidentMinutes("");
@@ -99,7 +143,89 @@ export function StudentLessonDrawer({
     setReason("");
     setUnits("");
     setDiscard(null);
-  }, [lessonId, cancelDirectly]);
+  }, [pickedLessonId, cancelDirectly]);
+  const pickerMode = !lesson && Boolean(studentId) && candidateLessons.length > 0;
+  if (pickerMode) {
+    const pickerStudent = data.students.find((item) => item.id === studentId);
+    const entitlement = pickerStudent
+      ? getStudentCancelEntitlement(data, pickerStudent.id)
+      : undefined;
+    return (
+      <Drawer
+        open
+        onClose={onClose}
+        title="选择要取消的课程"
+        description={pickerStudent?.name || "学员"}
+        width={620}
+        footer={<Button onClick={onClose}>关闭</Button>}
+      >
+        <div className="stack sc-lesson-drawer">
+          <div className="sc-cancel-banner">
+            <div className="sc-cancel-banner-body">
+              <strong>共 {candidateLessons.length} 节可取消课程</strong>
+              <p>
+                {entitlement
+                  ? `3 小时内新购免扣权益剩余 ${entitlement.remaining} / ${entitlement.granted} 次（已用 ${entitlement.used} 次）`
+                  : "请选择要取消的课程，进入下一步确认扣课与原因"}
+              </p>
+            </div>
+            <span className="sc-cancel-banner-art" aria-hidden="true">
+              <Sparkles size={22} />
+            </span>
+          </div>
+          <div className="sc-cancel-pick-list">
+            {candidateLessons.map((item, index) => (
+              <button
+                key={item.id}
+                type="button"
+                className="sc-cancel-pick-card"
+                aria-label={`${item.date} ${item.time} ${teacherName(data, item.teacherId)}`}
+                onClick={() => {
+                  setPickedLessonId(item.id);
+                  setEditing("cancel");
+                  setCancelKind("学员请假");
+                  setWaiverMode("none");
+                  setResponsibility("学员");
+                  setCancelledAt("");
+                  setReason("");
+                  setError("");
+                }}
+              >
+                <div className="sc-cancel-pick-main">
+                  <strong className="sc-cancel-pick-title">
+                    {item.time}–{lessonEnd(item.time, item.duration)} ·{" "}
+                    {weekdayLabel(item.date)}
+                  </strong>
+                  <span className="sc-cancel-pick-sub">
+                    {item.material || "未填写教材"} · {item.kind}
+                  </span>
+                  <div className="sc-cancel-pick-meta">
+                    <span className="sc-cancel-pick-teacher">
+                      {teacherName(data, item.teacherId)}
+                    </span>
+                    <span className="sc-cancel-pick-dur">
+                      {" "}
+                      / {item.duration} 分钟
+                    </span>
+                  </div>
+                </div>
+                <div className="sc-cancel-pick-aside">
+                  <div
+                    className={`sc-cancel-date-tile is-tone-${index % 4}`}
+                    aria-hidden="true"
+                  >
+                    <small>{Number(item.date.slice(5, 7))}月</small>
+                    <strong>{Number(item.date.slice(8, 10))}</strong>
+                  </div>
+                  <ChevronRight size={16} className="sc-cancel-pick-arrow" />
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </Drawer>
+    );
+  }
   if (!lesson) return null;
   const student = data.students.find((item) => item.id === lesson.studentId);
   const report = data.reports.find((item) => item.lessonId === lesson.id);
@@ -133,18 +259,48 @@ export function StudentLessonDrawer({
     lesson.status !== "未开始" &&
     can(pending ? "lesson.confirm" : "lesson.correct");
   const canChange = can("student.reschedule") && canChangeStudentLesson(student, lesson);
+  const canExtraWaive = can("lesson.waive_extra");
+  const entitlement = getStudentCancelEntitlement(data, lesson.studentId);
   const cancelAtIso = cancelledAt
     ? cancelledAt.length === 16
       ? `${cancelledAt}:00+08:00`
       : cancelledAt
     : new Date(operationsNow()).toISOString();
+  const cancelLeadMinutes =
+    (Date.parse(lesson.date + "T" + lesson.time + ":00+08:00") -
+      Date.parse(cancelAtIso)) /
+    60000;
+  const isStudentLeaveWithin3h =
+    responsibility === "学员" &&
+    cancelKind === "学员请假" &&
+    Number.isFinite(cancelLeadMinutes) &&
+    cancelLeadMinutes < 180;
+  const effectiveWaiverMode: "none" | "entitlement" | "leader_override" =
+    !isStudentLeaveWithin3h
+      ? "none"
+      : waiverMode === "entitlement" && entitlement.remaining > 0
+        ? "entitlement"
+        : waiverMode === "leader_override" && canExtraWaive
+          ? "leader_override"
+          : "none";
+  const plannedCancelUnits =
+    lesson.plannedUnits ?? scheduleUnits(lesson.duration) ?? 1;
   const charge =
     editing === "cancel"
-      ? cancellationCharge(lesson, responsibility, cancelKind, waived, cancelAtIso)
+      ? cancellationCharge(
+          lesson,
+          responsibility,
+          cancelKind,
+          effectiveWaiverMode !== "none",
+          cancelAtIso,
+        )
       : undefined;
   const dirty =
     editing === "cancel"
-      ? !!reason.trim() || responsibility !== "学员" || waived || cancelKind !== "学员请假"
+      ? !!reason.trim() ||
+        responsibility !== "学员" ||
+        waiverMode !== "none" ||
+        cancelKind !== "学员请假"
       : editing === "incident"
         ? !!reason.trim() || !!incidentMinutes.trim()
         : editing === "correct" &&
@@ -276,7 +432,8 @@ export function StudentLessonDrawer({
           reason,
           responsibility,
           kind: cancelKind,
-          waived,
+          waived: effectiveWaiverMode !== "none",
+          waiverMode: effectiveWaiverMode,
           ...(cancelledIso ? { cancelledAt: cancelledIso } : {}),
         });
         if (!mounted.current) return;
@@ -325,27 +482,43 @@ export function StudentLessonDrawer({
         width={620}
         footer={
           editing ? (
-            <>
-              {editing === "cancel" && <small>{charge === undefined ? "本次不调整课时" : `预计扣除 ${charge} 课时`}</small>}
-              <Button onClick={() => saving ? onClose() : requestClose(cancelDirectly ? "close" : "back")}>
-                {cancelDirectly ? "关闭" : "返回详情"}
-              </Button>
-              <Button
-                loading={saving}
-                variant={editing === "cancel" ? "danger-solid" : "primary"}
-                onClick={save}
-              >
-                {saving ? (editing === "cancel" ? "正在取消课程" : "正在保存") : editing === "report"
-                  ? "保存教材进度"
-                  : editing === "cancel"
-                    ? "确认取消课程"
-                    : editing === "incident"
-                      ? "提交异常登记"
-                      : pending
-                        ? "确认课程结果"
-                        : "保存更正"}
-              </Button>
-            </>
+            <div className={editing === "cancel" ? "sc-cancel-footer" : undefined}>
+              {editing === "cancel" && (
+                <div className="sc-cancel-charge-summary">
+                  {effectiveWaiverMode === "entitlement" && (
+                    <Badge tone="info">使用新购免扣权益</Badge>
+                  )}
+                  {effectiveWaiverMode === "leader_override" && (
+                    <Badge tone="info">组长特批免扣</Badge>
+                  )}
+                  <small>
+                    {charge === undefined
+                      ? "本次不调整课时"
+                      : `预计扣除 ${charge} 课时`}
+                  </small>
+                </div>
+              )}
+              <div className="sc-cancel-footer-actions">
+                <Button onClick={() => saving ? onClose() : requestClose(cancelDirectly ? "close" : "back")}>
+                  {cancelDirectly ? "关闭" : "返回详情"}
+                </Button>
+                <Button
+                  loading={saving}
+                  variant={editing === "cancel" ? "danger-solid" : "primary"}
+                  onClick={save}
+                >
+                  {saving ? (editing === "cancel" ? "正在取消课程" : "正在保存") : editing === "report"
+                    ? "保存教材进度"
+                    : editing === "cancel"
+                      ? "确认取消课程"
+                      : editing === "incident"
+                        ? "提交异常登记"
+                        : pending
+                          ? "确认课程结果"
+                          : "保存更正"}
+                </Button>
+              </div>
+            </div>
           ) : (
             <>
               {lesson.status !== "已取消" && (can("lesson.confirm") || can("lesson.correct")) && (
@@ -395,97 +568,106 @@ export function StudentLessonDrawer({
         }
       >
         <div className="stack sc-lesson-drawer">
-          <div className="row">
-            <Badge
-              tone={
-                lesson.status === "已取消"
-                  ? "neutral"
-                  : lesson.status === "已完成"
-                    ? "success"
-                    : "info"
-              }
-            >
-              {lesson.status}
-            </Badge>
-            {(() => {
-              const cancelTag = adminCancellationAbsenceTag(lesson);
-              return cancelTag ? (
-                <Badge tone={cancelTag === "已豁免" ? "info" : "warning"}>
-                  {cancelTag}
+          {editing !== "cancel" && (
+            <>
+              <div className="row">
+                <Badge
+                  tone={
+                    lesson.status === "已取消"
+                      ? "neutral"
+                      : lesson.status === "已完成"
+                        ? "success"
+                        : "info"
+                  }
+                >
+                  {lesson.status}
                 </Badge>
-              ) : null;
-            })()}
-            <Badge tone={lesson.kind === "固定课" ? "info" : "neutral"}>{lesson.kind}</Badge>
-          </div>
-          {lesson.status === "已取消" && lesson.cancellation && (() => {
-            const lead = studentCancellationLeadMinutes(lesson);
-            return (
-              <div className="notice">
-                <span>
-                  取消记录：{lesson.cancellation.kind}
-                  {lead !== null ? `（${formatCancellationLead(lead)}）` : ""}
-                  {lesson.cancellation.waived ? " · 已豁免学员扣课" : ""}
-                </span>
+                {(() => {
+                  const cancelTag = adminCancellationAbsenceTag(lesson);
+                  return cancelTag ? (
+                    <Badge tone={cancelTag === "已豁免" ? "info" : "warning"}>
+                      {cancelTag}
+                    </Badge>
+                  ) : null;
+                })()}
+                <Badge tone={lesson.kind === "固定课" ? "info" : "neutral"}>{lesson.kind}</Badge>
+                {requiresPostClassPhoto(lesson) && !hasPostClassPhoto(data.reports, lesson.id) ? (
+                  <Badge tone="warning">待老师传图</Badge>
+                ) : null}
               </div>
-            );
-          })()}
-          {lesson.incident && (
-            <div className="notice">
-              <span>
-                异常记录：{lesson.incident.reason}
-                {lesson.incident.minutes != null ? `（${lesson.incident.minutes} 分钟）` : ""} ·{" "}
-                {lesson.incident.note} · {lesson.incident.operator}
-              </span>
-            </div>
+              {lesson.status === "已取消" && lesson.cancellation && (() => {
+                const lead = studentCancellationLeadMinutes(lesson);
+                const waiverText = cancellationWaiverLabel(lesson.cancellation);
+                return (
+                  <div className="notice">
+                    <span>
+                      取消记录：{lesson.cancellation.kind}
+                      {lead !== null ? `（${formatCancellationLead(lead)}）` : ""}
+                      {waiverText ? ` · ${waiverText}` : ""}
+                    </span>
+                  </div>
+                );
+              })()}
+              {lesson.incident && (
+                <div className="notice">
+                  <span>
+                    异常记录：{lesson.incident.reason}
+                    {lesson.incident.minutes != null ? `（${lesson.incident.minutes} 分钟）` : ""} ·{" "}
+                    {lesson.incident.note} · {lesson.incident.operator}
+                  </span>
+                </div>
+              )}
+              <dl className="sc-facts">
+                {showStudentInDetails && (
+                  <div>
+                    <dt>学员</dt>
+                    <dd>{student?.name || "未关联学员"}</dd>
+                  </div>
+                )}
+                <div>
+                  <dt>上课时间</dt>
+                  <dd>
+                    {lesson.date} {lesson.time}–
+                    {lessonEnd(lesson.time, lesson.duration)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>时长</dt>
+                  <dd>{lesson.duration} 分钟</dd>
+                </div>
+                <div>
+                  <dt>上课老师</dt>
+                  <dd>{teacherName(data, lesson.teacherId)}</dd>
+                </div>
+                <div>
+                  <dt>教材</dt>
+                  <dd>{lesson.material || "未填写"}</dd>
+                </div>
+                <div>
+                  <dt>出勤情况</dt>
+                  <dd>
+                    {lesson.status === "未开始"
+                      ? "待上课"
+                      : lesson.status === "已取消"
+                        ? (() => {
+                            const cancelTag = adminCancellationAbsenceTag(lesson);
+                            const waiverText = cancellationWaiverLabel(lesson.cancellation);
+                            return cancelTag === "已豁免"
+                              ? `已豁免（${waiverText === "教务组长特批免扣" ? "教务组长特批免扣" : waiverText === "已使用新购免扣权益" ? "已使用新购免扣权益" : "免扣学员课时"}）`
+                              : cancelTag === "学员缺席"
+                                ? "学员缺席（课前 3 小时内取消）"
+                                : "课程已取消";
+                          })()
+                        : lesson.attendance}
+                  </dd>
+                </div>
+                <div>
+                  <dt>课时结果</dt>
+                  <dd>{lessonCharge(lesson)}</dd>
+                </div>
+              </dl>
+            </>
           )}
-          <dl className="sc-facts">
-            {showStudentInDetails && (
-              <div>
-                <dt>学员</dt>
-                <dd>{student?.name || "未关联学员"}</dd>
-              </div>
-            )}
-            <div>
-              <dt>上课时间</dt>
-              <dd>
-                {lesson.date} {lesson.time}–
-                {lessonEnd(lesson.time, lesson.duration)}
-              </dd>
-            </div>
-            <div>
-              <dt>时长</dt>
-              <dd>{lesson.duration} 分钟</dd>
-            </div>
-            <div>
-              <dt>上课老师</dt>
-              <dd>{teacherName(data, lesson.teacherId)}</dd>
-            </div>
-            <div>
-              <dt>教材</dt>
-              <dd>{lesson.material || "未填写"}</dd>
-            </div>
-            <div>
-              <dt>出勤情况</dt>
-              <dd>
-                {lesson.status === "未开始"
-                  ? "待上课"
-                  : lesson.status === "已取消"
-                    ? (() => {
-                        const cancelTag = adminCancellationAbsenceTag(lesson);
-                        return cancelTag === "已豁免"
-                          ? "已豁免（免扣学员课时）"
-                          : cancelTag === "学员缺席"
-                            ? "学员缺席（课前 3 小时内取消）"
-                            : "课程已取消";
-                      })()
-                    : lesson.attendance}
-              </dd>
-            </div>
-            <div>
-              <dt>课时结果</dt>
-              <dd>{lessonCharge(lesson)}</dd>
-            </div>
-          </dl>
           {editing === "incident" && (
             <section {...(saving ? { inert: "" } : {})} className="sc-editor">
               <h3>登记课程异常</h3>
@@ -634,46 +816,217 @@ export function StudentLessonDrawer({
           )}
           <ClassInOperationFeedback studentId={lesson.studentId}/>
           {editing === "cancel" && (
-            <section {...(saving ? {inert:""}: {})} className="sc-editor">
-              <h3>取消本节课程</h3>
-              <p>
-                将取消 {lesson.date} {lesson.time}{" "}
-                的这节课，保留历史记录。学员课前 3 小时内请假按原课节扣课，已核准的豁免另记。
-              </p>
-              <Field label="取消原因方">
-                <Select
-                  value={responsibility}
-                  onValueChange={(value) => {
-                    if (
-                      value === "学员" ||
-                      value === "老师" ||
-                      value === "平台"
-                    )
-                      {setResponsibility(value);setCancelKind(value==="学员"?"学员请假":value==="老师"?"老师取消":"误操作");setWaived(false);}
-                  }}
-                >
-                  <option>学员</option>
-                  <option>老师</option>
-                  <option>平台</option>
-                </Select>
-              </Field>
-              <Field label="取消类型"><Select value={cancelKind} onValueChange={setCancelKind}>{(responsibility==="学员"?["学员请假","换老师","换时间","停课","已核实网络故障"]:responsibility==="老师"?["老师取消","老师缺席","教材错误或重复","已核实网络故障"]:["误操作","已核实网络故障","其他"]).map(v=><option key={v}>{v}</option>)}</Select></Field>
-              {cancelKind==="学员请假" && <label><input type="checkbox" checked={waived} onChange={e=>setWaived(e.target.checked)}/>教务已核准临时豁免（在原因中记录依据）</label>}
-              <Field label="实际取消时间（北京时间，选填）" hint="补录取消或核对课前时间差时填写，留空按当前操作时间计算。">
-                <input
-                  aria-label="实际取消时间"
-                  type="datetime-local"
-                  value={cancelledAt}
-                  onChange={(event) => setCancelledAt(event.target.value)}
-                />
-              </Field>
-              <Field label="取消原因" required>
-                <textarea
-                  value={reason}
-                  onChange={(event) => setReason(event.target.value)}
-                />
-              </Field>
-            </section>
+            <>
+              <div className="sc-cancel-summary-card">
+                <div className="sc-cancel-summary-head">
+                  <div>
+                    <strong>
+                      {lesson.date}（{weekdayLabel(lesson.date)}）{lesson.time}–
+                      {lessonEnd(lesson.time, lesson.duration)}
+                    </strong>
+                    <span>
+                      {teacherName(data, lesson.teacherId)} ·{" "}
+                      {lesson.material || "未填写教材"} · {lesson.duration} 分钟
+                    </span>
+                  </div>
+                  <div className="row">
+                    <Badge tone={lesson.kind === "固定课" ? "info" : "neutral"}>
+                      {lesson.kind}
+                    </Badge>
+                    {cancelDirectly && candidateLessons.length > 1 && (
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          setPickedLessonId(null);
+                          setEditing(null);
+                          setWaiverMode("none");
+                          setReason("");
+                          setError("");
+                        }}
+                      >
+                        更换课程
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+              <section {...(saving ? { inert: "" } : {})} className="sc-editor sc-cancel-editor">
+                <div className="sc-cancel-grid-2">
+                  <Field label="取消原因方">
+                    <Select
+                      value={responsibility}
+                      onValueChange={(value) => {
+                        if (
+                          value === "学员" ||
+                          value === "老师" ||
+                          value === "平台"
+                        ) {
+                          setResponsibility(value);
+                          setCancelKind(
+                            value === "学员"
+                              ? "学员请假"
+                              : value === "老师"
+                                ? "老师取消"
+                                : "误操作",
+                          );
+                          setWaiverMode("none");
+                        }
+                      }}
+                    >
+                      <option>学员</option>
+                      <option>老师</option>
+                      <option>平台</option>
+                    </Select>
+                  </Field>
+                  <Field label="取消类型">
+                    <Select
+                      value={cancelKind}
+                      onValueChange={(value) => {
+                        setCancelKind(value);
+                        if (value !== "学员请假") setWaiverMode("none");
+                      }}
+                    >
+                      {(responsibility === "学员"
+                        ? ["学员请假", "换老师", "换时间", "停课", "已核实网络故障"]
+                        : responsibility === "老师"
+                          ? ["老师取消", "老师缺席", "教材错误或重复", "已核实网络故障"]
+                          : ["误操作", "已核实网络故障", "其他"]
+                      ).map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </Select>
+                  </Field>
+                </div>
+                {responsibility === "学员" && cancelKind === "学员请假" && (
+                  <div
+                    className={`sc-entitlement-card ${
+                      !Number.isFinite(cancelLeadMinutes)
+                        ? "is-within"
+                        : cancelLeadMinutes >= 180
+                          ? "is-free"
+                          : "is-within"
+                    }`}
+                  >
+                    {Number.isFinite(cancelLeadMinutes) && cancelLeadMinutes >= 180 ? (
+                      <>
+                        <div className="sc-entitlement-head">
+                          <CheckCircle2 size={16} />
+                          <strong>提前 3 小时以上请假 · 不扣学员课时</strong>
+                        </div>
+                        <p className="sc-entitlement-desc">
+                          {formatCancellationLead(cancelLeadMinutes).replace(/取消$/, "")}，按规则不扣学员课时，也不消耗新购免扣权益（当前剩余 {entitlement.remaining} / {entitlement.granted} 次）。
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <div className="sc-entitlement-head">
+                          {entitlement.remaining > 0 ? (
+                            <Clock3 size={16} />
+                          ) : (
+                            <ShieldAlert size={16} />
+                          )}
+                          <strong>
+                            {entitlement.remaining > 0
+                              ? "课前 3 小时内请假 · 按规则需扣课时或使用免扣权益"
+                              : "课前 3 小时内请假 · 新购免扣权益已用完"}
+                          </strong>
+                        </div>
+                        <p className="sc-entitlement-desc">
+                          {Number.isFinite(cancelLeadMinutes)
+                            ? `${formatCancellationLead(cancelLeadMinutes).replace(/取消$/, "")}，按规则需扣 ${plannedCancelUnits} 课时；`
+                            : `按课前 3 小时内取消需扣 ${plannedCancelUnits} 课时；`}
+                          新购累计赠送 {entitlement.granted} 次 · 已用 {entitlement.used} 次 · 剩余{" "}
+                          <strong>{entitlement.remaining} 次</strong>
+                          {entitlement.shared ? "（共享订单共用权益）" : ""}
+                          {entitlement.overrideCount > 0
+                            ? ` · 另有组长特批 ${entitlement.overrideCount} 次`
+                            : ""}
+                          。
+                        </p>
+                        <div className="sc-waiver-options" role="radiogroup" aria-label="扣课与免扣权益处理">
+                          <label
+                            className={`sc-waiver-option ${effectiveWaiverMode === "none" ? "is-selected" : ""}`}
+                          >
+                            <input
+                              type="radio"
+                              name={`waiver-${lesson.id}`}
+                              checked={effectiveWaiverMode === "none"}
+                              onChange={() => setWaiverMode("none")}
+                            />
+                            <div>
+                              <strong>正常扣减 {plannedCancelUnits} 课时</strong>
+                              <span>保留常规扣课记录，不消耗新购免扣权益</span>
+                            </div>
+                          </label>
+                          {entitlement.remaining > 0 && (
+                            <label
+                              className={`sc-waiver-option ${effectiveWaiverMode === "entitlement" ? "is-selected" : ""}`}
+                            >
+                              <input
+                                type="radio"
+                                name={`waiver-${lesson.id}`}
+                                checked={effectiveWaiverMode === "entitlement"}
+                                onChange={() => setWaiverMode("entitlement")}
+                              />
+                              <div>
+                                <strong>使用 1 次新购免扣权益（本节不扣课时）</strong>
+                                <span>
+                                  核销后剩余 {Math.max(0, entitlement.remaining - 1)} 次
+                                </span>
+                              </div>
+                            </label>
+                          )}
+                          {canExtraWaive && (
+                            <label
+                              className={`sc-waiver-option ${effectiveWaiverMode === "leader_override" ? "is-selected" : ""}`}
+                            >
+                              <input
+                                type="radio"
+                                name={`waiver-${lesson.id}`}
+                                checked={effectiveWaiverMode === "leader_override"}
+                                onChange={() => setWaiverMode("leader_override")}
+                              />
+                              <div>
+                                <strong>教务组长特批免扣课时</strong>
+                                <span>不占用新购权益额度，请在下方原因中写明特批依据</span>
+                              </div>
+                            </label>
+                          )}
+                        </div>
+                        {entitlement.remaining === 0 && !canExtraWaive && (
+                          <div className="sc-entitlement-readonly-note">
+                            当前账号无二次及以上免扣权限；如属学员投诉或特殊客情需特批免扣，请联系教务组长或管理员操作。
+                          </div>
+                        )}
+                        {Number.isFinite(cancelLeadMinutes) &&
+                          cancelLeadMinutes < 30 &&
+                          effectiveWaiverMode !== "none" && (
+                            <div className="sc-entitlement-platform-note">
+                              课前 30 分钟内取消，NP 老师与 SO 仍按 50% 计薪，豁免成本由平台承担。
+                            </div>
+                          )}
+                      </>
+                    )}
+                  </div>
+                )}
+                <Field label="实际取消时间（北京时间，选填）" hint="补录取消或核对课前时间差时填写，留空按当前操作时间计算。">
+                  <input
+                    aria-label="实际取消时间"
+                    type="datetime-local"
+                    value={cancelledAt}
+                    onChange={(event) => setCancelledAt(event.target.value)}
+                  />
+                </Field>
+                <Field label="取消原因" required>
+                  <textarea
+                    placeholder="填写请假或取消原因；组长特批免扣请写明特批依据"
+                    value={reason}
+                    onChange={(event) => setReason(event.target.value)}
+                  />
+                </Field>
+              </section>
+            </>
           )}
           {error && (
             <p role="alert" className="danger">
@@ -686,13 +1039,38 @@ export function StudentLessonDrawer({
                 <h3>教材进度</h3>
                 {report ? (
                   <div className="sc-report">
-                    <strong>{report.material}</strong>{report.screenshot && <img src={report.screenshot} width={220} alt="当节教材结束页"/>}
-                    <p>
-                      {report.from
-                        ? `${formatStudentProgress(report.from)} → `
-                        : ""}
-                      {formatStudentProgress(report.to)}
-                    </p>
+                    <strong>{report.material}</strong>
+                    {report.screenshot ? (
+                      <button
+                        type="button"
+                        style={{
+                          border: 0,
+                          background: "transparent",
+                          padding: 0,
+                          cursor: "zoom-in",
+                        }}
+                        onClick={() => setLightboxSrc(report.screenshot!)}
+                      >
+                        <img
+                          src={report.screenshot}
+                          width={240}
+                          alt="当节教材结束页"
+                          style={{
+                            borderRadius: 10,
+                            border: "1px solid var(--ct-gray-200)",
+                            display: "block",
+                          }}
+                        />
+                      </button>
+                    ) : null}
+                    {report.to ? (
+                      <p>
+                        {report.from
+                          ? `${formatStudentProgress(report.from)} → `
+                          : ""}
+                        {formatStudentProgress(report.to)}
+                      </p>
+                    ) : null}
                     <p className="muted">
                       {report.date} · {teacherName(data, report.teacherId)}
                     </p>
@@ -751,6 +1129,11 @@ export function StudentLessonDrawer({
           )}
         </div>
       </Drawer>
+      <ImageLightbox
+        src={lightboxSrc}
+        caption={report ? `${report.material} · ${lesson.date} ${lesson.time}` : undefined}
+        onClose={() => setLightboxSrc(null)}
+      />
       <Modal
         open={discard !== null}
         onClose={() => setDiscard(null)}

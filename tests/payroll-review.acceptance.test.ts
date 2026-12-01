@@ -543,7 +543,7 @@ it("D08: OP 课表生效日期与最多两份活跃课表，OP 老师端只读�
         type: "teacher.save",
         teacher: { ...f.state().teachers.find((item) => item.id === f.a.id)!, availability: [] },
       }),
-    ).toThrow("OP 老师不可自助修改");
+    ).toThrow("联系 TM");
 
     // Locked payroll period blocks setting effective date inside confirmed statement
     (f.state().halfMonthPayroll ??= []).push({

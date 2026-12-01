@@ -69,6 +69,10 @@ import {
   Tabs,
 } from "@crazytalk/ui";
 import { exportCsv, tone, useBusinessAction } from "./common";
+import {
+  TeacherCommunicationsPanel,
+  TrainingKitManagerPanel,
+} from "../../components/TeacherContentManager";
 import "./operations.css";
 const defaultPhotos = [1, 2, 3, 4].map(
   (number) => `/avatars/avatar-${number}.webp`,
@@ -210,6 +214,7 @@ export default function Teachers() {
       "training",
     ].find((value) => value === requestedTab) || "availability";
   const q = params.get("q") || "";
+  const [listTab, setListTab] = useState<"list" | "comms" | "training">("list");
   const teacher = data.teachers.find((t) => t.id === id);
   const photoInputRef = useRef<HTMLInputElement>(null);
   const displayPhotosInputRef = useRef<HTMLInputElement>(null);
@@ -1162,7 +1167,27 @@ export default function Teachers() {
               </>
             }
           />
-          <Panel>
+          {(can("teacher.edit") || can("training.edit")) && (
+            <Tabs
+              value={listTab}
+              onChange={(v) => setListTab(v as "list" | "comms" | "training")}
+              items={[
+                { value: "list", label: "老师列表" },
+                ...(can("teacher.edit")
+                  ? [{ value: "comms", label: "公告与消息" }]
+                  : []),
+                ...(can("training.edit")
+                  ? [{ value: "training", label: "Training Kit" }]
+                  : []),
+              ]}
+            />
+          )}
+          {listTab === "comms" && can("teacher.edit") ? (
+            <TeacherCommunicationsPanel />
+          ) : listTab === "training" && can("training.edit") ? (
+            <TrainingKitManagerPanel />
+          ) : (
+            <Panel>
             <div className="toolbar">
               <SearchInput
                 value={q}
@@ -1341,6 +1366,7 @@ export default function Teachers() {
             />
             {!filtered.length && <EmptyState title="没有符合条件的老师" />}
           </Panel>
+          )}
         </>
       )}
       {card && <ProfileCard content={card} onClose={() => setCard(null)} />}

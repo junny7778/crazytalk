@@ -1,4 +1,5 @@
 import { packagePurchases } from "./packagePurchases";
+import { studentCancellationLeadMinutes } from "./lessonAttendance";
 import { DEMO_TODAY, type DemoState, type Student } from "./model";
 
 export function createOpeningPackage(
@@ -172,6 +173,65 @@ export function accountBalanceReviewIssue(data: DemoState, members: string[]) {
   if (sources.length > 1 && sources.some(order => order.kind === "期初余额" && order.studentIds.some(id => data.students.some(student => student.id === id && student.roster))))
     return "存在历史导入的多份余额，可能重复记录家庭余额，请先核实历史余额再合并";
   return "";
+}
+
+export type StudentCancelEntitlement = {
+  granted: number;
+  used: number;
+  remaining: number;
+  overrideCount: number;
+  shared: boolean;
+  memberIds: string[];
+};
+
+export function getStudentCancelEntitlement(
+  data: DemoState,
+  studentId: string,
+): StudentCancelEntitlement {
+  const group = sharedBalanceGroup(data, studentId);
+  const memberIds = group.members;
+  const memberSet = new Set(memberIds);
+  const sourceIds = new Set(group.sources.map((order) => order.id));
+  const purchaseIds = new Set<string>();
+  const isEligibleNewOrder = (kind: string, units: number) =>
+    ["新购", "购课"].includes(kind) && (units === 72 || units === 144);
+
+  for (const purchase of packagePurchases(data)) {
+    if (!isEligibleNewOrder(purchase.kind, purchase.units)) continue;
+    if (
+      sourceIds.has(purchase.packageId) ||
+      purchase.studentIds.some((id) => memberSet.has(id))
+    ) {
+      purchaseIds.add(purchase.id);
+    }
+  }
+  for (const credit of data.credits) {
+    if (!isEligibleNewOrder(credit.type, credit.units)) continue;
+    const belongs =
+      (credit.orderId && sourceIds.has(credit.orderId)) ||
+      memberSet.has(credit.studentId) ||
+      credit.purchaseStudentIds?.some((id) => memberSet.has(id));
+    if (belongs) purchaseIds.add(credit.purchaseId ?? credit.id);
+  }
+
+  let used = 0;
+  let overrideCount = 0;
+  for (const lesson of data.lessons) {
+    if (!memberSet.has(lesson.studentId) || lesson.status !== "已取消") continue;
+    const lead = studentCancellationLeadMinutes(lesson);
+    if (lead === null || lead >= 180 || !lesson.cancellation?.waived) continue;
+    if (lesson.cancellation.waiverType === "leader_override") overrideCount++;
+    else used++;
+  }
+  const granted = purchaseIds.size;
+  return {
+    granted,
+    used,
+    remaining: Math.max(0, granted - used),
+    overrideCount,
+    shared: memberIds.length > 1,
+    memberIds,
+  };
 }
 
 export function accountBalanceAlignmentIssue(data: DemoState, studentId: string) {

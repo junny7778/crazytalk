@@ -333,7 +333,16 @@ export const teacherSchema = z.preprocess(
   }),
 );
 export const lessonSchema = z.object({
-  cancellation:z.object({kind:z.string(),at:z.string(),responsibility:z.string(),waived:z.boolean()}).optional(),
+  cancellation: z
+    .object({
+      kind: z.string(),
+      at: z.string(),
+      responsibility: z.string(),
+      waived: z.boolean(),
+      waiverType: z.enum(["entitlement", "leader_override"]).optional(),
+      waivedBy: z.string().optional(),
+    })
+    .optional(),
   requiresScreenshot:z.boolean().optional(),
   classInTeacherExceptionMinutes: z.number().nonnegative().optional(),
   classInTeacherLateMinutes: z.number().nonnegative().optional(),
@@ -656,6 +665,76 @@ export const reportSchema = z.object({
   comment: z.string(),
   suggestedLevel: z.string(),
   recordedAt: z.string().optional(),
+  updatedAt: z.string().optional(),
+});
+export const teacherCheckInSchema = z.object({
+  id: z.string(),
+  teacherId: z.string(),
+  date: z.string(),
+  firstLessonId: z.string(),
+  firstLessonStart: z.string(),
+  firstLessonEnd: z.string(),
+  status: z.enum(["on_time", "late", "missed"]),
+  checkedInAt: z.string().optional(),
+  alertSentAt: z.string().optional(),
+  alertRecipientIds: z.array(z.string()).default([]),
+  resolvedAt: z.string().optional(),
+});
+export const announcementSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  body: z.string(),
+  publishedAt: z.string(),
+  expiresAt: z.string().optional(),
+  pinned: z.boolean().default(true),
+  active: z.boolean().default(true),
+  createdBy: z.string(),
+});
+export const teacherMessageSchema = z.object({
+  id: z.string(),
+  teacherId: z.string(),
+  category: z.enum(["system", "academic", "payroll", "feedback", "training"]),
+  title: z.string(),
+  body: z.string(),
+  createdAt: z.string(),
+  readAt: z.string().optional(),
+  targetPath: z.string().optional(),
+  relatedId: z.string().optional(),
+  createdBy: z.string(),
+});
+export const trainingMaterialSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["pdf", "doc", "video", "link"]),
+  title: z.string(),
+  url: z.string(),
+  sizeText: z.string().optional(),
+});
+export const trainingQuestionSchema = z.object({
+  id: z.string(),
+  prompt: z.string(),
+  options: z.array(z.string()).min(2),
+  answerIndices: z.array(z.number().int().nonnegative()).default([]),
+  multi: z.boolean().default(false),
+});
+export const trainingCourseSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  summary: z.string(),
+  required: z.boolean().default(true),
+  materials: z.array(trainingMaterialSchema).default([]),
+  questions: z.array(trainingQuestionSchema).default([]),
+  passScore: z.number().int().min(0).max(100).default(80),
+  updatedAt: z.string(),
+  active: z.boolean().default(true),
+});
+export const trainingAttemptSchema = z.object({
+  id: z.string(),
+  courseId: z.string(),
+  teacherId: z.string(),
+  answers: z.record(z.string(), z.array(z.number().int().nonnegative())),
+  score: z.number().int().min(0).max(100),
+  passed: z.boolean(),
+  submittedAt: z.string(),
 });
 export const roleSchema = z.object({
   id: z.string(),
@@ -746,6 +825,11 @@ export const stateSchema = z.object({
   leaves: z.array(leaveSchema),
   referrals: z.array(referralSchema).default([]),
   tasks: z.array(serviceTaskSchema).default([]),
+  teacherCheckIns: z.array(teacherCheckInSchema).default([]),
+  announcements: z.array(announcementSchema).default([]),
+  teacherMessages: z.array(teacherMessageSchema).default([]),
+  trainingCourses: z.array(trainingCourseSchema).default([]),
+  trainingAttempts: z.array(trainingAttemptSchema).default([]),
   rules: z.object({
     lowBalance: z.number(),
     trainingRequired: z.boolean(),
@@ -775,6 +859,13 @@ export type Leave = z.infer<typeof leaveSchema>;
 export type DemoState = z.infer<typeof stateSchema>;
 export type Referral = z.infer<typeof referralSchema>;
 export type ServiceTask = z.infer<typeof serviceTaskSchema>;
+export type TeacherCheckIn = z.infer<typeof teacherCheckInSchema>;
+export type Announcement = z.infer<typeof announcementSchema>;
+export type TeacherMessage = z.infer<typeof teacherMessageSchema>;
+export type TrainingMaterial = z.infer<typeof trainingMaterialSchema>;
+export type TrainingQuestion = z.infer<typeof trainingQuestionSchema>;
+export type TrainingCourse = z.infer<typeof trainingCourseSchema>;
+export type TrainingAttempt = z.infer<typeof trainingAttemptSchema>;
 export function studentOrderStatus(status: Student["status"]): string {
   return status === "退费"
     ? "退款"
@@ -950,7 +1041,10 @@ export type Command = { operator?: string } & (
     }
   | {
       type: "lesson.cancel";
-      kind?:string; cancelledAt?:string; waived?:boolean;
+      kind?: string;
+      cancelledAt?: string;
+      waived?: boolean;
+      waiverMode?: "none" | "entitlement" | "leader_override";
       id: string;
       reason: string;
       responsibility: "学员" | "老师" | "平台";
@@ -1087,6 +1181,38 @@ export type Command = { operator?: string } & (
   | { type: "leave.request"; leave: Omit<Leave, "id" | "status"> }
   | { type: "leave.review"; id: string; approve: boolean }
   | { type: "language.set"; language: "zh" | "en" }
+  | { type: "checkin.submit"; teacherId: string; date?: string }
+  | {
+      type: "announcement.save";
+      announcement: Omit<Announcement, "id" | "publishedAt"> & {
+        id?: string;
+        publishedAt?: string;
+      };
+    }
+  | { type: "announcement.delete"; id: string }
+  | {
+      type: "teacherMessage.send";
+      teacherIds: string[];
+      category: TeacherMessage["category"];
+      title: string;
+      body: string;
+      targetPath?: string;
+    }
+  | { type: "teacherMessage.read"; id: string }
+  | { type: "teacherMessage.readAll"; teacherId: string }
+  | {
+      type: "trainingCourse.save";
+      course: Omit<TrainingCourse, "id" | "updatedAt"> & {
+        id?: string;
+        updatedAt?: string;
+      };
+    }
+  | {
+      type: "training.attempt.submit";
+      courseId: string;
+      teacherId: string;
+      answers: Record<string, number[]>;
+    }
 );
 // Demo keeps its reference date. Business entry points refresh this before reading or writing.
 export let DEMO_TODAY = DEMO_DATE;
@@ -1119,6 +1245,7 @@ export const permissionGroups = [
       "credit.add",
       "credit.compensate",
       "student.reschedule",
+      "lesson.waive_extra",
       "student.refund",
       "student.import",
       "student.export",
@@ -1198,33 +1325,45 @@ export function superAdminRole(): Role {
   };
 }
 
+export function isOpsRole(roleId: string): boolean {
+  return roleId === "ops" || roleId === "ops_lead";
+}
+
 export function staffRoles(): Role[] {
+  const opsPermissions = [
+    "dashboard.overview",
+    "dashboard.utilization",
+    "student.view",
+    "student.create",
+    "student.edit",
+    "student.reschedule",
+    "credit.add",
+    "credit.compensate",
+    "schedule.view",
+    "schedule.create",
+    "lesson.view",
+    "lesson.confirm",
+    "lesson.correct",
+    "sync.retry",
+    "classin_account.link",
+    "feedback.view",
+    "feedback.create",
+    "feedback.process",
+    "teacher.view",
+  ];
   return [
     {
       id: "ops",
       name: "教务",
       description: "学员服务、排班与课后确认",
-      permissions: [
-        "dashboard.overview",
-        "dashboard.utilization",
-        "student.view",
-        "student.create",
-        "student.edit",
-        "student.reschedule",
-        "credit.add",
-        "credit.compensate",
-        "schedule.view",
-        "schedule.create",
-        "lesson.view",
-        "lesson.confirm",
-        "lesson.correct",
-        "sync.retry",
-        "classin_account.link",
-        "feedback.view",
-        "feedback.create",
-        "feedback.process",
-        "teacher.view",
-      ],
+      permissions: opsPermissions,
+      scope: "本组",
+    },
+    {
+      id: "ops_lead",
+      name: "教务组长",
+      description: "教务统筹、学员服务与超额免扣特批",
+      permissions: [...opsPermissions, "lesson.waive_extra"],
       scope: "本组",
     },
     {
@@ -1252,7 +1391,7 @@ export function staffRoles(): Role[] {
 }
 
 export function isSystemRole(id: string): boolean {
-  return id === "admin" || id === "ops" || id === "tm";
+  return id === "admin" || id === "ops" || id === "ops_lead" || id === "tm";
 }
 
 export const permissionLabels: Record<string, string> = {
@@ -1265,6 +1404,7 @@ export const permissionLabels: Record<string, string> = {
   "credit.add": "加课时",
   "credit.compensate": "补偿与赠送",
   "student.reschedule": "调课换老师",
+  "lesson.waive_extra": "特批免扣课时",
   "student.refund": "退费",
   "student.import": "导入学员",
   "student.export": "导出学员",

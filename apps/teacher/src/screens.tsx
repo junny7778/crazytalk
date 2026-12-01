@@ -26,6 +26,7 @@ import {
   type Lesson,
   type Student,
   isRegularTime,
+  isTeacherStudentAbsent,
 } from "@crazytalk/shared";
 import {
   Select,
@@ -87,6 +88,7 @@ export function ScheduleView({
   openLesson,
   findStudent,
   dateLabel,
+  studentCancelMinutes = 30,
 }: {
   lessons: Lesson[];
   t: (key: TextKey) => string;
@@ -94,6 +96,7 @@ export function ScheduleView({
   openLesson: (lesson: Lesson) => void;
   findStudent: (id: string) => Student | undefined;
   dateLabel: (date: string) => string;
+  studentCancelMinutes?: number;
 }) {
   const [mode, setMode] = useState("day");
   const [date, setDate] = useState(DEMO_TODAY);
@@ -176,13 +179,18 @@ export function ScheduleView({
               <div className="teacher-lesson-info">
                 <strong>{findStudent(l.studentId)?.name}</strong>
                 <span>{l.material}</span>
-                <small>
-                  {l.status === "已取消"
-                    ? t("cancelled")
-                    : l.date < DEMO_TODAY
-                      ? t("completed")
-                      : t("upcoming")}
-                </small>
+                <span className="teacher-lesson-status-row">
+                  <small>
+                    {l.status === "已取消"
+                      ? t("cancelled")
+                      : l.date < DEMO_TODAY
+                        ? t("completed")
+                        : t("upcoming")}
+                  </small>
+                  {isTeacherStudentAbsent(l, studentCancelMinutes) && (
+                    <Badge tone="info">{t("studentAbsent")}</Badge>
+                  )}
+                </span>
               </div>
               <ChevronRight size={18} />
             </button>
@@ -568,9 +576,13 @@ export function Availability({
         <>
           <div className="teacher-card teacher-form">
             <h2>{t("usualHours")}</h2>
+            {teacher.payMode === "OP" && (
+              <div className="notice notice-info">{t("opAvailabilityReadOnly")}</div>
+            )}
             <WeeklyAvailabilityEditor
               value={availability}
               language={language}
+              disabled={teacher.payMode === "OP"}
               legacy={teacher.availabilitySource === "legacy"}
               onChange={(value) => {
                 setAvailability(value);
@@ -578,7 +590,24 @@ export function Availability({
                 setError("");
               }}
             />
-            {affected.length > 0 && (
+            {teacher.pendingSchedule && (
+              <div className="inset stack">
+                <strong>
+                  {t("pendingScheduleTitle")}（{t("pendingScheduleFrom")}：{teacher.pendingSchedule.effectiveDate}）
+                </strong>
+                <WeeklyAvailabilityEditor
+                  value={{
+                    availability: teacher.pendingSchedule.slots,
+                    availabilityFrom: teacher.pendingSchedule.effectiveDate,
+                    availabilityNote: "",
+                  }}
+                  language={language}
+                  disabled
+                  onChange={() => {}}
+                />
+              </div>
+            )}
+            {affected.length > 0 && teacher.payMode !== "OP" && (
               <div className="notice">
                 {affected.length} {t("affectedLessons")} ·{" "}
                 {t("changeNeedsReview")}
@@ -589,16 +618,18 @@ export function Availability({
                 {error}
               </p>
             )}
-            <Button
-              variant="primary"
-              disabled={
-                Boolean(availabilityInputError(availability, language)) ||
-                (!availabilityDirty && teacher.availabilitySource !== "legacy")
-              }
-              onClick={save}
-            >
-              {t("saveAvailability")}
-            </Button>
+            {teacher.payMode !== "OP" && (
+              <Button
+                variant="primary"
+                disabled={
+                  Boolean(availabilityInputError(availability, language)) ||
+                  (!availabilityDirty && teacher.availabilitySource !== "legacy")
+                }
+                onClick={save}
+              >
+                {t("saveAvailability")}
+              </Button>
+            )}
           </div>
         </>
       ) : (

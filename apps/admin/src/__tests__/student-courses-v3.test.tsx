@@ -415,4 +415,63 @@ describe("学员课程列表、日历与详情", () => {
         ?.status,
     ).toBe("未开始");
   });
+  it("学员请假取消保留已取消状态，3 小时内未豁免标学员缺席、豁免标已豁免", async () => {
+    const state = demoRepository.read();
+    const seed = state.lessons[0];
+    const studentId = state.students[0].id;
+    state.lessons = [
+      {
+        ...seed,
+        id: "sc-leave-over3h",
+        studentId,
+        teacherId: "t1",
+        date: "2026-11-03",
+        time: "19:00",
+        status: "已取消",
+        cancellation: { kind: "学员请假", responsibility: "学员", at: "2026-11-03T15:00:00+08:00", waived: false },
+      },
+      {
+        ...seed,
+        id: "sc-leave-within3h",
+        studentId,
+        teacherId: "t1",
+        date: "2026-11-04",
+        time: "19:00",
+        status: "已取消",
+        deducted: true,
+        confirmedUnits: 1,
+        cancellation: { kind: "学员请假", responsibility: "学员", at: "2026-11-04T17:30:00+08:00", waived: false },
+      },
+      {
+        ...seed,
+        id: "sc-leave-waived",
+        studentId,
+        teacherId: "t1",
+        date: "2026-11-05",
+        time: "19:00",
+        status: "已取消",
+        cancellation: { kind: "学员请假", responsibility: "学员", at: "2026-11-05T18:45:00+08:00", waived: true },
+      },
+    ];
+    mount();
+    const overRow = course("2026-11-03").closest("tr")!;
+    expect(within(overRow).getByText("已取消")).toBeTruthy();
+    expect(within(overRow).queryByText("学员缺席")).toBeNull();
+    expect(within(overRow).queryByText("已豁免")).toBeNull();
+
+    const absentRow = course("2026-11-04").closest("tr")!;
+    expect(within(absentRow).getByText("已取消")).toBeTruthy();
+    expect(within(absentRow).getByText("学员缺席")).toBeTruthy();
+
+    const waivedRow = course("2026-11-05").closest("tr")!;
+    expect(within(waivedRow).getByText("已取消")).toBeTruthy();
+    expect(within(waivedRow).getByText("已豁免")).toBeTruthy();
+
+    await testAct(async () => { fireEvent.click(course("2026-11-05")); });
+    const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
+    expect(dialog.getByText("已取消")).toBeTruthy();
+    expect(dialog.getByText("已豁免")).toBeTruthy();
+    expect(dialog.getByText("已豁免（免扣学员课时）")).toBeTruthy();
+    expect(dialog.getByText(/（课前 15 分钟取消） · 已豁免学员扣课/)).toBeTruthy();
+  });
 });

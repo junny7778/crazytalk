@@ -172,10 +172,12 @@ describe("运营业务闭环", () => {
 
   it("老师未完成培训、少儿授课限制和关闭时间均阻断排课", () => {
     const data = createSeed();
+    const t8 = data.teachers.find((item) => item.id === "t8")!;
+    t8.availability = [{ day: 5, start: "16:00", end: "17:00" }];
+    t8.availabilityFrom = "";
     expect(() =>
       transition(data, {
         ...schedule("s4", "t8"),
-        confirmedTeacher: true,
       } as Command),
     ).toThrow("培训");
     expect(() => transition(data, schedule("s4", "t7"))).toThrow("少儿");

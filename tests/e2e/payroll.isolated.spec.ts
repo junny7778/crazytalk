@@ -60,12 +60,18 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
   await page.reload();
   await expect(title).toBeVisible();
   await statement.getByRole("button", { name: "显示列" }).click();
-  await statement.getByRole("checkbox", { name: "计算说明" }).check();
+  const detailColBox = statement.getByRole("checkbox", { name: "计算说明" });
+  if (!(await detailColBox.isChecked())) await detailColBox.check();
   await statement.getByRole("button", { name: "显示列" }).click();
   for (const [amount, reason] of [["306", "验收补发"], ["-6", "验收扣款"]]) {
     await statement.getByRole("button", { name: "人工调整", exact: true }).click();
     const editor = page.getByRole("dialog", { name: "人工调整" });
-    await editor.getByLabel(/金额（加款/).fill(amount);
+    if (Number(amount) < 0) {
+      await editor.getByRole("button", { name: "扣减 (−)" }).click();
+    } else {
+      await editor.getByRole("button", { name: "增加 (+)" }).click();
+    }
+    await editor.getByLabel(/调整金额/).fill(String(Math.abs(Number(amount))));
     await editor.getByLabel("调整原因").fill(reason);
     await editor.getByRole("button", { name: "添加调整" }).click();
     await expect(editor).toBeHidden();
@@ -85,10 +91,14 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
     "₱300",
   );
   await statement.getByRole("button", { name: "确认薪资" }).click();
+  const confirmDialog = page.getByRole("dialog", { name: "确认半月工资单" });
+  await confirmDialog.getByRole("button", { name: "确认锁定" }).click();
   await expect(
     statement.getByRole("button", { name: "标记已发放" }),
   ).toBeVisible();
   await statement.getByRole("button", { name: "标记已发放" }).click();
+  const paidDialog = page.getByRole("dialog", { name: "确认标记已发放" });
+  await paidDialog.getByRole("button", { name: "确认已发放" }).click();
   await expect(statement.getByRole("button", { name: "标记已发放" })).toBeHidden();
   await statement.getByRole("link", { name: "返回薪资列表" }).click();
   await expect(page.getByLabel("搜索老师")).toHaveValue(teacher.name);
@@ -100,13 +110,13 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
     page.getByRole("row").filter({ hasText: teacher.name }),
   ).toHaveCount(0);
   await statusFilter.click();
-  await page.getByRole("option", { name: "已确认" }).click();
+  await page.getByRole("option", { name: "已发放" }).click();
   await page.getByRole("tab", { name: "SO 汇总" }).click();
   const group = page.getByRole("row").filter({ hasText: teacher.so });
   await expect(group).toContainText("₱300");
   await group.getByRole("button", { name: "查看老师明细" }).click();
   const paidRow = page.getByRole("row").filter({ hasText: teacher.name });
-  await expect(paidRow).toContainText("已确认");
+  await expect(paidRow).toContainText("已发放");
   const downloadReady = page.waitForEvent("download");
   await page.getByRole("button", { name: "导出数据" }).click();
   const csv = readFileSync((await (await downloadReady).path())!, "utf8");
@@ -115,7 +125,7 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
   for (const [reason, amount] of [["验收补发", "306"], ["验收扣款", "-6"]]) {
     const record = records.find((record) => record.includes(reason));
     expect(record).toContain(teacher.name);
-    expect(record).toContain("已确认");
+    expect(record).toContain("已发放");
     expect(record).toContain(',"' + amount + '","0"');
   }
   await page.setViewportSize({ width: 390, height: 844 });
@@ -131,7 +141,7 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
   await expect(directPage.getByLabel("老师应结", { exact: true })).toHaveText("₱300");
   await directPage.close();
   await statement.getByRole("link", { name: "返回薪资列表" }).click();
-  await expect(page.getByLabel("确认状态")).toHaveText("已确认");
+  await expect(page.getByLabel("确认状态")).toHaveText("已发放");
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole("tab", { name: "课时单价" }).click();
   for (const [tab, name, price] of [
@@ -178,10 +188,15 @@ test("工资单按字段分列，可切换附加列并在窄屏横向查看", as
     "计薪日期",
     "上课时间",
     "学员",
-    "老师金额",
-    "SO 金额",
     "计薪项目",
     "计薪数量",
+    "老师单价",
+    "SO 单价",
+    "计薪比例",
+    "老师金额",
+    "SO 金额",
+    "计算说明",
+    "来源",
     "明细状态",
     "操作",
   ]);
@@ -202,8 +217,8 @@ test("工资单按字段分列，可切换附加列并在窄屏横向查看", as
     })
     .filter({ hasText: "计薪方式待设置" });
   await expect(course.getByRole("cell").nth(1)).toHaveText(lesson.time);
-  await expect(course.getByRole("cell").nth(3)).toHaveText("—");
-  await expect(course.getByRole("cell").nth(4)).toHaveText("—");
+  await expect(course.getByRole("cell").nth(8)).toHaveText("—");
+  await expect(course.getByRole("cell").nth(9)).toHaveText("—");
 
   const showColumns = statement.getByRole("button", { name: "显示列" });
   await showColumns.click();
@@ -212,9 +227,10 @@ test("工资单按字段分列，可切换附加列并在窄屏横向查看", as
   await teacherAmount.uncheck();
   await expect(table.getByRole("columnheader", { name: "老师金额" })).toHaveCount(0);
   await teacherAmount.check();
-  await expect(headers.nth(3)).toHaveText("老师金额");
+  await expect(headers.nth(8)).toHaveText("老师金额");
   for (const column of ["课型", "课程时长", "课程状态", "老师单价", "SO 单价", "计薪比例", "计算说明", "来源"]) {
-    await page.getByRole("checkbox", { name: column, exact: true }).check();
+    const colBox = page.getByRole("checkbox", { name: column, exact: true });
+    if (!(await colBox.isChecked())) await colBox.check();
     await expect(
       table.getByRole("columnheader", { name: column, exact: true }),
     ).toBeVisible();
@@ -273,7 +289,7 @@ test("工资单按字段分列，可切换附加列并在窄屏横向查看", as
   const review = page.getByRole("dialog", { name: "核实薪资明细" });
   await course.getByRole("button", { name: "核实", exact: true }).click();
   const fields = review.locator("dl dt");
-  await expect(fields).toContainText(["上课时间", "待核项目", "核实说明", "操作"]);
+  await expect(fields).toContainText(["上课时间", "待核项目", "核实说明", "关联入口"]);
   const columnsAlign = await fields.evaluateAll((labels) => {
     const rightColumn = labels[0].nextElementSibling!.getBoundingClientRect().left;
     return labels.every((label) => {

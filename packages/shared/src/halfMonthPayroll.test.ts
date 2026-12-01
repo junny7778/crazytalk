@@ -606,3 +606,174 @@ it("结算日的待确认课程收到完整考勤后，本节结束当刻可关�
   const frozen = data.halfMonthPayroll?.find(r => r.teacherId === teacher.id)?.snapshot;
   expect(frozen?.rows.map(r => [r.teacher, r.office])).toEqual([[180, 60]]);
 });
+
+it("D01 & D04: OP 轻微迟到/早退保留底薪并分开按 10 分钟判定缺席", () => {
+  const { data, teacher, lesson } = setup("OP");
+  teacher.availability = [{ day: 1, start: "19:00", end: "19:30" }];
+  data.lessons = [
+    {
+      ...lesson,
+      id: "minor-split",
+      date: "2026-11-02",
+      time: "19:00",
+      status: "已完成",
+      attendance: "正常",
+      classInAttendanceReceived: true,
+      teacherAttendance: ["迟到", "早退"],
+      studentAttendance: ["正常"],
+      classInTeacherLateMinutes: 6,
+      classInTeacherEarlyMinutes: 6,
+      classInTeacherExceptionMinutes: 12,
+    },
+    {
+      ...lesson,
+      id: "within-5s",
+      date: "2026-11-09",
+      time: "19:00",
+      status: "已完成",
+      attendance: "正常",
+      classInAttendanceReceived: true,
+      teacherAttendance: ["迟到"],
+      studentAttendance: ["正常"],
+      classInTeacherLateSeconds: 5,
+      classInTeacherLateMinutes: 0,
+      classInTeacherEarlySeconds: 0,
+      classInTeacherEarlyMinutes: 0,
+    },
+  ];
+  const s1 = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
+  expect(s1.rows.some((r) => r.key.startsWith("reversal:minor-split"))).toBe(false);
+  expect(s1.rows.some((r) => r.key === "attendance:within-5s")).toBe(false);
+  expect(s1.rows.find((r) => r.key === "attendance:minor-split")).toMatchObject({
+    category: "扣款",
+    title: "迟到或早退",
+    teacher: -18,
+  });
+  data.lessons.push({
+    ...lesson,
+    id: "over-10m-late",
+    date: "2026-11-16",
+    status: "已完成",
+    attendance: "正常",
+    classInAttendanceReceived: true,
+    teacherAttendance: ["缺席"],
+    studentAttendance: ["正常"],
+    classInTeacherLateSeconds: 601,
+  });
+  const s2 = halfMonthStatement(data, teacher, "2026-11-2", Date.parse("2026-12-01T00:00:00+08:00"));
+  expect(s2.rows.some((r) => r.key === "attendance:over-10m-late" && r.title === "老师缺席" && r.teacher === -540)).toBe(true);
+});
+
+it("D05: 仅老师过错、教材/网络取消或 TM 核实差评影响全勤奖，学员取消与换课表不影响", () => {
+  const { data, teacher, lesson } = setup("NP");
+  data.lessons = [
+    {
+      ...lesson,
+      id: "ok-1",
+      date: "2026-11-02",
+      status: "已完成",
+      attendance: "正常",
+      classInAttendanceReceived: true,
+      teacherAttendance: ["正常"],
+      studentAttendance: ["正常"],
+    },
+    {
+      ...lesson,
+      id: "stu-cancel",
+      date: "2026-11-03",
+      status: "已取消",
+      cancellation: { kind: "学员取消", at: "2026-11-03T18:45:00+08:00", responsibility: "学员", waived: false },
+    },
+    {
+      ...lesson,
+      id: "unverified-bad",
+      date: "2026-11-04",
+      status: "已完成",
+      attendance: "正常",
+      classInAttendanceReceived: true,
+      teacherAttendance: ["正常"],
+      studentAttendance: ["正常"],
+    },
+  ];
+  data.feedback.unshift({
+    ...data.feedback[0],
+    id: "fb-pending",
+    teacherId: teacher.id,
+    lessonId: "unverified-bad",
+    date: "2026-11-04",
+    rating: "差评",
+    tmResult: "判定无效",
+    tmDate: "2026-11-05",
+  });
+  data.payRuleChanges = [{ at: "2026-10-01T00:00:00+08:00", values: { ...defaultPayRules, attendanceUnits: 2 } }];
+  const withAward = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
+  expect(withAward.rows.some((r) => r.key === "attendance-award" && r.teacher === 500)).toBe(true);
+
+  data.feedback[0].tmResult = "处理成功";
+  const withoutAward = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
+  expect(withoutAward.rows.some((r) => r.key === "attendance-award")).toBe(false);
+});
+
+it("D07: OP 请假扣减对应时段且老师取消不重复扣减，waived/超5天取消仍冲减 OP 底薪", () => {
+  const { data, teacher, lesson } = setup("OP");
+  teacher.availability = [{ day: 1, start: "19:00", end: "20:00" }];
+  data.leaves.push({
+    id: "leave-op-1",
+    teacherId: teacher.id,
+    start: "2026-11-02T19:00",
+    end: "2026-11-02T19:30",
+    reason: "病假",
+    status: "已登记",
+  });
+  data.lessons = [
+    {
+      ...lesson,
+      id: "op-cancel-in-leave",
+      date: "2026-11-02",
+      time: "19:00",
+      duration: 25,
+      status: "已取消",
+      cancellation: { kind: "老师取消", at: "2026-11-02T10:00:00+08:00", responsibility: "老师", waived: true },
+    },
+    {
+      ...lesson,
+      id: "op-cancel-early",
+      date: "2026-11-09",
+      time: "19:00",
+      duration: 25,
+      status: "已取消",
+      cancellation: { kind: "老师取消", at: "2026-11-01T10:00:00+08:00", responsibility: "老师", waived: false },
+    },
+    {
+      ...lesson,
+      id: "op-stu-cancel",
+      date: "2026-11-09",
+      time: "19:30",
+      duration: 25,
+      status: "已取消",
+      cancellation: { kind: "学员取消", at: "2026-11-09T18:50:00+08:00", responsibility: "学员", waived: false },
+    },
+  ];
+  const statement = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
+  expect(statement.rows.filter((r) => r.key.startsWith("reversal:leave:2026-11-02:19:00")).map((r) => [r.teacher, r.office])).toEqual([[-180, -60]]);
+  expect(statement.rows.some((r) => r.key === "reversal:op-cancel-in-leave")).toBe(false);
+  expect(statement.rows.find((r) => r.key === "reversal:op-cancel-early")).toMatchObject({ teacher: -180, office: -60 });
+  expect(statement.rows.some((r) => r.key === "reversal:op-stu-cancel")).toBe(false);
+});
+
+it("D03: 双方均缺席优先按老师缺席处理，不发 NP 50% 学员缺席课酬", () => {
+  const { data, teacher, lesson } = setup("NP");
+  data.lessons = [{
+    ...lesson,
+    id: "both-no-show",
+    date: "2026-11-02",
+    status: "已完成",
+    attendance: "老师缺席",
+    teacherAttendance: ["缺席"],
+    studentAttendance: ["缺席"],
+    classInAttendanceReceived: true,
+  }];
+  const statement = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
+  expect(statement.rows.some((r) => r.key === "lesson:both-no-show")).toBe(false);
+  expect(statement.rows.find((r) => r.key === "attendance:both-no-show")).toMatchObject({ title: "老师缺席", teacher: -540 });
+});

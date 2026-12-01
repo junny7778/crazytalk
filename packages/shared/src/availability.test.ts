@@ -106,42 +106,25 @@ describe("教师可用时间与临时排课", () => {
     });
     expect(result.lessons[0].confirmation).toBeUndefined();
   });
-  it("非常规时间两种模式均需确认，保留确认记录而不改常规时间", () => {
+  it("非常规时间两种模式一律禁止排课，即使传确认标记也拦截", () => {
     const { data, teacher } = fixture();
     const slots = [{ date: "2026-11-02", time: "18:00" }];
-    expect(() => transition(data, schedule({ slots }))).toThrow("先与老师确认");
-    expect(
-      transition(data, schedule({ slots, confirmedTeacher: true })).data
-        .lessons,
-    ).toHaveLength(1);
-    expect(() => transition(data, schedule({ slots, kind: "临时课" }))).toThrow(
-      "先与老师确认",
-    );
-    const result = transition(
-      data,
-      schedule({
-        slots,
-        kind: "临时课",
-        confirmedTeacher: true,
-        operator: "Roma",
-        confirmationNote: "已电话确认",
-      }),
-    ).data;
-    expect(result.lessons[0].confirmation).toMatchObject({
-      operator: "Roma",
-      note: "已电话确认",
-    });
-    expect(result.lessons[0].confirmation?.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(result.teachers[0].availability).toEqual(teacher.availability);
+    expect(() => transition(data, schedule({ slots }))).toThrow("只能安排在老师可上课时间内");
+    expect(() =>
+      transition(data, schedule({ slots, confirmedTeacher: true })),
+    ).toThrow("只能安排在老师可上课时间内");
+    expect(() =>
+      transition(data, schedule({ slots, kind: "临时课", confirmedTeacher: true })),
+    ).toThrow("只能安排在老师可上课时间内");
+    expect(data.teachers[0].availability).toEqual(teacher.availability);
   });
-  it("没有常规资料也必须在确认后安排", () => {
+  it("没有常规时间资料不允许排课", () => {
     const { data, teacher } = fixture();
     teacher.availability = [];
-    expect(() => transition(data, schedule())).toThrow("先与老师确认");
-    expect(
-      transition(data, schedule({ kind: "临时课", confirmedTeacher: true }))
-        .data.lessons,
-    ).toHaveLength(1);
+    expect(() => transition(data, schedule())).toThrow("只能安排在老师可上课时间内");
+    expect(() =>
+      transition(data, schedule({ kind: "临时课", confirmedTeacher: true })),
+    ).toThrow("只能安排在老师可上课时间内");
   });
   it("原表生效日期不完整的老师保留说明，核实前不开放常规时间", () => {
     const teacher = bindSchedulingStaff(createSeed()).teachers.find(
@@ -160,15 +143,17 @@ describe("教师可用时间与临时排课", () => {
         .confirmation,
     ).toBeDefined();
   });
-  it("临时确认不能绕过老师和学员冲突、请假和培训", () => {
+  it("常规时间仍不能绕过老师和学员冲突、请假和培训", () => {
     const { data } = fixture();
     data.students.forEach((student) => {
       if (student.id === "s5") {student.balance = 8;student.materialIds=["m3"];}
     });
+    const t3 = data.teachers.find((item) => item.id === "t3")!;
+    t3.availability = [{ day: 1, start: "19:00", end: "21:00" }];
+    t3.availabilityFrom = "";
     const command = schedule({
-      slots: [{ date: "2026-11-02", time: "18:00" }],
+      slots: [{ date: "2026-11-02", time: "19:00" }],
       kind: "临时课",
-      confirmedTeacher: true,
     });
     const booked = transition(data, command).data;
     expect(() => transition(booked, { ...command, studentId: "s5" })).toThrow(
@@ -180,8 +165,8 @@ describe("教师可用时间与临时排课", () => {
     const leave = transition(data, {
       type: "teacher.leave",
       teacherId: "t1",
-      start: "2026-11-02T18:00",
-      end: "2026-11-02T19:00",
+      start: "2026-11-02T19:00",
+      end: "2026-11-02T20:00",
       reason: "有事",
       cancelLessons: false,
     }).data;
@@ -202,13 +187,13 @@ describe("教师可用时间与临时排课", () => {
           ],
         }),
       ),
-    ).toThrow("先与老师确认");
+    ).toThrow("只能安排在老师可上课时间内");
     expect(data).toEqual(before);
   });
-  it("调课超出常规需重新确认，转为单节临时课", () => {
+  it("调课超出常规时间一律禁止，仅允许调至常规时间内", () => {
     const { data } = fixture();
     const booked = transition(data, schedule()).data;
-    const command: Extract<Command, { type: "lesson.reschedule" }> = {
+    const outsideCommand: Extract<Command, { type: "lesson.reschedule" }> = {
       type: "lesson.reschedule",
       id: booked.lessons[0].id,
       date: "2026-11-03",
@@ -216,16 +201,19 @@ describe("教师可用时间与临时排课", () => {
       teacherId: "t1",
       reason: "协商改期",
     };
-    expect(() => transition(booked, command)).toThrow("先与老师确认");
-    const result = transition(booked, {
-      ...command,
-      confirmedTeacher: true,
+    expect(() => transition(booked, outsideCommand)).toThrow("只能安排在老师可上课时间内");
+    expect(() =>
+      transition(booked, { ...outsideCommand, confirmedTeacher: true }),
+    ).toThrow("只能安排在老师可上课时间内");
+    const regularResult = transition(booked, {
+      ...outsideCommand,
+      date: "2026-11-02",
+      time: "20:00",
     }).data;
-    expect(result.lessons[0]).toMatchObject({
-      kind: "临时课",
-      date: "2026-11-03",
+    expect(regularResult.lessons[0]).toMatchObject({
+      date: "2026-11-02",
+      time: "20:00",
     });
-    expect(result.lessons[0].confirmation).toBeDefined();
   });
   it("换师取消原预约，不需要新老师覆盖原时间", () => {
     const { data } = fixture();

@@ -50,7 +50,9 @@ import {
   isRegularTime,
   isScheduleDate,
   availabilityError,
+  overlapsLeave,
 } from "./availability";
+export { overlapsLeave };
 import { nextStudentId } from "./studentIds";
 const id = () => globalThis.crypto.randomUUID();
 const teacherIdentity = (name: string) =>
@@ -196,8 +198,8 @@ export function transition(
     at: new Date(operationsNow()).toISOString(),
     note: note.trim() || "已与老师确认授课时间",
   });
-  function requireOutsideTimeConfirmation(outside: boolean, confirmed?: boolean) {
-    if (outside && !confirmed) throw new Error("非常规时间需先与老师确认，再安排课程");
+  function requireOutsideTimeConfirmation(outside: boolean) {
+    if (outside) throw new Error("只能安排在老师可上课时间内");
   }
   const recordedAt = new Date(operationsNow()).toISOString();
   function event(
@@ -432,6 +434,7 @@ export function transition(
       orderId?: string;
       referralId?: string;
       lessonId?: string;
+      occurredAt?: string;
     } = {},
   ) {
     migratePackageBalances(data);
@@ -459,6 +462,7 @@ export function transition(
       note,
       operator: command.operator || "教务",
       recordedAt,
+      ...(metadata.occurredAt ? { occurredAt: metadata.occurredAt } : {}),
       ...(s.channel ? { channel: s.channel } : {}),
       ...(s.project ? { project: s.project } : {}),
       ...(metadata.lessonId ? { lessonId: metadata.lessonId } : {}),
@@ -1104,6 +1108,7 @@ export function transition(
         ...(buyer.channel ? { channel: buyer.channel } : {}),
         ...(buyer.project ? { project: buyer.project } : {}),
         ...(command.amount !== undefined ? { amount: command.amount } : {}),
+        ...(command.occurredAt ? { occurredAt: command.occurredAt } : {}),
       });
       if (command.kind === "续费") data.credits[0].renewalPayRuleVersion = data.payRuleChanges?.length ?? 0;
       const sources = orders.filter(order => order.studentIds.some(id => members.includes(id)));
@@ -1161,6 +1166,7 @@ export function transition(
         orderId:source?.id, amount: command.amount,
         feedbackId: command.feedbackId,
         referralId: command.referralId,
+        occurredAt: command.occurredAt,
       });
       const entry = data.credits[0];
       if (purchase) {
@@ -1533,7 +1539,7 @@ export function transition(
           command.duration,
         );
         const confirmed = slot.confirmedTeacher ?? command.confirmedTeacher;
-        if (!timeOnly) requireOutsideTimeConfirmation(outside, confirmed);
+        requireOutsideTimeConfirmation(outside);
         if (slot.date < DEMO_TODAY) throw new Error("不能安排已经过去的课程");
         const reasons = isAvailable(
           data,
@@ -1543,7 +1549,7 @@ export function transition(
           command.duration,
           s.id,
           undefined,
-          !timeOnly && confirmed === true,
+          false,
           timeOnly,
         );
         if (reasons.length)
@@ -1582,7 +1588,7 @@ export function transition(
           studentOut: "",
           leaveFlag: false,
           conflict: false,
-          ...((t.needConfirm || outside) && confirmed
+          ...(t.needConfirm && confirmed
             ? { confirmation: confirmation(command.confirmationNote) }
             : {}),
         };
@@ -1621,7 +1627,7 @@ export function transition(
       if (["停课", "结课", "退费"].includes(s.status))
         throw new Error("请先为学员办理复课，再安排课程");
       const outside = !isRegularTime(t, command.date, command.time, l.duration);
-      requireOutsideTimeConfirmation(outside, command.confirmedTeacher);
+      requireOutsideTimeConfirmation(outside);
       const reasons = isAvailable(
         data,
         command.teacherId,
@@ -1630,7 +1636,7 @@ export function transition(
         l.duration,
         l.studentId,
         l.id,
-        command.confirmedTeacher === true,
+        false,
       );
       if (reasons.length) throw new Error(reasons[0]);
       if (command.date < DEMO_TODAY) throw new Error("请选择今天或之后的时间");
@@ -1642,8 +1648,7 @@ export function transition(
       l.date = command.date;
       l.time = command.time;
       l.teacherId = command.teacherId;
-      if (outside) l.kind = "临时课";
-      if (command.confirmedTeacher && (outside || t.needConfirm))
+      if (command.confirmedTeacher && t.needConfirm)
         l.confirmation = confirmation(command.confirmationNote);
       else delete l.confirmation;
       l.conflict = false;
@@ -1894,7 +1899,7 @@ export function transition(
         ...fields,
         id: `FB-${id()}`,
         category: fields.categories[0] || "",
-        status: fields.rating === "好评" ? "已完成" : "待处理",
+        status: fields.rating === "好评" ? "等待判定" : "待处理",
         processNote: "",
         verdict: "",
         measures: [],
@@ -1909,7 +1914,7 @@ export function transition(
       if (record.status !== "已完成")
         addTask({
           studentId: learner.id,
-          title: "跟进学生反馈",
+          title: record.rating === "好评" ? "审核学员好评" : "跟进学生反馈",
           owner: fields.owner,
           note: record.content,
           sourceType: "feedback",
@@ -2036,6 +2041,8 @@ export function transition(
     }
     case "feedback.tm": {
       const record = feedback(command.id);
+      if (command.result === "处理成功" && !command.date)
+        throw new Error("判定处理成功时请填写 TM 处理日期");
       if (
         command.date &&
         (!/^\d{4}-\d{2}-\d{2}$/.test(command.date) ||
@@ -2066,6 +2073,17 @@ export function transition(
       record.tmResult = command.result;
       record.tmDate = command.date;
       record.tmNote = command.note;
+      if (record.rating === "好评" && ["处理成功", "判定无效"].includes(command.result)) {
+        record.status = "已完成";
+        for (const t of data.tasks) {
+          if (t.sourceType === "feedback" && t.sourceId === record.id && t.status !== "已完成") {
+            t.status = "已完成";
+            t.completedAt = recordedAt;
+            t.completedBy = command.operator || "教务";
+            t.result = `TM 审核：${command.result}`;
+          }
+        }
+      }
       followUp(
         record,
         "TM跟进",
@@ -2078,6 +2096,35 @@ export function transition(
         changes,
       );
       message = "TM判定与跟进已保存";
+      break;
+    }
+    case "feedback.offset": {
+      const record = feedback(command.id);
+      if (record.rating !== "差评") throw new Error("仅差评反馈支持登记抵消");
+      if (!command.note.trim()) throw new Error("请填写抵消说明");
+      if (
+        command.referenceId &&
+        !data.feedback.some(
+          (item) =>
+            item.id === command.referenceId &&
+            item.rating === "好评" &&
+            item.tmResult === "处理成功",
+        )
+      ) {
+        throw new Error("请选择已通过 TM 审核的学员好评");
+      }
+      record.offsets ??= [];
+      record.offsets.push({
+        id: id(),
+        date: DEMO_TODAY,
+        method: command.method,
+        ...(command.referenceId ? { referenceId: command.referenceId } : {}),
+        note: command.note.trim(),
+        operator: command.operator || "教务",
+        at: recordedAt,
+      });
+      followUp(record, "TM跟进", `登记差评抵消：${command.method}（${command.note.trim()}）`);
+      message = "差评抵消记录已登记";
       break;
     }
     case "feedback.followUp": {
@@ -2195,28 +2242,81 @@ export function transition(
             found.availability,
             found.availabilityFrom,
             found.availabilitySource,
+            found.pendingSchedule,
           ])
         : "";
 
       delete parsedTeacher.data.payRateHistory;
       delete parsedTeacher.data.payModeHistory;
       delete parsedTeacher.data.payrollEndDate;
+      delete parsedTeacher.data.pendingSchedule;
       if (found) {
+        const currentDay = new Date(Date.parse(recordedAt) + 8 * 3600000).toISOString().slice(0, 10);
         if (found.payMode && parsedTeacher.data.payMode && found.payMode !== parsedTeacher.data.payMode) {
-          const day = new Date(Date.parse(recordedAt) + 8 * 3600000).toISOString().slice(0, 10);
           const history = (found.payModeHistory ??= []);
-          if (history.at(-1)?.until !== day) history.push({ until: day, mode: found.payMode });
+          if (history.at(-1)?.until !== currentDay) history.push({ until: currentDay, mode: found.payMode });
         }
         changeTeacherRate(found, parsedTeacher.data.rate, recordedAt);
         parsedTeacher.data.payRateHistory = found.payRateHistory;
         parsedTeacher.data.payScheduleHistory = found.payScheduleHistory;
-        const effective = parsedTeacher.data.availabilityFrom || DEMO_TODAY;
-        const previous = found.availabilityFrom || found.startDate || "";
-        if (effective > previous && (JSON.stringify(found.availability) !== JSON.stringify(parsedTeacher.data.availability) ||
-            found.availabilityFrom !== parsedTeacher.data.availabilityFrom)) {
-          parsedTeacher.data.payScheduleHistory = [...(found.payScheduleHistory ?? []),
-            { from: previous, until: effective, slots: found.availability }];
-          parsedTeacher.data.availabilityFrom = effective;
+        parsedTeacher.data.pendingSchedule = found.pendingSchedule;
+        if (command.clearPendingSchedule) {
+          delete parsedTeacher.data.pendingSchedule;
+          parsedTeacher.data.availability = found.availability;
+          parsedTeacher.data.availabilityFrom = found.availabilityFrom;
+        } else {
+          const scheduleChanged =
+            JSON.stringify(found.availability) !== JSON.stringify(parsedTeacher.data.availability) ||
+            found.availabilityFrom !== parsedTeacher.data.availabilityFrom;
+          const explicitDate =
+            command.scheduleEffectiveDate ??
+            (parsedTeacher.data.availabilityFrom !== found.availabilityFrom
+              ? parsedTeacher.data.availabilityFrom
+              : undefined);
+          const referenceToday = currentDay < DEMO_TODAY ? currentDay : DEMO_TODAY;
+          const effective = explicitDate || DEMO_TODAY;
+          if (command.scheduleEffectiveDate && !isScheduleDate(command.scheduleEffectiveDate)) {
+            throw new Error("请选择有效的课表生效日期");
+          }
+          if (explicitDate && (scheduleChanged || command.scheduleEffectiveDate)) {
+            const effectivePeriod =
+              effective.slice(0, 7) + (Number(effective.slice(8, 10)) <= 15 ? "-1" : "-2");
+            const locked = data.halfMonthPayroll?.some(
+              (item) =>
+                item.teacherId === found.id &&
+                item.period === effectivePeriod &&
+                item.status !== "待确认",
+            );
+            if (locked) {
+              throw new Error("生效日期所在半月工资单已确认或已发放，请选择未关账日期");
+            }
+          }
+          if (command.scheduleEffectiveDate && command.scheduleEffectiveDate > referenceToday) {
+            parsedTeacher.data.pendingSchedule = {
+              effectiveDate: command.scheduleEffectiveDate,
+              slots: parsedTeacher.data.availability,
+            };
+            parsedTeacher.data.availability = found.availability;
+            parsedTeacher.data.availabilityFrom = found.availabilityFrom;
+          } else {
+            const previous = found.availabilityFrom || found.startDate || "";
+            if (
+              effective > previous &&
+              scheduleChanged
+            ) {
+              parsedTeacher.data.payScheduleHistory = [
+                ...(found.payScheduleHistory ?? []),
+                { from: previous, until: effective, slots: found.availability },
+              ];
+              parsedTeacher.data.availabilityFrom = effective;
+            }
+            if (
+              parsedTeacher.data.pendingSchedule &&
+              parsedTeacher.data.pendingSchedule.effectiveDate <= effective
+            ) {
+              delete parsedTeacher.data.pendingSchedule;
+            }
+          }
         }
       }
       parsedTeacher.data.teacherNumber = found?.teacherNumber || newTeacherNumber(data.teachers);
@@ -2237,12 +2337,13 @@ export function transition(
             l.duration,
             l.studentId,
             l.id,
-            l.kind === "临时课" && !!l.confirmation,
+            false,
           ).length > 0;
       const afterSchedule = JSON.stringify([
         parsedTeacher.data.availability,
         parsedTeacher.data.availabilityFrom,
         parsedTeacher.data.availabilitySource,
+        parsedTeacher.data.pendingSchedule,
       ]);
       if (beforeSchedule && beforeSchedule !== afterSchedule) {
         const impacted = data.lessons.filter(
@@ -2549,12 +2650,6 @@ export function transition(
       const r = data.reports.find((r) => r.lessonId === l.id);
       if (r) Object.assign(r, command.report, { recordedAt });
       else data.reports.push({ ...command.report, id: id(), recordedAt });
-      if(command.report.screenshot && !l.classInAttendanceIssue && !l.incident &&
-        !(l.attendanceMessages?.学员 && !l.studentIn) && !(l.attendanceMessages?.老师 && !l.teacherIn) && ["待确认","未开始"].includes(l.status) && l.attendance==="正常") {
-        deduct(l,true,l.confirmedUnits ?? l.plannedUnits ?? scheduleUnits(l.duration));
-        rememberLessonPay(data, l, recordedAt);
-        l.status="已完成";student(l.studentId).lastLesson=l.date;
-      }
       const latest = data.reports
         .filter((item) => item.studentId === l.studentId)
         .sort((a, b) => {
@@ -2643,22 +2738,4 @@ export function transition(
   migrateStudentOwners(data);
   refreshOffboardRebooking(data);
   return { data, message };
-}
-
-export function overlapsLeave(
-  date: string,
-  time: string,
-  duration: number,
-  start: string,
-  end: string,
-) {
-  const normalize = (value: string, endOfDay = false) =>
-    value.length === 10
-      ? `${value}T${endOfDay ? "23:59" : "00:00"}`
-      : value.replace(" ", "T").slice(0, 16);
-  const a = new Date(`${date}T${time}:00+08:00`).getTime();
-  const b = a + duration * 60000;
-  const from = new Date(normalize(start) + ":00+08:00").getTime();
-  const to = new Date(normalize(end, true) + ":00+08:00").getTime();
-  return a < to && from < b;
 }

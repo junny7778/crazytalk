@@ -27,7 +27,9 @@ it("新课等待结束页，正常提交计一次课时；学员缺席生成站�
     type: "report.save",
     report: { ...report, screenshot: "data:image/png;base64,YQ==" },
   }).data;
-  expect(next.lessons.find((x) => x.id === l.id)?.deducted).toBe(true);
+  expect(next.lessons.find((x) => x.id === l.id)?.deducted).toBe(false);
+  expect(next.lessons.find((x) => x.id === l.id)?.status).toBe("待确认");
+  expect(next.lessonPayBasis?.[l.id]).toBeUndefined();
   d = transition(d, {
     type: "lesson.incident",
     id: l.id,

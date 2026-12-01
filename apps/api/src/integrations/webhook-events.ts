@@ -15,13 +15,54 @@ const memberSchema = z.object({
 });
 const clock = (seconds: number) => new Date(seconds * 1000 + 8 * 3600000).toISOString().slice(11, 16);
 
+const GRACE_SECONDS = 5;
+const ABSENCE_LIMIT_SECONDS = 600;
 type AttendanceTag = NonNullable<Lesson["teacherAttendance"]>[number];
-function summaryFact(person: "老师" | "学员", uid: string, data: z.infer<typeof memberSchema>[], start: number, end: number, absentFromRoll = false) {
+type ParsedMemberFact = {
+  person: "老师" | "学员";
+  issue: string;
+  tags: AttendanceTag[];
+  first: string;
+  last: string;
+  firstSec?: number;
+  lastSec?: number;
+  lateSec: number;
+  earlySec: number;
+  lateMinutes?: number;
+  earlyMinutes?: number;
+  minutes?: number;
+  entered: boolean;
+};
+
+function summaryFact(
+  person: "老师" | "学员",
+  uid: string,
+  data: z.infer<typeof memberSchema>[],
+  start: number,
+  end: number,
+  absentFromRoll = false,
+): ParsedMemberFact {
   const members = data.filter(m => m.Uid === uid);
-  const pending = (issue: string) => ({
-    person, issue: person + issue, tags: ["待核实"] as AttendanceTag[], first: "", last: "", minutes: undefined,
+  const pending = (issue: string): ParsedMemberFact => ({
+    person,
+    issue: person + issue,
+    tags: ["待核实"],
+    first: "",
+    last: "",
+    lateSec: 0,
+    earlySec: 0,
+    entered: false,
   });
-  const absent = { person, issue: "", tags: ["缺席"] as AttendanceTag[], first: "", last: "", minutes: undefined };
+  const absent: ParsedMemberFact = {
+    person,
+    issue: "",
+    tags: ["缺席"],
+    first: "",
+    last: "",
+    lateSec: 0,
+    earlySec: 0,
+    entered: false,
+  };
   if (!members.length) return absentFromRoll ? absent : pending("缺少考勤摘要");
   const [member] = members;
   if (members.length !== 1 || member.Identity !== (person === "老师" ? 3 : 1))
@@ -32,12 +73,35 @@ function summaryFact(person: "老师" | "学员", uid: string, data: z.infer<typ
     return pending("考勤数据缺失：缺少出勤时长或进出时间");
   if (seconds <= 0 || first <= 0 || last - first < seconds)
     return pending("的出勤时长与进出记录矛盾");
-  const late = Math.max(0, first - start), early = Math.max(0, end - last);
+  const rawLate = Math.max(0, first - start);
+  const rawEarly = Math.max(0, end - last);
+  const lateSec = rawLate > GRACE_SECONDS ? rawLate : 0;
+  const earlySec = rawEarly > GRACE_SECONDS ? rawEarly : 0;
+  const lateMinutes = lateSec ? Math.ceil(lateSec / 60) : 0;
+  const earlyMinutes = earlySec ? Math.ceil(earlySec / 60) : 0;
   const tags: AttendanceTag[] = [];
-  if (late) tags.push("迟到");
-  if (early) tags.push("早退");
-  if (!tags.length) tags.push("正常");
-  return { person, issue: "", tags, first: clock(first), last: clock(last), minutes: Math.floor((late + early) / 60) };
+  if (lateSec > ABSENCE_LIMIT_SECONDS || earlySec > ABSENCE_LIMIT_SECONDS) {
+    tags.push("缺席");
+  } else {
+    if (lateSec > 0) tags.push("迟到");
+    if (earlySec > 0) tags.push("早退");
+    if (!tags.length) tags.push("正常");
+  }
+  return {
+    person,
+    issue: "",
+    tags,
+    first: clock(first),
+    last: clock(last),
+    firstSec: first,
+    lastSec: last,
+    lateSec,
+    earlySec,
+    lateMinutes,
+    earlyMinutes,
+    minutes: tags.includes("缺席") ? undefined : lateMinutes + earlyMinutes,
+    entered: true,
+  };
 }
 
 export async function applyClassInEvent(tx: Transaction, input: unknown) {
@@ -79,8 +143,43 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
     const end = start + lesson.duration * 60;
     const teacher = summaryFact("老师", mapping.teacherUid, summary.Data, start, end);
     // The final roll of a one-to-one class may contain only its attending teacher.
-    const teacherOnly = !teacher.issue && !!teacher.first && summary.Data.length === 1;
-    const facts = [teacher, summaryFact("学员", mapping.studentUid, summary.Data, start, end, teacherOnly)];
+    const teacherOnly = !teacher.issue && teacher.entered && summary.Data.length === 1;
+    const student = summaryFact("学员", mapping.studentUid, summary.Data, start, end, teacherOnly);
+    let studentAbsentByRule = false;
+    if (!teacher.issue && !student.issue) {
+      const teacherAbsentOnEntry = !teacher.entered || teacher.lateSec > ABSENCE_LIMIT_SECONDS;
+      if (!teacherAbsentOnEntry && student.entered && student.lateSec > ABSENCE_LIMIT_SECONDS) {
+        const overlap = (teacher.lastSec ?? 0) >= (student.firstSec ?? Infinity);
+        if (overlap) {
+          const sTags: AttendanceTag[] = [];
+          if (student.lateSec > 0) sTags.push("迟到");
+          if (student.earlySec > ABSENCE_LIMIT_SECONDS) sTags.push("缺席");
+          else if (student.earlySec > 0) sTags.push("早退");
+          if (!sTags.length) sTags.push("正常");
+          student.tags = sTags;
+        } else if ((teacher.lastSec ?? 0) >= start + ABSENCE_LIMIT_SECONDS) {
+          student.tags = ["缺席"];
+          studentAbsentByRule = true;
+        }
+      }
+      if (
+        student.tags.includes("缺席") &&
+        !teacherAbsentOnEntry &&
+        (teacher.lastSec ?? 0) >= start + ABSENCE_LIMIT_SECONDS
+      ) {
+        teacher.earlySec = 0;
+        teacher.earlyMinutes = 0;
+        const tTags: AttendanceTag[] = [];
+        if (teacher.lateSec > 0) tTags.push("迟到");
+        if (!tTags.length) tTags.push("正常");
+        teacher.tags = tTags;
+        teacher.minutes = teacher.lateMinutes ?? 0;
+      }
+      if (teacher.tags.includes("缺席")) {
+        studentAbsentByRule = false;
+      }
+    }
+    const facts = [teacher, student];
     const issues = facts.map(fact => fact.issue).filter(Boolean);
     for (const fact of facts) {
       const isTeacher = fact.person === "老师";
@@ -98,8 +197,23 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
     }
     lesson.classInAttendanceReceived = true;
     lesson.classInSummaryAt = observedAt;
-    if (facts[0].minutes === undefined) delete lesson.classInTeacherExceptionMinutes;
-    else lesson.classInTeacherExceptionMinutes = facts[0].minutes;
+    if (teacher.minutes === undefined) delete lesson.classInTeacherExceptionMinutes;
+    else lesson.classInTeacherExceptionMinutes = teacher.minutes;
+    if (teacher.lateMinutes === undefined) delete lesson.classInTeacherLateMinutes;
+    else lesson.classInTeacherLateMinutes = teacher.lateMinutes;
+    if (teacher.earlyMinutes === undefined) delete lesson.classInTeacherEarlyMinutes;
+    else lesson.classInTeacherEarlyMinutes = teacher.earlyMinutes;
+    if (teacher.entered) {
+      lesson.classInTeacherLateSeconds = teacher.lateSec;
+      lesson.classInTeacherEarlySeconds = teacher.earlySec;
+    } else {
+      delete lesson.classInTeacherLateSeconds;
+      delete lesson.classInTeacherEarlySeconds;
+    }
+    if (student.entered) lesson.classInStudentLateSeconds = student.lateSec;
+    else delete lesson.classInStudentLateSeconds;
+    if (studentAbsentByRule) lesson.classInStudentAbsentByRule = true;
+    else delete lesson.classInStudentAbsentByRule;
     if (issues.length) lesson.classInAttendanceIssue = issues.join("；");
     else delete lesson.classInAttendanceIssue;
     if (lesson.status === "已取消") {
@@ -108,8 +222,8 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
     } else if (lesson.status === "未开始") lesson.status = "待确认";
     if (!lesson.classInAttendanceIssue) {
       lesson.attendance = "正常";
-      for (const fact of facts) {
-        if (!fact.tags.includes("缺席")) continue;
+      const absentTargets = teacher.tags.includes("缺席") ? [teacher] : facts.filter(fact => fact.tags.includes("缺席"));
+      for (const fact of absentTargets) {
         state = transition(state, { type: "lesson.attendance", id: lesson.id, person: fact.person, result: "缺席",
           at: new Date(summary.ClassEndTime * 1000).toISOString(), operator: "ClassIn 回调" }).data;
         lesson = state.lessons.find(item => item.id === mapping.lessonId)!;

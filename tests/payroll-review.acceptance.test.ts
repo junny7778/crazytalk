@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createSeed } from "../packages/shared/src/seed";
 import { parseCommand } from "../packages/shared/src/commandSchema";
 import { transition } from "../packages/shared/src/domain";
+import { assertCommandAccess } from "../packages/shared/src/access";
 import { halfMonthStatement } from "../packages/shared/src/halfMonthPayroll";
 import { defaultPayRules } from "../packages/shared/src/halfMonthPayrollSchema";
 import type { Lesson } from "../packages/shared/src/model";
@@ -513,4 +514,174 @@ it("存在明确的考勤冲突时，上传截图或不填结论都不能绕过�
   f.resolve("正常上课", { decision: "扣课", units: 1 });
   expect(f.rows().map(r => [r.teacher, r.office])).toEqual([[180, 60]]);
   f.confirm();
+});
+
+it("D08: OP 课表生效日期与最多两份活跃课表，OP 老师端只读且禁止超范围排课", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2025-01-05T10:00:00+08:00"));
+    const f = fixture();
+    const t = f.state().teachers.find((item) => item.id === f.a.id)!;
+    f.send({
+      type: "teacher.save",
+      teacher: { ...t, payMode: "OP", availability: [{ day: 1, start: "19:00", end: "20:00" }], availabilityFrom: "2025-01-01" },
+    });
+    let opAccount = f.state().accounts.find((acc) => acc.roleId === "teacher" && acc.teacherId === t.id);
+    if (!opAccount) {
+      opAccount = {
+        id: "acc-op",
+        account: "op1",
+        name: t.name,
+        roleId: "teacher",
+        teacherId: t.id,
+        enabled: true,
+      };
+      f.state().accounts.push(opAccount);
+    }
+    expect(() =>
+      assertCommandAccess(f.state(), { accountId: opAccount.id, roleId: "teacher", teacherId: t.id }, {
+        type: "teacher.save",
+        teacher: { ...f.state().teachers.find((item) => item.id === f.a.id)!, availability: [] },
+      }),
+    ).toThrow("OP 老师不可自助修改");
+
+    // Locked payroll period blocks setting effective date inside confirmed statement
+    (f.state().halfMonthPayroll ??= []).push({
+      teacherId: t.id,
+      period: "2025-01-2",
+      status: "已确认",
+      adjustments: [],
+    });
+    expect(() =>
+      f.send({
+        type: "teacher.save",
+        teacher: { ...f.state().teachers.find((item) => item.id === f.a.id)!, availability: [{ day: 2, start: "18:00", end: "19:00" }] },
+        scheduleEffectiveDate: "2025-01-20",
+      }),
+    ).toThrow("已确认或已发放");
+
+    // Pending future schedule leaves current intact and applies from 2025-01-13
+    const current = f.state().teachers.find((item) => item.id === f.a.id)!;
+    f.send({
+      type: "teacher.save",
+      teacher: { ...current, availability: [{ day: 2, start: "18:00", end: "19:00" }] },
+      scheduleEffectiveDate: "2025-01-13",
+    });
+    const afterPending = f.state().teachers.find((item) => item.id === f.a.id)!;
+    expect(afterPending.availability).toEqual([{ day: 1, start: "19:00", end: "20:00" }]);
+    expect(afterPending.pendingSchedule).toEqual({
+      effectiveDate: "2025-01-13",
+      slots: [{ day: 2, start: "18:00", end: "19:00" }],
+    });
+    const rows = halfMonthStatement(f.state(), afterPending, "2025-01-1", Date.parse("2025-01-16T01:00:00+08:00")).rows;
+    expect(rows.some((r) => r.key === "op:2025-01-06:19:00")).toBe(true);
+    expect(rows.some((r) => r.key === "op:2025-01-13:19:00")).toBe(false);
+    expect(rows.some((r) => r.key === "op:2025-01-14:18:00")).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("D09 & D13: 好评需 TM 审核、差评可登记抵消而不撤扣款、catalog SO 零教师可设单价与续费 occurredAt", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date("2025-01-08T12:00:00+08:00"));
+    const f = fixture();
+    const sId = f.course.studentId;
+    f.send({
+      type: "feedback.create",
+      feedback: {
+        studentId: sId,
+        teacherId: f.a.id,
+        lessonId: f.course.id,
+        rating: "好评",
+        category: "教学态度",
+        content: "家长非常满意",
+      },
+    });
+    const praiseFb = f.state().feedback[0];
+    expect(praiseFb.status).toBe("等待判定");
+    expect(f.state().tasks[0].title).toBe("审核学员好评");
+    expect(() =>
+      f.send({ type: "feedback.tm", id: praiseFb.id, jointVerdict: "", result: "处理成功", date: "", note: "ok" }),
+    ).toThrow("TM 处理日期");
+    f.send({ type: "feedback.tm", id: praiseFb.id, jointVerdict: "", result: "处理成功", date: "2025-01-08", note: "审核通过" });
+    expect(f.state().feedback[0].status).toBe("已完成");
+
+    // Complaint offset
+    f.send({
+      type: "feedback.create",
+      feedback: {
+        studentId: sId,
+        teacherId: f.a.id,
+        lessonId: f.course.id,
+        rating: "差评",
+        category: "课堂节奏",
+        content: "节奏偏快",
+      },
+    });
+    const badFb = f.state().feedback[0];
+    f.send({ type: "feedback.tm", id: badFb.id, jointVerdict: "", result: "处理成功", date: "2025-01-08", note: "核实成立" });
+    f.send({
+      type: "feedback.offset",
+      id: badFb.id,
+      method: "学员好评抵消",
+      referenceId: praiseFb.id,
+      note: "已提交好评申诉",
+    });
+    expect(f.state().feedback.find((item) => item.id === badFb.id)?.offsets).toHaveLength(1);
+
+    // Catalog SO with 0 teachers allowed in halfPay.officeRate
+    f.state().catalog.push({ id: "so-zero", type: "SO", name: "EmptySO", enabled: true });
+    f.send({ type: "halfPay.officeRate", so: "EmptySO", rate: 45 });
+    expect(f.state().officePayRates?.EmptySO).toBe(45);
+
+    // Renewal with occurredAt picks the prior finished lesson accurately
+    const earlyLesson: Lesson = {
+      ...f.course,
+      id: "l-early",
+      teacherId: f.b.id,
+      date: "2025-01-06",
+      time: "18:00",
+      status: "已完成",
+      attendance: "正常",
+      deducted: true,
+      confirmedUnits: 1,
+      classInAttendanceReceived: true,
+      teacherAttendance: ["正常"],
+      studentAttendance: ["正常"],
+    };
+    const laterLesson: Lesson = {
+      ...f.course,
+      id: "l-later",
+      teacherId: f.a.id,
+      date: "2025-01-06",
+      time: "20:00",
+      status: "已完成",
+      attendance: "正常",
+      deducted: true,
+      confirmedUnits: 1,
+      classInAttendanceReceived: true,
+      teacherAttendance: ["正常"],
+      studentAttendance: ["正常"],
+    };
+    f.state().lessons.push(earlyLesson, laterLesson);
+    f.send({
+      type: "credit.add",
+      studentId: sId,
+      orderId: "purchase",
+      purchaseId: "renew-occurred",
+      kind: "续费",
+      date: "2025-01-06",
+      occurredAt: "2025-01-06T19:00:00+08:00",
+      units: 72,
+      note: "补录",
+    });
+    const bRows = halfMonthStatement(f.state(), f.b, period, Date.parse("2025-01-16T01:00:00+08:00")).rows;
+    expect(bRows.some((r) => r.key === "renewal:renew-occurred")).toBe(true);
+    const aRows = halfMonthStatement(f.state(), f.a, period, Date.parse("2025-01-16T01:00:00+08:00")).rows;
+    expect(aRows.some((r) => r.key === "renewal:renew-occurred")).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

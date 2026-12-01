@@ -277,6 +277,7 @@ export function StatCard({
   value,
   note,
   trend,
+  icon,
   onClick,
   children,
   variant = "standard",
@@ -287,6 +288,7 @@ export function StatCard({
   value: ReactNode;
   note?: ReactNode;
   trend?: string;
+  icon?: ReactNode;
   onClick?: () => void;
   children?: ReactNode;
 }) {
@@ -300,10 +302,16 @@ export function StatCard({
     >
       <div className="row between">
         <span>{label}</span>
-        {onClick && (
-          <span className="stat-arrow">
-            <ArrowUpRight size={variant === "standard" ? 15 : 19} />
+        {icon ? (
+          <span className="stat-icon" aria-hidden="true">
+            {icon}
           </span>
+        ) : (
+          onClick && (
+            <span className="stat-arrow">
+              <ArrowUpRight size={variant === "standard" ? 15 : 19} />
+            </span>
+          )
         )}
       </div>
       <div className="stat-value">{value}</div>

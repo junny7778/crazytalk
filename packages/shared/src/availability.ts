@@ -14,6 +14,48 @@ export function isScheduleDate(date: string): boolean {
   );
 }
 
+export function effectiveScheduleOn(
+  teacher: Teacher,
+  date: string,
+): { slots: Teacher["availability"]; from: string; active: boolean } {
+  const history = teacher.payScheduleHistory?.find(
+    (item) => (!item.from || date >= item.from) && date < item.until,
+  );
+  if (history) {
+    return { slots: history.slots, from: history.from, active: true };
+  }
+  if (teacher.pendingSchedule && date >= teacher.pendingSchedule.effectiveDate) {
+    return {
+      slots: teacher.pendingSchedule.slots,
+      from: teacher.pendingSchedule.effectiveDate,
+      active: true,
+    };
+  }
+  return {
+    slots: teacher.availability,
+    from: teacher.availabilityFrom || teacher.startDate || "",
+    active: !(teacher.availabilityFrom && date < teacher.availabilityFrom),
+  };
+}
+
+export function overlapsLeave(
+  date: string,
+  time: string,
+  duration: number,
+  start: string,
+  end: string,
+): boolean {
+  const normalize = (value: string, endOfDay = false) =>
+    value.length === 10
+      ? `${value}T${endOfDay ? "23:59" : "00:00"}`
+      : value.replace(" ", "T").slice(0, 16);
+  const a = new Date(`${date}T${time}:00+08:00`).getTime();
+  const b = a + duration * 60000;
+  const from = new Date(normalize(start) + ":00+08:00").getTime();
+  const to = new Date(normalize(end, true) + ":00+08:00").getTime();
+  return a < to && from < b;
+}
+
 export function isRegularTime(
   teacher: Teacher,
   date: string,
@@ -22,11 +64,12 @@ export function isRegularTime(
 ): boolean {
   if (!isScheduleDate(date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))
     return false;
-  if (teacher.availabilityFrom && date < teacher.availabilityFrom) return false;
+  const effective = effectiveScheduleOn(teacher, date);
+  if (!effective.active) return false;
   const day = new Date(`${date}T12:00:00+08:00`).getUTCDay();
   const start = minuteOf(time);
   if (!Number.isFinite(duration) || duration <= 0) return false;
-  const slots = teacher.availability
+  const slots = effective.slots
     .filter((slot) => slot.day === day)
     .sort((a, b) => a.start.localeCompare(b.start));
   let covered = start;
@@ -43,13 +86,11 @@ export function availableMinutesOnDate(
   date: string,
   afterMinute = 0,
 ): number {
-  if (
-    !isScheduleDate(date) ||
-    (teacher.availabilityFrom && date < teacher.availabilityFrom)
-  )
-    return 0;
+  if (!isScheduleDate(date)) return 0;
+  const effective = effectiveScheduleOn(teacher, date);
+  if (!effective.active) return 0;
   const day = new Date(`${date}T12:00:00+08:00`).getUTCDay();
-  return teacher.availability
+  return effective.slots
     .filter((slot) => slot.day === day)
     .reduce(
       (total, slot) =>
@@ -82,19 +123,29 @@ export function availabilitySummary(teacher: Teacher): string {
 export function availabilityError(teacher: Teacher): string {
   if (teacher.availabilityFrom && !isScheduleDate(teacher.availabilityFrom))
     return "请选择有效的生效日期";
-  for (const slot of teacher.availability) {
-    if (slot.start >= slot.end)
-      return `${dayNames[slot.day]}的结束时间需要晚于开始时间`;
-    if (
-      teacher.availability.some(
-        (other) =>
-          other !== slot &&
-          other.day === slot.day &&
-          slot.start < other.end &&
-          other.start < slot.end,
+  const checkSlots = (slots: Teacher["availability"]) => {
+    for (const slot of slots) {
+      if (slot.start >= slot.end)
+        return `${dayNames[slot.day]}的结束时间需要晚于开始时间`;
+      if (
+        slots.some(
+          (other) =>
+            other !== slot &&
+            other.day === slot.day &&
+            slot.start < other.end &&
+            other.start < slot.end,
+        )
       )
-    )
-      return `${dayNames[slot.day]}的可用时间有重叠，请调整后保存`;
+        return `${dayNames[slot.day]}的可用时间有重叠，请调整后保存`;
+    }
+    return "";
+  };
+  const currentError = checkSlots(teacher.availability);
+  if (currentError) return currentError;
+  if (teacher.pendingSchedule) {
+    if (!isScheduleDate(teacher.pendingSchedule.effectiveDate))
+      return "请选择有效的待生效日期";
+    return checkSlots(teacher.pendingSchedule.slots);
   }
   return "";
 }

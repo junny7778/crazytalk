@@ -85,6 +85,7 @@ export function StudentActionModal({
   const orderKey = useRef("");
 
   const [businessDate, setBusinessDate] = useState(DEMO_TODAY);
+  const [occurredAt, setOccurredAt] = useState("");
   const [feedbackId, setFeedbackId] = useState("");
   const [referrerId, setReferrerId] = useState("");
   const [note, setNote] = useState("");
@@ -122,6 +123,7 @@ export function StudentActionModal({
     setStars(0);setVisitEvidence("");setVisitStage("首三节");
     setUnits(action === "compensate" ? 1 : 72);
     setAmount("");
+    setOccurredAt("");
     orderKey.current=crypto.randomUUID();
     setNote("");
     setAck(false);
@@ -187,7 +189,7 @@ export function StudentActionModal({
           chosenLesson.duration,
           student.id,
           chosenLesson.id,
-          outsideRegular,
+          false,
         )].filter(Boolean)
       : [];
   const hasConflicts = rescheduleConflicts.length > 0;
@@ -261,9 +263,15 @@ export function StudentActionModal({
             const parsedAmount = amount.trim() === "" ? undefined : Number(amount);
             if (parsedAmount !== undefined && (!Number.isFinite(parsedAmount) || parsedAmount < 0))
               throw new Error("实收金额需为非负数");
+            const occurredIso =
+              isRenewal && occurredAt
+                ? occurredAt.length === 16
+                  ? `${occurredAt}:00+08:00`
+                  : occurredAt
+                : undefined;
             cmd = memberOrders.length
-              ? { type: "credit.add", purchaseId: orderKey.current, studentId: student.id, units, kind, date: businessDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}) }
-              : { type: "order.buy", id: orderKey.current, studentId: student.id, studentIds: [student.id], units, kind, date: businessDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}) };
+              ? { type: "credit.add", purchaseId: orderKey.current, studentId: student.id, units, kind, date: businessDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}), ...(occurredIso ? { occurredAt: occurredIso } : {}) }
+              : { type: "order.buy", id: orderKey.current, studentId: student.id, studentIds: [student.id], units, kind, date: businessDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}), ...(occurredIso ? { occurredAt: occurredIso } : {}) };
             break;
           }
           cmd = {
@@ -301,7 +309,6 @@ export function StudentActionModal({
             teacherId,
             reason: note,
             responsibility: moveResponsibility,
-            confirmedTeacher: ack,
             confirmationNote: note,
           };
           break;
@@ -358,6 +365,7 @@ export function StudentActionModal({
             disabled={
               submitting || (isCredit && memberOrders.length > 1) ||
               hasConflicts ||
+              outsideRegular ||
               (action === "reschedule" && !chosenLesson)
             }
             variant={action === "退费" ? "danger-solid" : "primary"}
@@ -475,6 +483,16 @@ export function StudentActionModal({
               mode="date"
               value={businessDate}
               onValueChange={(nextValue) => setBusinessDate(nextValue)}
+            />
+          </Field>
+        )}
+        {isCredit && isRenewal && (
+          <Field label="实际续费时间（北京时间，选填）" hint="用于补录或跨天续费时精确匹配续费前最后一位授课老师。">
+            <input
+              aria-label="实际续费时间"
+              type="datetime-local"
+              value={occurredAt}
+              onChange={(e) => setOccurredAt(e.target.value)}
             />
           </Field>
         )}
@@ -643,9 +661,9 @@ export function StudentActionModal({
           <p>同时释放该老师的固定课表占位和临时锁定。取消确认后，到排课页面重新选择老师、日期和时间。</p>
         </div>}
         {outsideRegular && (
-          <div className="notice">
-            这个时间需要与老师临时协调。确认后，本节将作为临时课安排，老师常规时间保持不变。
-          </div>
+          <p className="danger" role="alert">
+            只能安排在老师可上课时间内，请选择老师常规可用时段。
+          </p>
         )}
         {action === "changeTeacher" && (
           <small>

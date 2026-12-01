@@ -31,6 +31,8 @@ import {
   type Command,
   type Lesson,
   canSubmitLessonReport,
+  isTeacherStudentAbsent,
+  rulesForPeriod,
 } from "@crazytalk/shared";
 import {
   Avatar,
@@ -94,6 +96,7 @@ export default function TeacherApp() {
   );
   const [showAllPending, setShowAllPending] = useState(false);
   const language: Language = data.language;
+  const studentCancelMinutes = rulesForPeriod(data).studentCancelMinutes;
   const t = (key: TextKey) => (language === "zh" ? zh[key] : en[key]);
   const teacher = data.teachers.find((item) => item.id === (businessMode() ? demo.teacherId : "t1"));
   const lessons = useMemo(
@@ -274,7 +277,12 @@ export default function TeacherApp() {
         <div className="teacher-lesson-info">
           <strong>{student?.name}</strong>
           <span>{lesson.material}</span>
-          <small>{formatStudentProgress(student?.unit)}</small>
+          <span className="teacher-lesson-status-row">
+            <small>{formatStudentProgress(student?.unit)}</small>
+            {isTeacherStudentAbsent(lesson, studentCancelMinutes) && (
+              <Badge tone="info">{t("studentAbsent")}</Badge>
+            )}
+          </span>
         </div>
         {action ? (
           <span className="teacher-small-action">{t("closeLesson")}</span>
@@ -543,6 +551,7 @@ export default function TeacherApp() {
             openLesson={openLesson}
             findStudent={findStudent}
             dateLabel={dateLabel}
+            studentCancelMinutes={studentCancelMinutes}
           />
         )}
         {view === "students" && (
@@ -649,21 +658,26 @@ export default function TeacherApp() {
                 <span className="teacher-eyebrow">
                   {dateLabel(currentLesson.date)}
                 </span>
-                <Badge
-                  tone={
-                    currentLesson.status === "已取消"
-                      ? "neutral"
+                <span className="teacher-lesson-status-row">
+                  <Badge
+                    tone={
+                      currentLesson.status === "已取消"
+                        ? "neutral"
+                        : canSubmitLessonReport(currentLesson)
+                          ? "success"
+                          : "info"
+                    }
+                  >
+                    {currentLesson.status === "已取消"
+                      ? t("cancelled")
                       : canSubmitLessonReport(currentLesson)
-                        ? "success"
-                        : "info"
-                  }
-                >
-                  {currentLesson.status === "已取消"
-                    ? t("cancelled")
-                    : canSubmitLessonReport(currentLesson)
-                      ? t("completed")
-                      : t("upcoming")}
-                </Badge>
+                        ? t("completed")
+                        : t("upcoming")}
+                  </Badge>
+                  {isTeacherStudentAbsent(currentLesson, studentCancelMinutes) && (
+                    <Badge tone="info">{t("studentAbsent")}</Badge>
+                  )}
+                </span>
               </div>
               <h1 className="teacher-lesson-title">
                 {currentLesson.time}{" "}

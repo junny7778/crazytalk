@@ -161,7 +161,8 @@ describe("独立验收：教师时间与排课", () => {
     data.classInAccounts = data.students.map((student,index)=>({id:`verified-${student.id}`,phone:"",uid:String(123456+index),studentIds:[student.id]}));
     data.lessons = [];
     const teacher = data.teachers[0];
-    teacher.availability = [];
+    teacher.availability = [{ day: 1, start: "18:00", end: "21:00" }];
+    teacher.availabilityFrom = "";
     const leave = transition(data, {
       type: "teacher.leave",
       teacherId: teacher.id,
@@ -179,7 +180,6 @@ describe("独立验收：教师时间与排课", () => {
         duration: 25,
         kind: "临时课",
         material: data.students.find(s => s.id === "s4")!.material,
-        confirmedTeacher: true,
       }),
     ).toThrow(/请假/);
     expect(
@@ -191,7 +191,6 @@ describe("独立验收：教师时间与排课", () => {
         duration: 25,
         kind: "临时课",
         material: data.students.find(s => s.id === "s4")!.material,
-        confirmedTeacher: true,
       }).data.lessons,
     ).toHaveLength(1);
   });

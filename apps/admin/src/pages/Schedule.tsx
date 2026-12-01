@@ -117,7 +117,6 @@ export default function Schedule() {
   const [selected, setSelected] = useState<Slot[]>([]);
   const [lessonId, setLessonId] = useState<string | null>(null);
   const [modal, setModal] = useState<"schedule" | "reschedule" | null>(null);
-  const [rescheduleConfirmed, setRescheduleConfirmed] = useState(false);
   const [moveResponsibility, setMoveResponsibility] = useState<"老师" | "学员" | "平台">("平台");
   const [error, setError] = useState("");
   const [rescheduleDate, setRescheduleDate] = useState(DEMO_TODAY);
@@ -302,12 +301,9 @@ export default function Schedule() {
         lesson.duration,
         lesson.studentId,
         lesson.id,
-        true,
+        false,
       )[0]
     : "";
-  useEffect(() => {
-    setRescheduleConfirmed(false);
-  }, [rescheduleTeacher, rescheduleDate, rescheduleTime]);
   const [actionBusy, setActionBusy] = useState(false);
   async function run(command: Command, onSuccess?: () => void) {
     if (actionBusy) return;
@@ -606,7 +602,6 @@ export default function Schedule() {
                 setRescheduleTime(selectedLesson.time);
                 setRescheduleTeacher(selectedLesson.teacherId);
                 setReason("");
-                setRescheduleConfirmed(false);
                 setMoveResponsibility("平台");
                 setError("");
                 setModal("reschedule");
@@ -837,7 +832,6 @@ export default function Schedule() {
                   setRescheduleTime(lesson.time);
                   setRescheduleTeacher(lesson.teacherId);
                   setReason("");
-                  setRescheduleConfirmed(false);
                   setMoveResponsibility("平台");
                   setError("");
                   setModal("reschedule");
@@ -944,7 +938,7 @@ export default function Schedule() {
                 !rescheduleTime ||
                 !rescheduleTeacher ||
                 Boolean(movePrecheck) ||
-                (moveOutside && !rescheduleConfirmed)
+                moveOutside
               }
               onClick={async () => {
                 if (lesson)
@@ -956,7 +950,6 @@ export default function Schedule() {
                       time: rescheduleTime,
                       teacherId: rescheduleTeacher,
                       reason,
-                      confirmedTeacher: rescheduleConfirmed,
                       responsibility: moveResponsibility,
                       confirmationNote: reason,
                     },
@@ -1035,21 +1028,11 @@ export default function Schedule() {
             <small>常规时间：{availabilitySummary(moveTeacher)}</small>
           )}
           {moveOutside && (
-            <div className="notice">
-              调整后的时间不在老师的常规安排内，本节将作为临时课安排。
-            </div>
+            <p className="danger" role="alert">
+              只能安排在老师可上课时间内，请选择老师常规可用时段。
+            </p>
           )}
-          {moveOutside && (
-            <label className="select-row">
-              <input
-                type="checkbox"
-                checked={rescheduleConfirmed}
-                onChange={(e) => setRescheduleConfirmed(e.target.checked)}
-              />
-              已与老师确认本次调整
-            </label>
-          )}
-          {movePrecheck && (
+          {movePrecheck && !moveOutside && (
             <p className="danger" role="alert">
               {movePrecheck}
             </p>

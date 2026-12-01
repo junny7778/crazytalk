@@ -11,6 +11,9 @@ import {
   teacherName,
   lessonSchema,
   canSubmitLessonReport,
+  adminCancellationAbsenceTag,
+  studentCancellationLeadMinutes,
+  formatCancellationLead,
 } from "@crazytalk/shared";
 import {
   Badge,
@@ -77,6 +80,7 @@ export function StudentLessonDrawer({
   const [reportFrom, setReportFrom] = useState("");
   const [reportTo, setReportTo] = useState("");
   const [cancelKind,setCancelKind]=useState("学员请假"),[waived,setWaived]=useState(false);
+  const [cancelledAt, setCancelledAt] = useState("");
   const [responsibility, setResponsibility] = useState<
     "学员" | "老师" | "平台"
   >("学员");
@@ -88,6 +92,7 @@ export function StudentLessonDrawer({
   const lesson = data.lessons.find((item) => item.id === lessonId);
   useEffect(() => {
     setEditing(cancelDirectly ? "cancel" : null);setCancelKind("学员请假");setWaived(false);setResponsibility("学员");
+    setCancelledAt("");
     setIncidentReason("学员缺席");
     setIncidentMinutes("");
     setError("");
@@ -128,7 +133,15 @@ export function StudentLessonDrawer({
     lesson.status !== "未开始" &&
     can(pending ? "lesson.confirm" : "lesson.correct");
   const canChange = can("student.reschedule") && canChangeStudentLesson(student, lesson);
-  const charge = editing === "cancel" ? cancellationCharge(lesson, responsibility, cancelKind, waived, new Date(operationsNow()).toISOString()) : undefined;
+  const cancelAtIso = cancelledAt
+    ? cancelledAt.length === 16
+      ? `${cancelledAt}:00+08:00`
+      : cancelledAt
+    : new Date(operationsNow()).toISOString();
+  const charge =
+    editing === "cancel"
+      ? cancellationCharge(lesson, responsibility, cancelKind, waived, cancelAtIso)
+      : undefined;
   const dirty =
     editing === "cancel"
       ? !!reason.trim() || responsibility !== "学员" || waived || cancelKind !== "学员请假"
@@ -252,7 +265,20 @@ export function StudentLessonDrawer({
     try {
       if (editing === "cancel") {
         if (!canChange) throw new Error("这节课当前无法取消");
-        await act({ type: "lesson.cancel", id: lesson.id, reason, responsibility,kind:cancelKind,waived });
+        const cancelledIso = cancelledAt
+          ? cancelledAt.length === 16
+            ? `${cancelledAt}:00+08:00`
+            : cancelledAt
+          : undefined;
+        await act({
+          type: "lesson.cancel",
+          id: lesson.id,
+          reason,
+          responsibility,
+          kind: cancelKind,
+          waived,
+          ...(cancelledIso ? { cancelledAt: cancelledIso } : {}),
+        });
         if (!mounted.current) return;
         toast(`${student?.name} ${lesson.date} ${lesson.time} 的课程已取消`);
         if (cancelDirectly) onClose();
@@ -381,8 +407,28 @@ export function StudentLessonDrawer({
             >
               {lesson.status}
             </Badge>
+            {(() => {
+              const cancelTag = adminCancellationAbsenceTag(lesson);
+              return cancelTag ? (
+                <Badge tone={cancelTag === "已豁免" ? "info" : "warning"}>
+                  {cancelTag}
+                </Badge>
+              ) : null;
+            })()}
             <Badge tone={lesson.kind === "固定课" ? "info" : "neutral"}>{lesson.kind}</Badge>
           </div>
+          {lesson.status === "已取消" && lesson.cancellation && (() => {
+            const lead = studentCancellationLeadMinutes(lesson);
+            return (
+              <div className="notice">
+                <span>
+                  取消记录：{lesson.cancellation.kind}
+                  {lead !== null ? `（${formatCancellationLead(lead)}）` : ""}
+                  {lesson.cancellation.waived ? " · 已豁免学员扣课" : ""}
+                </span>
+              </div>
+            );
+          })()}
           {lesson.incident && (
             <div className="notice">
               <span>
@@ -424,7 +470,14 @@ export function StudentLessonDrawer({
                 {lesson.status === "未开始"
                   ? "待上课"
                   : lesson.status === "已取消"
-                    ? "课程已取消"
+                    ? (() => {
+                        const cancelTag = adminCancellationAbsenceTag(lesson);
+                        return cancelTag === "已豁免"
+                          ? "已豁免（免扣学员课时）"
+                          : cancelTag === "学员缺席"
+                            ? "学员缺席（课前 3 小时内取消）"
+                            : "课程已取消";
+                      })()
                     : lesson.attendance}
               </dd>
             </div>
@@ -606,6 +659,14 @@ export function StudentLessonDrawer({
               </Field>
               <Field label="取消类型"><Select value={cancelKind} onValueChange={setCancelKind}>{(responsibility==="学员"?["学员请假","换老师","换时间","停课","已核实网络故障"]:responsibility==="老师"?["老师取消","老师缺席","教材错误或重复","已核实网络故障"]:["误操作","已核实网络故障","其他"]).map(v=><option key={v}>{v}</option>)}</Select></Field>
               {cancelKind==="学员请假" && <label><input type="checkbox" checked={waived} onChange={e=>setWaived(e.target.checked)}/>教务已核准临时豁免（在原因中记录依据）</label>}
+              <Field label="实际取消时间（北京时间，选填）" hint="补录取消或核对课前时间差时填写，留空按当前操作时间计算。">
+                <input
+                  aria-label="实际取消时间"
+                  type="datetime-local"
+                  value={cancelledAt}
+                  onChange={(event) => setCancelledAt(event.target.value)}
+                />
+              </Field>
               <Field label="取消原因" required>
                 <textarea
                   value={reason}

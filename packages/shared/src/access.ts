@@ -79,6 +79,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "feedback.customer": "feedback.process",
   "feedback.tm": "feedback.verdict",
   "feedback.measures": "feedback.verdict",
+  "feedback.offset": "feedback.verdict",
   "feedback.process": "feedback.process",
   "feedback.verdict": "feedback.verdict",
   "action.confirm": "teacher_action.confirm",
@@ -138,6 +139,10 @@ export function assertCommandAccess(
         );
         if (!existing || command.teacher.id !== identity.teacherId)
           throw new Error("只能修改本人时间");
+        if (existing.payMode === "OP")
+          throw new Error("OP 老师不可自助修改可上课时间，请联系教务调整");
+        if (command.scheduleEffectiveDate || command.clearPendingSchedule)
+          throw new Error("老师仅可编辑本人可上课时间");
         const {
           availability,
           availabilityFrom,

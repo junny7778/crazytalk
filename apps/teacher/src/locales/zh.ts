@@ -48,6 +48,7 @@ const zh: Record<keyof typeof en, string> = {
   completed: "已完成",
   upcoming: "未开始",
   cancelled: "已取消",
+  studentAbsent: "学员缺席",
   needsReport: "待结课",
   lessonDetails: "课程详情",
   studentProfile: "学员简介",
@@ -233,5 +234,8 @@ const zh: Record<keyof typeof en, string> = {
   thu: "四",
   fri: "五",
   sat: "六",
+  opAvailabilityReadOnly: "OP 老师固定课表由教务统一维护，本页仅支持查看；如需调整请联系教务。",
+  pendingScheduleTitle: "待生效新课表",
+  pendingScheduleFrom: "生效日期",
 };
 export default zh;

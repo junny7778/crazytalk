@@ -2,7 +2,18 @@ import { isDemoClockEnabled, operationsNow } from "@crazytalk/shared";
 import { useQuery } from "@tanstack/react-query";
 
 import { Fragment, useEffect, useMemo, useReducer, useState, type ReactNode } from "react";
-import { ArrowLeft, SlidersHorizontal } from "lucide-react";
+import {
+  ArrowLeft,
+  Building2,
+  Calendar,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardCheck,
+  Coins,
+  SlidersHorizontal,
+  Wallet,
+} from "lucide-react";
 import {
   Link,
   useLocation,
@@ -28,6 +39,7 @@ import {
   useDemo,
 } from "@crazytalk/shared/react";
 import {
+  Avatar,
   Badge,
   Button,
   Modal,
@@ -36,6 +48,7 @@ import {
   Panel,
   Select,
   SearchInput,
+  StatCard,
   Tabs,
 } from "@crazytalk/ui";
 import { exportCsv, money, tone, useBusinessAction } from "./common";
@@ -54,37 +67,41 @@ import "./operations.css";
 type RuleKey = keyof ReturnType<typeof rulesForPeriod>;
 const ruleGroups = [
   {
-    title: "奖金",
-    fields: [
-      ["praise", "好评奖金（₱）"],
-      ["renewal", "复购奖金（₱）"],
-      ["attendanceUnits", "全勤门槛（课时）"],
-      ["attendanceAward", "全勤奖金（₱）"],
-    ],
-  },
-  {
-    title: "缺席与取消",
+    title: "底薪与缺席",
+    note: "学员迟到/取消达标后，NP 老师与 SO 按学员缺席比例计酬；老师缺席优先且按倍数扣款。",
     fields: [
       ["absentRatio", "学员缺席计薪比例（%）"],
       ["studentCancelMinutes", "学员临时取消界线（分钟）"],
       ["absenceMultiple", "老师缺席扣款倍数"],
+    ],
+  },
+  {
+    title: "全勤与奖励",
+    note: "仅老师迟到/早退/缺席/请假/调课/取消、教材或网络故障、TM 核实差评影响全勤奖；好评与续费奖按确认/发生时点规则计算。",
+    fields: [
+      ["attendanceUnits", "全勤门槛（课时）"],
+      ["attendanceAward", "全勤奖金（₱）"],
+      ["praise", "好评奖金（₱）"],
+      ["renewal", "复购奖金（₱）"],
+    ],
+  },
+  {
+    title: "迟到与取消扣款",
+    note: "迟到/早退 ≤5 秒正常，超过 5 秒向上取整按分钟扣款（设单节上限），超过界线直接判缺席。",
+    fields: [
+      ["latePerMinute", "迟到早退每分钟扣款（₱）"],
+      ["lateCap", "迟到早退每节扣款上限（₱）"],
+      ["lateLimit", "按缺席处理的迟到早退界线（分钟）"],
       ["shortCancelMultiple", "24 小时内取消扣款倍数"],
       ["earlyCancelMultiple", "超过 24 小时且不超过 5 天取消扣款倍数"],
     ],
   },
   {
-    title: "迟到与早退",
-    fields: [
-      ["latePerMinute", "迟到早退每分钟扣款（₱）"],
-      ["lateCap", "迟到早退每节扣款上限（₱）"],
-      ["lateLimit", "按缺席处理的迟到早退界线（分钟）"],
-    ],
-  },
-  {
     title: "差评扣款",
+    note: "差评须经 TM 判定「处理成功」后按涉事课时酬金比例扣款，支持另记抵消记录（不撤扣款）。",
     fields: [["complaintRatio", "差评扣款比例（%）"]],
   },
-] satisfies { title: string; fields: [RuleKey, string][] }[];
+] satisfies { title: string; note: string; fields: [RuleKey, string][] }[];
 const groups: PayEntry["category"][] = [
   "底薪",
   "奖金",
@@ -102,6 +119,35 @@ const sum = (
       .filter((row) => !category || row.category === category)
       .reduce((n, row) => n + row[side], 0),
   );
+
+function payNumber(value: number) {
+  return roundPay(value).toLocaleString("en-PH", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
+function renderListAmount(
+  value: number,
+  kind: "plain" | "credit" | "debit" | "signed" = "plain",
+) {
+  const rounded = roundPay(value);
+  if (rounded === 0) return <span className="payroll-zero">0</span>;
+  if (kind === "debit") {
+    return (
+      <span className="payroll-debit">-{payNumber(Math.abs(rounded))}</span>
+    );
+  }
+  if (rounded < 0) {
+    return (
+      <span className="payroll-debit">-{payNumber(Math.abs(rounded))}</span>
+    );
+  }
+  if (kind === "credit" || kind === "signed") {
+    return <span className="payroll-credit">+{payNumber(rounded)}</span>;
+  }
+  return payNumber(rounded);
+}
 
 function nextPayrollChange(rows: PayEntry[], period: string) {
   const now = operationsNow();
@@ -189,7 +235,9 @@ function PayrollList() {
   }, [period, periodCount]);
   const so = params.get("so");
   const search = params.get("q") ?? "";
-  const status = params.get("status") ?? "";
+  const rawStatus = params.get("status");
+  const status =
+    rawStatus === "待确认" || rawStatus === "已确认" ? rawStatus : "";
   function updateFilters(values: Record<string, string | null>) {
     const next = new URLSearchParams(params);
     next.delete("page");
@@ -255,19 +303,44 @@ function PayrollList() {
   );
   const summary = new Map<
     string,
-    { count: number; teacher: number; office: number }
+    {
+      count: number;
+      teacher: number;
+      office: number;
+      pending: number;
+      confirmed: number;
+    }
   >();
-  for (const { statement } of filtered) {
+  let totalTeacher = 0;
+  let totalOffice = 0;
+  let totalPending = 0;
+  let totalWaiting = 0;
+  let confirmedTotal = 0;
+  for (const { statement, record } of filtered) {
+    const tAmt = sum(statement.rows, "teacher");
+    const oAmt = sum(statement.rows, "office");
+    const ready = payrollReadiness(statement.rows, period);
+    const st = confirmationStatus(record?.status);
+    totalTeacher += tAmt;
+    totalOffice += oAmt;
+    totalPending += ready.review;
+    totalWaiting += ready.waiting;
+    if (st === "已确认") confirmedTotal++;
     const line = summary.get(statement.so) ?? {
       count: 0,
       teacher: 0,
       office: 0,
+      pending: 0,
+      confirmed: 0,
     };
     line.count++;
-    line.teacher += sum(statement.rows, "teacher");
-    line.office += sum(statement.rows, "office");
+    line.teacher += tAmt;
+    line.office += oAmt;
+    line.pending += ready.review;
+    if (st === "已确认") line.confirmed++;
     summary.set(statement.so, line);
   }
+  const latestPeriod = currentPeriod();
   const requestedPage = Number(params.get("page"));
   const lastPage = Math.max(1, Math.ceil(filtered.length / LIST_PAGE_SIZE));
   const page = Number.isSafeInteger(requestedPage)
@@ -284,6 +357,7 @@ function PayrollList() {
       [
         "结算周期",
         "老师",
+        "计薪方式",
         "所属 SO",
         "确认状态",
         "日期",
@@ -296,10 +370,11 @@ function PayrollList() {
         "明细状态",
       ],
     ];
-    for (const { statement, record } of filtered) {
+    for (const { teacher, statement, record } of filtered) {
       const fields = [
         range,
         statement.name,
+        teacher.payMode ?? "未设置",
         statement.so,
         confirmationStatus(record?.status),
       ];
@@ -362,22 +437,17 @@ function PayrollList() {
           {tab === "rates" && <Rates />}
           {tab === "period" && (
             <>
-              <Tabs
-                variant="underline"
-                value={view}
-                onChange={(value) => updateFilters({ view: value })}
-                items={[
-                  { value: "teacher", label: "老师明细" },
-                  { value: "office", label: "SO 汇总" },
-                ]}
-              />
-              <Panel className="payroll-results">
-                <div className="record-list-tools payroll-filters">
-                  <SearchInput
-                    placeholder="搜索老师"
-                    value={search}
-                    onChange={(value) => updateFilters({ q: value || null })}
-                  />
+              <div className="payroll-period-bar">
+                <div className="payroll-period-nav">
+                  <button
+                    type="button"
+                    className="payroll-period-link"
+                    aria-label="上一周期"
+                    onClick={() => updateFilters({ period: shiftPeriod(period, -1) })}
+                  >
+                    <ChevronLeft size={15} />
+                    上一周期
+                  </button>
                   <Field label="结算周期">
                     <Select
                       aria-label="结算周期"
@@ -398,6 +468,112 @@ function PayrollList() {
                       <option value="earlier">显示更早周期</option>
                     </Select>
                   </Field>
+                  <button
+                    type="button"
+                    className="payroll-period-link"
+                    aria-label="下一周期"
+                    disabled={period >= latestPeriod}
+                    onClick={() => updateFilters({ period: shiftPeriod(period, 1) })}
+                  >
+                    下一周期
+                    <ChevronRight size={15} />
+                  </button>
+                  <Badge tone="info">
+                    <span className="payroll-inline-icon">
+                      <Calendar size={13} />
+                      {payoutWindow(period)}
+                    </span>
+                  </Badge>
+                </div>
+                <span className="payroll-currency-note">
+                  <Coins size={14} />
+                  金额单位：菲律宾比索（PHP / ₱）
+                </span>
+              </div>
+              <section className="grid-4 payroll-summary-cards" aria-label="周期概览">
+                <StatCard
+                  label="老师应付总额"
+                  value={money(roundPay(totalTeacher))}
+                  note={`当前筛选共 ${filtered.length} 位老师`}
+                  icon={
+                    <span className="payroll-stat-icon is-brand">
+                      <Wallet size={16} />
+                    </span>
+                  }
+                />
+                <StatCard
+                  label="SO 应付总额"
+                  value={money(roundPay(totalOffice))}
+                  note={`涉及 ${summary.size} 家 SO`}
+                  icon={
+                    <span className="payroll-stat-icon is-info">
+                      <Building2 size={16} />
+                    </span>
+                  }
+                />
+                <StatCard
+                  label="待核实项目"
+                  value={
+                    <>
+                      {totalPending}
+                      <em> 项</em>
+                    </>
+                  }
+                  note={
+                    totalWaiting > 0
+                      ? `另有 ${totalWaiting} 项等待课程结束或考勤回传`
+                      : totalPending > 0
+                        ? "处理完毕后方可确认工资单"
+                        : "所有明细已齐备"
+                  }
+                  icon={
+                    <span
+                      className={`payroll-stat-icon ${
+                        totalPending > 0 ? "is-warning" : "is-success"
+                      }`}
+                    >
+                      <ClipboardCheck size={16} />
+                    </span>
+                  }
+                />
+                <StatCard
+                  label="确认进度"
+                  value={
+                    <>
+                      {confirmedTotal}
+                      <em> / {filtered.length} 位已确认</em>
+                    </>
+                  }
+                  note={
+                    filtered.length === 0
+                      ? "暂无老师记录"
+                      : confirmedTotal < filtered.length
+                        ? `待确认 ${filtered.length - confirmedTotal} 位`
+                        : "当前筛选老师已全部确认"
+                  }
+                  icon={
+                    <span className="payroll-stat-icon is-success">
+                      <CheckCircle2 size={16} />
+                    </span>
+                  }
+                />
+              </section>
+              <Tabs
+                variant="underline"
+                value={view}
+                onChange={(value) => updateFilters({ view: value })}
+                items={[
+                  { value: "teacher", label: "老师明细" },
+                  { value: "office", label: "SO 汇总" },
+                ]}
+              />
+              <Panel className="payroll-results">
+                <div className="record-list-tools payroll-filters">
+                  <SearchInput
+                    placeholder="搜索老师"
+                    value={search}
+                    onChange={(value) => updateFilters({ q: value || null })}
+                  />
                   <Field label="所属 SO">
                     <Select
                       aria-label="所属 SO"
@@ -434,19 +610,51 @@ function PayrollList() {
                       <thead>
                         <tr>
                           <th>SO</th>
-                          <th>老师人数</th>
-                          <th>老师应结合计</th>
-                          <th>SO 应结合计</th>
+                          <th className="payroll-num">老师人数</th>
+                          <th className="payroll-num">老师应结合计</th>
+                          <th className="payroll-num">SO 应结合计</th>
+                          <th className="payroll-num">应发总额</th>
+                          <th>待核实</th>
+                          <th>确认进度</th>
                           <th>操作</th>
                         </tr>
                       </thead>
                       <tbody>
                         {[...summary].map(([name, line]) => (
                           <tr key={name}>
-                            <td>{name || "—"}</td>
-                            <td>{line.count}</td>
-                            <td>{money(line.teacher)}</td>
-                            <td>{money(line.office)}</td>
+                            <td>
+                              <div className="payroll-so-cell">
+                                <span
+                                  className="payroll-so-icon"
+                                  aria-hidden="true"
+                                >
+                                  <Building2 size={14} />
+                                </span>
+                                <span className="payroll-teacher-name">
+                                  {name || "—"}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="payroll-num">{line.count}</td>
+                            <td className="payroll-num">
+                              {renderListAmount(line.teacher)}
+                            </td>
+                            <td className="payroll-num">
+                              {renderListAmount(line.office)}
+                            </td>
+                            <td className="payroll-num payroll-total-cell">
+                              {renderListAmount(line.teacher + line.office)}
+                            </td>
+                            <td>
+                              {line.pending > 0 ? (
+                                <Badge tone="warning">{line.pending} 项待核</Badge>
+                              ) : (
+                                <span className="muted">—</span>
+                              )}
+                            </td>
+                            <td>
+                              已确认 {line.confirmed}/{line.count}
+                            </td>
                             <td>
                               <Button
                                 size="sm"
@@ -467,58 +675,122 @@ function PayrollList() {
                       <thead>
                         <tr>
                           <th>老师</th>
+                          <th>计薪方式</th>
                           <th>所属 SO</th>
-                          {["底薪", "奖金", "扣款"].map((g) => (
-                            <th className="payroll-wide" key={g}>
+                          <th className="payroll-num">老师应结</th>
+                          <th className="payroll-num">SO 应结</th>
+                          <th className="payroll-num">应发总额</th>
+                          {["底薪", "奖金", "扣款", "人工调整"].map((g) => (
+                            <th className="payroll-wide payroll-num" key={g}>
                               {g}
                             </th>
                           ))}
-                          <th>老师应结</th>
-                          <th>SO 应结</th>
                           <th>确认状态</th>
                           <th>操作</th>
                         </tr>
                       </thead>
                       <tbody>
                         {pageRows.map(({ teacher, statement, record }) => {
-                          const { review: pending, waiting } = payrollReadiness(
+                          const { review: pending } = payrollReadiness(
                             statement.rows,
                             period,
                           );
                           const state = confirmationStatus(record?.status);
+                          const stateTone =
+                            state === "已确认" ? "success" : "warning";
                           return (
                             <tr key={teacher.id}>
-                              <td>{statement.name}</td>
-                              <td>{statement.so || "—"}</td>
-                              {groups.slice(0, 3).map((g) => (
-                                <td className="payroll-wide" key={g}>
-                                  {money(
-                                    g === "扣款"
-                                      ? Math.abs(
-                                          sum(statement.rows, "teacher", g),
-                                        )
-                                      : sum(statement.rows, "teacher", g),
+                              <td>
+                                <div className="payroll-teacher-cell">
+                                  {teacher.photo ? (
+                                    <span
+                                      className="avatar"
+                                      style={{ width: 32, height: 32 }}
+                                      aria-hidden="true"
+                                    >
+                                      <img
+                                        src={teacher.photo}
+                                        alt=""
+                                        width={32}
+                                        height={32}
+                                        loading="lazy"
+                                        decoding="async"
+                                      />
+                                    </span>
+                                  ) : (
+                                    <Avatar name={statement.name} size={32} />
                                   )}
-                                </td>
-                              ))}
-                              <td>
-                                {statementSubtotal(statement.rows, "teacher")}
+                                  {can("teacher.view") ? (
+                                    <Link
+                                      className="payroll-teacher-link"
+                                      to={`/teachers/${encodeURIComponent(teacher.id)}`}
+                                    >
+                                      {statement.name}
+                                    </Link>
+                                  ) : (
+                                    <span className="payroll-teacher-name">
+                                      {statement.name}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td>
-                                {statementSubtotal(statement.rows, "office")}
+                                <Badge
+                                  tone={
+                                    teacher.payMode === "OP"
+                                      ? "info"
+                                      : teacher.payMode === "NP"
+                                        ? "neutral"
+                                        : "warning"
+                                  }
+                                >
+                                  {teacher.payMode ?? "未设置"}
+                                </Badge>
                               </td>
-                              <td>
-                                <Badge tone={tone(state)}>{state}</Badge>
-                                {pending > 0 && (
-                                  <Badge tone="warning">{pending} 项待核</Badge>
+                              <td>{statement.so || "—"}</td>
+                              <td className="payroll-num">
+                                {statementSubtotal(statement.rows, "teacher", false)}
+                              </td>
+                              <td className="payroll-num">
+                                {statementSubtotal(statement.rows, "office", false)}
+                              </td>
+                              <td className="payroll-num payroll-total-cell">
+                                {statementTotalSubtotal(statement.rows, false)}
+                              </td>
+                              <td className="payroll-wide payroll-num">
+                                {renderListAmount(
+                                  sum(statement.rows, "teacher", "底薪"),
                                 )}
-                                {waiting > 0 && (
-                                  <Badge tone="neutral">等待结果</Badge>
+                              </td>
+                              <td className="payroll-wide payroll-num">
+                                {renderListAmount(
+                                  sum(statement.rows, "teacher", "奖金"),
+                                  "credit",
+                                )}
+                              </td>
+                              <td className="payroll-wide payroll-num">
+                                {renderListAmount(
+                                  sum(statement.rows, "teacher", "扣款"),
+                                  "debit",
+                                )}
+                              </td>
+                              <td className="payroll-wide payroll-num">
+                                {renderListAmount(
+                                  sum(statement.rows, "teacher", "人工调整"),
+                                  "signed",
+                                )}
+                              </td>
+                              <td>
+                                <Badge tone={stateTone}>{state}</Badge>
+                                {state === "待确认" && pending > 0 && (
+                                  <span className="payroll-status-hint">
+                                    {pending} 项待核
+                                  </span>
                                 )}
                               </td>
                               <td>
                                 <Link
-                                  className="btn btn-sm btn-ghost"
+                                  className="payroll-view-link"
                                   to={`/payroll/${period}/${encodeURIComponent(teacher.id)}`}
                                   state={{ listSearch: params.toString() }}
                                 >
@@ -629,7 +901,7 @@ function StatementPage({
         statement={statement}
         teacherId={teacherId}
         period={period}
-        status={record?.status ?? "待确认"}
+        status={confirmationStatus(record?.status)}
       />
     );
   return (
@@ -648,6 +920,36 @@ function StatementPage({
 
 function confirmationStatus(status?: string) {
   return status === "已确认" || status === "已发放" ? "已确认" : "待确认";
+}
+function shiftPeriod(period: string, delta: -1 | 1) {
+  let year = Number(period.slice(0, 4));
+  let month = Number(period.slice(5, 7));
+  let half = Number(period.slice(-1));
+  if (delta === -1) {
+    if (half === 1) {
+      half = 2;
+      if (--month === 0) {
+        year--;
+        month = 12;
+      }
+    } else {
+      half = 1;
+    }
+  } else if (half === 2) {
+    half = 1;
+    if (++month === 13) {
+      year++;
+      month = 1;
+    }
+  } else {
+    half = 2;
+  }
+  return `${year}-${String(month).padStart(2, "0")}-${half}`;
+}
+function payoutWindow(period: string) {
+  return period.endsWith("-1")
+    ? "发薪时间：本月 20–22 日"
+    : "发薪时间：次月 5–7 日";
 }
 function currentPeriod() {
   return DEMO_TODAY.slice(0, 7) + (DEMO_TODAY.slice(8) <= "15" ? "-1" : "-2");
@@ -677,24 +979,59 @@ function Rates() {
   const [params, setParams] = useSearchParams();
   const side = params.get("side") === "office" ? "office" : "teacher";
   const teacherSide = side === "teacher";
-  const rows = teacherSide
+  const [rateSearch, setRateSearch] = useState("");
+  const [soFilter, setSoFilter] = useState("");
+  const [onlyUnset, setOnlyUnset] = useState(false);
+  const [groupBySo, setGroupBySo] = useState(false);
+  const officeNames = useMemo(
+    () =>
+      [
+        ...new Set([
+          ...data.teachers.map((t) => t.so).filter(Boolean),
+          ...data.catalog
+            .filter((c) => c.type === "SO" && c.enabled)
+            .map((c) => c.name),
+        ]),
+      ].sort(),
+    [data.teachers, data.catalog],
+  );
+  const rawRows = teacherSide
     ? data.teachers.map((t) => ({
         id: t.id,
         name: t.name,
         so: t.so,
+        payMode: t.payMode,
         rate: t.rate,
+        teacherCount: 1,
       }))
-    : [...new Set(data.teachers.map((t) => t.so).filter(Boolean))]
-        .sort()
-        .map((so) => ({
-          id: so,
-          name: so,
-          so,
-          rate: data.officePayRates?.[so],
-        }));
+    : officeNames.map((so) => ({
+        id: so,
+        name: so,
+        so,
+        payMode: undefined,
+        rate: data.officePayRates?.[so],
+        teacherCount: data.teachers.filter((t) => t.so === so).length,
+      }));
+  const rows = useMemo(() => {
+    const q = rateSearch.trim().toLowerCase();
+    const list = rawRows.filter((row) => {
+      if (q && !row.name.toLowerCase().includes(q) && !row.so.toLowerCase().includes(q))
+        return false;
+      if (teacherSide && soFilter && row.so !== soFilter) return false;
+      if (onlyUnset && !(row.rate === undefined || (teacherSide && row.rate <= 0)))
+        return false;
+      return true;
+    });
+    if (teacherSide && groupBySo) {
+      return [...list].sort(
+        (a, b) => a.so.localeCompare(b.so) || a.name.localeCompare(b.name),
+      );
+    }
+    return list;
+  }, [rawRows, rateSearch, teacherSide, soFilter, onlyUnset, groupBySo]);
   const editable = can("pay_rate.edit");
   const editId = params.get("edit");
-  const editing = editable ? rows.find((row) => row.id === editId) : undefined;
+  const editing = editable ? rawRows.find((row) => row.id === editId) : undefined;
   const page = useListPage(rows);
   function updateRateView(side: string, edit?: string) {
     const next = new URLSearchParams(params);
@@ -704,6 +1041,7 @@ function Rates() {
     setParams(next, { replace: true });
   }
   const closeEditor = () => updateRateView(side);
+  let lastGroup = "";
   return (
     <>
       <Tabs
@@ -716,39 +1054,102 @@ function Rates() {
         ]}
       />
       <Panel className="payroll-results">
+        <div className="record-list-tools payroll-filters">
+          <SearchInput
+            placeholder={teacherSide ? "搜索老师或 SO" : "搜索 SO"}
+            value={rateSearch}
+            onChange={setRateSearch}
+          />
+          {teacherSide && (
+            <Field label="所属 SO">
+              <Select
+                aria-label="所属 SO"
+                value={soFilter ? "so:" + soFilter : ""}
+                onValueChange={(v) => setSoFilter(v ? v.slice(3) : "")}
+              >
+                <option value="">全部 SO</option>
+                {officeNames.map((name) => (
+                  <option key={name} value={"so:" + name}>
+                    {name}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <label className="select-row">
+            <input
+              type="checkbox"
+              checked={onlyUnset}
+              onChange={(e) => setOnlyUnset(e.target.checked)}
+            />
+            仅看未设置单价
+          </label>
+          {teacherSide && (
+            <label className="select-row">
+              <input
+                type="checkbox"
+                checked={groupBySo}
+                onChange={(e) => setGroupBySo(e.target.checked)}
+              />
+              按 SO 分组
+            </label>
+          )}
+        </div>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>{teacherSide ? "老师" : "SO"}</th>
-                {teacherSide && <th>所属 SO</th>}
-                <th>课时单价</th>
+                {teacherSide && <th>计薪方式</th>}
+                {teacherSide ? <th>所属 SO</th> : <th className="payroll-num">关联老师数</th>}
+                <th className="payroll-num">课时单价</th>
                 {editable && <th>操作</th>}
               </tr>
             </thead>
             <tbody>
-              {page.rows.map((r) => (
-                <tr key={r.id}>
-                  <td>{r.name}</td>
-                  {teacherSide && <td>{r.so || "—"}</td>}
-                  <td>
-                    {r.rate === undefined || (teacherSide && r.rate <= 0)
-                      ? "待设置"
-                      : money(r.rate) + " / 课时"}
-                  </td>
-                  {editable && (
-                    <td>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => updateRateView(side, r.id)}
-                      >
-                        编辑
-                      </Button>
-                    </td>
-                  )}
-                </tr>
-              ))}
+              {page.rows.map((r) => {
+                const showGroupHeader = teacherSide && groupBySo && r.so !== lastGroup;
+                lastGroup = r.so;
+                const unset = r.rate === undefined || (teacherSide && r.rate <= 0);
+                return (
+                  <Fragment key={r.id}>
+                    {showGroupHeader && (
+                      <tr className="payroll-rate-group-row">
+                        <td colSpan={editable ? 5 : 4}>{r.so || "未分配 SO"}</td>
+                      </tr>
+                    )}
+                    <tr>
+                      <td>{r.name}</td>
+                      {teacherSide && (
+                        <td>
+                          <Badge tone={r.payMode === "OP" ? "info" : r.payMode === "NP" ? "neutral" : "warning"}>
+                            {r.payMode ?? "未设置"}
+                          </Badge>
+                        </td>
+                      )}
+                      {teacherSide ? (
+                        <td>{r.so || "—"}</td>
+                      ) : (
+                        <td className="payroll-num">{r.teacherCount} 位</td>
+                      )}
+                      <td className="payroll-num">
+                        {unset ? <Badge tone="warning">待设置</Badge> : money(r.rate!) + " / 课时"}
+                      </td>
+                      {editable && (
+                        <td>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => updateRateView(side, r.id)}
+                          >
+                            编辑
+                          </Button>
+                        </td>
+                      )}
+                    </tr>
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -874,39 +1275,49 @@ function RulesEditor({
           ))
         }
       >
-        {ruleGroups.map(({ title, fields }) => (
-          <section
-            key={title}
-            aria-label={title}
-            className="payroll-rule-section"
-          >
-            <h3>{title}</h3>
-            <div className="grid-3 payroll-rule-fields">
-              {fields.map(([key, label]) => (
-                <Field key={key} label={label}>
-                  <input
-                    type="number"
-                    readOnly={!editing}
-                    disabled={saving}
-                    required={editing}
-                    min={key === "attendanceUnits" ? 0.01 : 0}
-                    max={key.endsWith("Ratio") ? 100 : undefined}
-                    step="any"
-                    value={
-                      changes?.[key] ??
-                      (key.endsWith("Ratio")
-                        ? roundPay(values[key] * 100)
-                        : values[key])
-                    }
-                    onChange={(event) =>
-                      setChanges({ ...changes, [key]: event.target.value })
-                    }
-                  />
-                </Field>
-              ))}
-            </div>
-          </section>
-        ))}
+        <div className="stack">
+          <div className="notice notice-info">
+            修改并保存后将立即对新发生或新核定的计薪生效；已确认的历史工资单快照不受影响。
+          </div>
+          <div className="payroll-rule-cards">
+            {ruleGroups.map(({ title, note, fields }) => (
+              <section
+                key={title}
+                aria-label={title}
+                className="payroll-rule-card"
+              >
+                <div>
+                  <h3>{title}</h3>
+                  <small>{note}</small>
+                </div>
+                <div className="grid-2 payroll-rule-fields">
+                  {fields.map(([key, label]) => (
+                    <Field key={key} label={label}>
+                      <input
+                        type="number"
+                        readOnly={!editing}
+                        disabled={saving}
+                        required={editing}
+                        min={key === "attendanceUnits" ? 0.01 : 0}
+                        max={key.endsWith("Ratio") ? 100 : undefined}
+                        step="any"
+                        value={
+                          changes?.[key] ??
+                          (key.endsWith("Ratio")
+                            ? roundPay(values[key] * 100)
+                            : values[key])
+                        }
+                        onChange={(event) =>
+                          setChanges({ ...changes, [key]: event.target.value })
+                        }
+                      />
+                    </Field>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
       </Panel>
     </form>
   );
@@ -1011,10 +1422,15 @@ const defaultLedgerColumns = [
   "计薪日期",
   "上课时间",
   "学员",
-  "老师金额",
-  "SO 金额",
   "计薪项目",
   "计薪数量",
+  "老师单价",
+  "SO 单价",
+  "计薪比例",
+  "老师金额",
+  "SO 金额",
+  "计算说明",
+  "来源",
   "明细状态",
 ] as const;
 const ledgerColumns = [
@@ -1022,11 +1438,6 @@ const ledgerColumns = [
   "课型",
   "课程时长",
   "课程状态",
-  "老师单价",
-  "SO 单价",
-  "计薪比例",
-  "计算说明",
-  "来源",
 ] as const;
 type LedgerColumn = (typeof ledgerColumns)[number];
 const ledgerColumnClass: Partial<Record<LedgerColumn, string>> = {
@@ -1043,6 +1454,7 @@ const ledgerTitles: Record<string, string> = {
   "NP 学员缺席": "学员缺席课酬",
   "OP 固定时段": "固定时段底薪",
   "OP 底薪冲减": "固定时段底薪冲减",
+  "OP 请假底薪扣减": "固定时段请假扣减",
   "OP 课表未登记": "固定课表未登记",
   老师缺席: "老师缺席扣款",
   老师取消: "老师取消扣款",
@@ -1167,18 +1579,26 @@ function PayrollReview({
   line,
   rows,
   teacherId,
+  period,
+  canAdjust,
+  saving,
+  submit,
   onClose,
-  onRecord,
 }: {
   line: LedgerLine;
   rows: PayEntry[];
   teacherId: string;
+  period: string;
+  canAdjust: boolean;
+  saving: boolean;
+  submit: (command: HalfMonthCommand) => Promise<boolean>;
   onClose: () => void;
-  onRecord: (key: string) => void;
 }) {
   const { data, can } = useDemo();
   const { row, lesson } = line;
-  // A missing rate can affect several lines. Resolve each through its actual configuration or historical-rate item.
+  const [teacherInput, setTeacherInput] = useState("");
+  const [officeInput, setOfficeInput] = useState("");
+  const [noteInput, setNoteInput] = useState("");
   const issues = row?.pendingRates?.length
     ? row.pendingRates.map((side) =>
         side === "office"
@@ -1187,6 +1607,9 @@ function PayrollReview({
             rows.find((r) => r.key === "teacher-rate")),
       )
     : [row ?? rows.find((r) => r.key === "mode")];
+  const reviewableIssue = issues.find(
+    (issue): issue is PayEntry => Boolean(issue && canAdjust && canReviewEntry(issue)),
+  );
   const names = ledgerStudentNames(row, lesson, data);
   const pendingPeople =
     lesson &&
@@ -1202,107 +1625,188 @@ function PayrollReview({
           ? pendingPeople.join("和") + "的考勤尚未核定。"
           : undefined));
   return (
-    <Modal open title="核实薪资明细" onClose={onClose}>
-      <dl className="detail-pairs payroll-review-pairs">
-        {line.date && (
-          <>
-            <dt>计薪日期</dt>
-            <dd>{line.date}</dd>
-          </>
-        )}
-        {lesson && (
-          <>
-            <dt>上课时间</dt>
-            <dd>
-              {lesson.date === line.date
-                ? lesson.time
-                : lesson.date + " " + lesson.time}
-            </dd>
-          </>
-        )}
-        {names && (
-          <>
-            <dt>学员</dt>
-            <dd>{names}</dd>
-          </>
-        )}
-        {lesson?.material && (
-          <>
-            <dt>教材</dt>
-            <dd>{lesson.material}</dd>
-          </>
-        )}
-        {issues.map((issue, index) => {
-          const source = ledgerSource(issue, teacherId, can);
-          const courseReview =
-            lesson && issue?.key.startsWith("lesson-review:");
-          const showLesson =
-            lesson && can("lesson.view") && !row?.pendingRates?.length;
-          const showRecord =
-            issue && can("payroll.adjust") && canReviewEntry(issue);
-          return (
-            <Fragment key={issue?.key ?? index}>
-              <dt>待核项目</dt>
-              <dd>{issue?.title ?? line.note ?? "课时单价待核"}</dd>
-              <dt>核实说明</dt>
+    <Modal open title="核实薪资明细" onClose={onClose} width={560}>
+      <div className="stack">
+        <dl className="detail-pairs payroll-review-pairs">
+          {line.date && (
+            <>
+              <dt>计薪日期</dt>
+              <dd>{line.date}</dd>
+            </>
+          )}
+          {lesson && (
+            <>
+              <dt>上课时间</dt>
               <dd>
-                {issue
-                  ? displayDetail(issue, data)
-                  : "请核对该课程适用的计薪设置。"}
+                {lesson.date === line.date
+                  ? lesson.time
+                  : lesson.date + " " + lesson.time}
               </dd>
-              {courseReview && (
-                <>
-                  {attendanceHint && (
-                    <>
-                      <dt>考勤说明</dt>
-                      <dd>{attendanceHint}</dd>
-                    </>
-                  )}
-                  <dt>课程状态</dt>
-                  <dd>{lesson.status}</dd>
-                  <dt>老师进堂 / 离堂</dt>
-                  <dd>
-                    {lesson.teacherIn || "暂无记录"} /{" "}
-                    {lesson.teacherOut || "暂无记录"}
-                  </dd>
-                  <dt>学员进堂 / 离堂</dt>
-                  <dd>
-                    {lesson.studentIn || "暂无记录"} /{" "}
-                    {lesson.studentOut || "暂无记录"}
-                  </dd>
-                </>
-              )}
-              {(source.path || showLesson || showRecord) && (
-                <>
-                  <dt>操作</dt>
-                  <dd className="row wrap">
-                    {source.path && (
-                      <Link to={source.path}>{source.action}</Link>
+            </>
+          )}
+          {names && (
+            <>
+              <dt>学员</dt>
+              <dd>{names}</dd>
+            </>
+          )}
+          {lesson?.material && (
+            <>
+              <dt>教材</dt>
+              <dd>{lesson.material}</dd>
+            </>
+          )}
+          {issues.map((issue, index) => {
+            const source = ledgerSource(issue, teacherId, can);
+            const courseReview =
+              lesson && issue?.key.startsWith("lesson-review:");
+            const showLesson =
+              lesson && can("lesson.view") && !row?.pendingRates?.length;
+            return (
+              <Fragment key={issue?.key ?? index}>
+                <dt>待核项目</dt>
+                <dd>{issue?.title ?? line.note ?? "课时单价待核"}</dd>
+                <dt>核实说明</dt>
+                <dd>
+                  {issue
+                    ? displayDetail(issue, data)
+                    : "请核对该课程适用的计薪设置。"}
+                </dd>
+                {courseReview && (
+                  <>
+                    {attendanceHint && (
+                      <>
+                        <dt>考勤说明</dt>
+                        <dd>{attendanceHint}</dd>
+                      </>
                     )}
-                    {showLesson && (
-                      <Link
-                        to={"/lessons?lesson=" + encodeURIComponent(lesson.id)}
-                      >
-                        查看上课记录
-                      </Link>
-                    )}
-                    {showRecord && (
-                      <Button size="sm" onClick={() => onRecord(issue.key)}>
-                        记录处理结果
-                      </Button>
-                    )}
-                  </dd>
-                </>
-              )}
-            </Fragment>
-          );
-        })}
-      </dl>
+                    <dt>课程状态</dt>
+                    <dd>{lesson.status}</dd>
+                    <dt>老师进堂 / 离堂</dt>
+                    <dd>
+                      {lesson.teacherIn || "暂无记录"} /{" "}
+                      {lesson.teacherOut || "暂无记录"}
+                    </dd>
+                    <dt>学员进堂 / 离堂</dt>
+                    <dd>
+                      {lesson.studentIn || "暂无记录"} /{" "}
+                      {lesson.studentOut || "暂无记录"}
+                    </dd>
+                  </>
+                )}
+                {(source.path || showLesson) && (
+                  <>
+                    <dt>关联入口</dt>
+                    <dd className="row wrap">
+                      {source.path && (
+                        <Link to={source.path}>{source.action}</Link>
+                      )}
+                      {showLesson && (
+                        <Link
+                          to={"/lessons?lesson=" + encodeURIComponent(lesson.id)}
+                        >
+                          查看上课记录
+                        </Link>
+                      )}
+                    </dd>
+                  </>
+                )}
+              </Fragment>
+            );
+          })}
+        </dl>
+        {reviewableIssue && (
+          <form
+            className="stack"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (
+                await submit({
+                  type: "halfPay.review",
+                  teacherId,
+                  period,
+                  key: reviewableIssue.key,
+                  note: noteInput,
+                  networkPay: reviewableIssue.key.startsWith("network-pay:")
+                    ? {
+                        teacher: Number(teacherInput),
+                        office: Number(officeInput),
+                      }
+                    : undefined,
+                  historicalRate: reviewableIssue.key.startsWith("historical-rate:")
+                    ? Number(teacherInput)
+                    : undefined,
+                })
+              ) {
+                onClose();
+              }
+            }}
+          >
+            {reviewableIssue.key.startsWith("historical-rate:") && (
+              <Field label="该日老师课时单价（₱）" required>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  value={teacherInput}
+                  onChange={(e) => setTeacherInput(e.target.value)}
+                />
+              </Field>
+            )}
+            {reviewableIssue.key.startsWith("network-pay:") && (
+              <div className="form-grid">
+                <Field label="本节老师应得课酬（₱）" required>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={teacherInput}
+                    onChange={(e) => setTeacherInput(e.target.value)}
+                  />
+                </Field>
+                <Field label="本节 SO 应得课酬（₱）" required>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    required
+                    value={officeInput}
+                    onChange={(e) => setOfficeInput(e.target.value)}
+                  />
+                </Field>
+              </div>
+            )}
+            <Field label="待核处理说明" required>
+              <input
+                value={noteInput}
+                required
+                placeholder="填写核实结论及依据"
+                onChange={(e) => setNoteInput(e.target.value)}
+              />
+            </Field>
+            {!reviewableIssue.key.startsWith("network-pay:") && (
+              <small className="muted">需要补发或补扣时，请另录入人工调整金额。</small>
+            )}
+            <div className="payroll-actions">
+              <Button onClick={onClose}>取消</Button>
+              <Button type="submit" variant="primary" loading={saving}>
+                保存处理结果
+              </Button>
+            </div>
+          </form>
+        )}
+      </div>
     </Modal>
   );
 }
 
-function statementSubtotal(rows: PayEntry[], side: "teacher" | "office") {
+function statementSubtotal(
+  rows: PayEntry[],
+  side: "teacher" | "office",
+  withCurrency = true,
+) {
   const calculated = rows.filter((row) => !entryAmountPending(row, side));
   if (
     calculated.length < rows.length &&
@@ -1314,7 +1818,37 @@ function statementSubtotal(rows: PayEntry[], side: "teacher" | "office") {
       ? "待核"
       : "等待结果";
   }
-  return money(sum(calculated, side));
+  const amount = sum(calculated, side);
+  return withCurrency ? money(amount) : renderListAmount(amount);
+}
+
+function statementTotalSubtotal(rows: PayEntry[], withCurrency = true) {
+  const teacherCalculated = rows.filter(
+    (row) => !entryAmountPending(row, "teacher"),
+  );
+  const officeCalculated = rows.filter(
+    (row) => !entryAmountPending(row, "office"),
+  );
+  const teacherZeroPending =
+    teacherCalculated.length < rows.length &&
+    teacherCalculated.every((row) => row.teacher === 0);
+  const officeZeroPending =
+    officeCalculated.length < rows.length &&
+    officeCalculated.every((row) => row.office === 0);
+  if (teacherZeroPending && officeZeroPending) {
+    return rows.some(
+      (row) =>
+        row.category !== "等待" &&
+        (entryAmountPending(row, "teacher") ||
+          entryAmountPending(row, "office")),
+    )
+      ? "待核"
+      : "等待结果";
+  }
+  const total = roundPay(
+    sum(teacherCalculated, "teacher") + sum(officeCalculated, "office"),
+  );
+  return withCurrency ? money(total) : renderListAmount(total);
 }
 
 function useLedgerView() {
@@ -1349,9 +1883,7 @@ function Statement({
   const { data, can } = useDemo();
   const run = useBusinessAction();
   const canAdjust = can("payroll.adjust");
-  const canChangeStatus = can(
-    status === "已确认" ? "payroll.mark_paid" : "payroll.confirm",
-  );
+  const canConfirmStatus = can("payroll.confirm");
   const [saving, setSaving] = useState(false);
   async function submit(command: HalfMonthCommand) {
     if (saving) return false;
@@ -1363,14 +1895,13 @@ function Statement({
     }
   }
   const [action, setAction] = useState<"adjust" | "serious" | null>(null);
+  const [confirmModal, setConfirmModal] = useState(false);
+  const [ledgerMode, setLedgerMode] = useState<"grouped" | "chronological">("grouped");
   const [side, setSide] = useState<"teacher" | "office">("teacher");
+  const [adjustDirection, setAdjustDirection] = useState<1 | -1>(1);
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const [inspectKey, setInspectKey] = useState("");
-  const [reviewItem, setReviewItem] = useState("");
-  const [networkTeacher, setNetworkTeacher] = useState("");
-  const [networkOffice, setNetworkOffice] = useState("");
-  const [reviewNote, setReviewNote] = useState("");
   const [seriousItem, setSeriousItem] = useState("");
   const { canConfirm } = payrollReadiness(statement.rows, period);
   const days = payDates(period);
@@ -1475,6 +2006,197 @@ function Statement({
     (page - 1) * LIST_PAGE_SIZE,
     page * LIST_PAGE_SIZE,
   );
+  const baseTeacher = sum(statement.rows, "teacher", "底薪");
+  const bonusTeacher = sum(statement.rows, "teacher", "奖金");
+  const deductTeacher = Math.abs(sum(statement.rows, "teacher", "扣款"));
+  const adjustTeacher = sum(statement.rows, "teacher", "人工调整");
+  const baseOffice = sum(statement.rows, "office", "底薪");
+  const adjustOffice = sum(statement.rows, "office", "人工调整");
+  const praiseBonus = roundPay(
+    statement.rows
+      .filter((r) => r.category === "奖金" && r.key.startsWith("praise:"))
+      .reduce((n, r) => n + r.teacher, 0),
+  );
+  const awardBonus = roundPay(
+    statement.rows
+      .filter((r) => r.category === "奖金" && r.key === "attendance-award")
+      .reduce((n, r) => n + r.teacher, 0),
+  );
+  const renewalBonus = roundPay(
+    statement.rows
+      .filter((r) => r.category === "奖金" && r.key.startsWith("renewal"))
+      .reduce((n, r) => n + r.teacher, 0),
+  );
+  const signedAmount = (val: number) =>
+    (val > 0 ? "+" : val < 0 ? "-" : "") + money(Math.abs(val));
+  const closingReached = operationsNow() >= Date.parse(lastDate + "T00:00:00+08:00");
+  const statusTone = status === "已确认" ? "success" : "warning";
+  const renderLedgerRow = ({ key, date, row, lesson, note, state }: LedgerLine) => {
+    const source = ledgerSource(row, teacherId, can);
+    const lessonPath =
+      lesson && can("lesson.view")
+        ? "/lessons?lesson=" + encodeURIComponent(lesson.id)
+        : undefined;
+    const studentName = ledgerStudentNames(row, lesson, data);
+    let basis = row?.detail ?? note;
+    if (
+      row?.key.startsWith("renewal:") &&
+      row.detail.startsWith("复购前最后一节完课 ")
+    )
+      basis = "复购前最后一节完课";
+    if (row?.key.startsWith("renewal-lesson:"))
+      basis = displayDetail(row, data);
+    if (row && /^(op|op-unfinished):/.test(row.key))
+      basis = row.source + "，" + basis;
+    const classTime =
+      lesson &&
+      (date === lesson.date ? lesson.time : lesson.date + " " + lesson.time);
+    const cells: Record<LedgerColumn, ReactNode> = {
+      计薪日期: date || "—",
+      上课时间: classTime || "—",
+      学员: studentName || "—",
+      计薪项目: row
+        ? (ledgerTitles[row.title] ?? row.title)
+        : note === "计薪方式待设置"
+          ? note
+          : "课程计薪",
+      计薪数量:
+        row?.quantity !== undefined && row.quantityUnit
+          ? row.quantity + " " + row.quantityUnit
+          : "—",
+      老师金额: row ? entryAmount(row, "teacher") : "—",
+      "SO 金额": row ? entryAmount(row, "office") : "—",
+      明细状态: (
+        <Badge
+          tone={
+            state === "待核实"
+              ? "warning"
+              : state === "已计算"
+                ? "success"
+                : "neutral"
+          }
+        >
+          {state}
+        </Badge>
+      ),
+      课型: lesson?.kind || "—",
+      课程时长: lesson ? lesson.duration + " 分钟" : "—",
+      课程状态: lesson?.status || "—",
+      老师单价:
+        row?.teacherUnitPrice !== undefined
+          ? money(row.teacherUnitPrice)
+          : "—",
+      "SO 单价":
+        row?.officeUnitPrice !== undefined
+          ? money(row.officeUnitPrice)
+          : "—",
+      计薪比例:
+        row?.payRatio !== undefined ? roundPay(row.payRatio * 100) + "%" : "—",
+      计算说明: basis || "—",
+      来源: source.label,
+    };
+    return (
+      <tr key={key}>
+        {visibleColumns.map((column) => (
+          <td key={column} className={ledgerColumnClass[column]}>
+            {cells[column]}
+          </td>
+        ))}
+        <td className="payroll-entry-actions">
+          {state === "待核实" ? (
+            <button
+              type="button"
+              className="text-link"
+              onClick={() => setInspectKey(key)}
+            >
+              核实
+            </button>
+          ) : (
+            <>
+              {row?.key.startsWith("complaint-fee:") &&
+                lesson &&
+                (lesson.date < firstDate || lesson.date > lastDate) && (
+                  <Link
+                    to={`/payroll/${lesson.date.slice(0, 7)}-${Number(lesson.date.slice(8)) <= 15 ? 1 : 2}/${encodeURIComponent(teacherId)}`}
+                    state={{ listSearch: "?period=" + period }}
+                  >
+                    查看涉事周期工资单
+                  </Link>
+                )}
+              {source.path && <Link to={source.path}>{source.action}</Link>}
+              {row?.key.startsWith("renewal-lesson:") && can("lesson.view")
+                ? row.dependsOn?.map((depKey) => {
+                    const id = depKey.slice("lesson-review:".length);
+                    return (
+                      <Link
+                        key={id}
+                        to={"/lessons?lesson=" + encodeURIComponent(id)}
+                      >
+                        {lessonLabel(data, id)}
+                      </Link>
+                    );
+                  })
+                : lessonPath && <Link to={lessonPath}>查看上课记录</Link>}
+              {!source.path &&
+                !lessonPath &&
+                !(
+                  row?.key.startsWith("renewal-lesson:") &&
+                  can("lesson.view") &&
+                  row.dependsOn?.length
+                ) &&
+                "—"}
+            </>
+          )}
+        </td>
+      </tr>
+    );
+  };
+  const groupedSections = [
+    {
+      id: "pending",
+      title: "待核实与等待结果",
+      urgent: true,
+      items: visibleRows.filter((x) => x.state === "待核实" || x.state === "等待结果"),
+    },
+    {
+      id: "base",
+      title: "底薪明细",
+      urgent: false,
+      items: visibleRows.filter(
+        (x) => x.state !== "待核实" && x.state !== "等待结果" && x.row?.category === "底薪",
+      ),
+    },
+    {
+      id: "bonus",
+      title: "奖金明细",
+      urgent: false,
+      items: visibleRows.filter(
+        (x) => x.state !== "待核实" && x.state !== "等待结果" && x.row?.category === "奖金",
+      ),
+    },
+    {
+      id: "deduct",
+      title: "扣款明细",
+      urgent: false,
+      items: visibleRows.filter(
+        (x) => x.state !== "待核实" && x.state !== "等待结果" && x.row?.category === "扣款",
+      ),
+    },
+    {
+      id: "adjust",
+      title: "人工调整明细",
+      urgent: false,
+      items: visibleRows.filter(
+        (x) => x.state !== "待核实" && x.state !== "等待结果" && x.row?.category === "人工调整",
+      ),
+    },
+    {
+      id: "info",
+      title: "不单独计薪课程",
+      urgent: false,
+      items: visibleRows.filter((x) => x.state === "不单独计薪"),
+    },
+  ].filter((section) => section.items.length > 0);
   return (
     <div className="stack payroll-statement">
       <PageHeader
@@ -1483,13 +2205,19 @@ function Statement({
           periodLabel(period),
           statement.so,
           statement.mode ?? "计薪方式待设置",
+          statement.teacherRate > 0
+            ? "老师单价 " + money(statement.teacherRate) + "/课时"
+            : "老师单价待设置",
+          statement.officeRate !== undefined
+            ? "SO 单价 " + money(statement.officeRate) + "/课时"
+            : "SO 单价待设置",
           "PHP",
         ]
           .filter(Boolean)
           .join(" · ")}
         action={
           <div className="row payroll-statement-actions">
-            <Badge tone={tone(status)}>{status}</Badge>
+            <Badge tone={statusTone}>{status}</Badge>
             {status === "待确认" && canAdjust && complaints.length > 0 && (
               <Button
                 size="sm"
@@ -1506,6 +2234,7 @@ function Statement({
                 size="sm"
                 onClick={() => {
                   setSide("teacher");
+                  setAdjustDirection(1);
                   setAmount("");
                   setNote("");
                   setAction("adjust");
@@ -1514,58 +2243,83 @@ function Statement({
                 人工调整
               </Button>
             )}
-            {status === "待确认" && canChangeStatus && (
+            {status === "待确认" && canConfirmStatus && (
               <Button
                 size="sm"
                 variant="primary"
                 disabled={saving || !canConfirm}
-                onClick={() =>
-                  void submit({
-                    type: "halfPay.status",
-                    teacherId,
-                    period,
-                    status: "已确认",
-                  })
-                }
+                onClick={() => setConfirmModal(true)}
               >
                 确认薪资
-              </Button>
-            )}
-            {status === "已确认" && canChangeStatus && (
-              <Button
-                size="sm"
-                variant="primary"
-                disabled={saving}
-                onClick={() =>
-                  void submit({
-                    type: "halfPay.status",
-                    teacherId,
-                    period,
-                    status: "已发放",
-                  })
-                }
-              >
-                标记已发放
               </Button>
             )}
           </div>
         }
       />
+      {status === "待确认" && !canConfirm && (
+        <div className="notice notice-warning row wrap">
+          <span>
+            暂不可确认工资单：
+            {[
+              pending > 0 ? `有 ${pending} 项待核实` : "",
+              waiting > 0 ? `有 ${waiting} 项等待课程/时段/关联项目完成` : "",
+              !closingReached ? `需等到周期最后一天（${lastDate}）且当日课程与固定时段全部结束` : "",
+            ]
+              .filter(Boolean)
+              .join("；")}
+            。
+          </span>
+          {pending > 0 && (
+            <Button size="xs" onClick={() => filterDetails("待核实")}>
+              仅看待核实
+            </Button>
+          )}
+          {waiting > 0 && (
+            <Button size="xs" onClick={() => filterDetails("等待结果")}>
+              仅看等待结果
+            </Button>
+          )}
+        </div>
+      )}
       <Panel title="应结汇总">
-        <div className="payroll-totals">
-          {(["teacher", "office"] as const).map((target) => {
-            const label =
-              (target === "teacher" ? "老师" : "SO ") +
-              (pending || waiting ? "已计算小计" : "应结");
-            return (
-              <div key={target}>
-                <span>{label}</span>
-                <strong aria-label={label}>
-                  {statementSubtotal(statement.rows, target)}
-                </strong>
+        <div className="payroll-formula-grid">
+          <div className="payroll-formula-box">
+            <div className="payroll-formula-head">
+              <span>{pending || waiting ? "老师已计算小计" : "老师应结"}</span>
+              <strong aria-label={pending || waiting ? "老师已计算小计" : "老师应结"}>
+                {statementSubtotal(statement.rows, "teacher")}
+              </strong>
+            </div>
+            <div className="payroll-formula-line">
+              <span>底薪 {money(baseTeacher)}</span>
+              <span>+ 奖金 {money(bonusTeacher)}</span>
+              <span>− 扣款 {money(deductTeacher)}</span>
+              <span>+ 人工调整 {signedAmount(adjustTeacher)}</span>
+            </div>
+            {(praiseBonus > 0 || awardBonus > 0 || renewalBonus > 0) && (
+              <div className="payroll-formula-sub">
+                <span>奖金构成：</span>
+                {praiseBonus > 0 && <span>好评奖 {money(praiseBonus)}</span>}
+                {awardBonus > 0 && <span>全勤奖 {money(awardBonus)}</span>}
+                {renewalBonus > 0 && <span>续费奖 {money(renewalBonus)}</span>}
               </div>
-            );
-          })}
+            )}
+          </div>
+          <div className="payroll-formula-box">
+            <div className="payroll-formula-head">
+              <span>{pending || waiting ? "SO 已计算小计" : "SO 应结"}</span>
+              <strong aria-label={pending || waiting ? "SO 已计算小计" : "SO 应结"}>
+                {statementSubtotal(statement.rows, "office")}
+              </strong>
+            </div>
+            <div className="payroll-formula-line">
+              <span>底薪 {money(baseOffice)}</span>
+              <span>+ 人工调整 {signedAmount(adjustOffice)}</span>
+            </div>
+            <div className="payroll-formula-sub">
+              <span>{payoutWindow(period)}</span>
+            </div>
+          </div>
         </div>
       </Panel>
       <Panel title="薪资明细" className="payroll-ledger">
@@ -1602,6 +2356,20 @@ function Statement({
             </button>
           )}
           <div className="row">
+            <Button
+              size="sm"
+              variant={ledgerMode === "grouped" ? "primary" : "secondary"}
+              onClick={() => setLedgerMode("grouped")}
+            >
+              分类核对
+            </Button>
+            <Button
+              size="sm"
+              variant={ledgerMode === "chronological" ? "primary" : "secondary"}
+              onClick={() => setLedgerMode("chronological")}
+            >
+              全部流水（按日期）
+            </Button>
             <Button
               size="sm"
               aria-expanded={columnsOpen}
@@ -1658,139 +2426,25 @@ function Statement({
               </tr>
             </thead>
             <tbody>
-              {visibleRows.map(({ key, date, row, lesson, note, state }) => {
-                const source = ledgerSource(row, teacherId, can);
-                const lessonPath =
-                  lesson && can("lesson.view")
-                    ? "/lessons?lesson=" + encodeURIComponent(lesson.id)
-                    : undefined;
-                const studentName = ledgerStudentNames(row, lesson, data);
-                let basis = row?.detail ?? note;
-                if (
-                  row?.key.startsWith("renewal:") &&
-                  row.detail.startsWith("复购前最后一节完课 ")
-                )
-                  basis = "复购前最后一节完课";
-                if (row?.key.startsWith("renewal-lesson:"))
-                  basis = displayDetail(row, data);
-                if (row && /^(op|op-unfinished):/.test(row.key))
-                  basis = row.source + "，" + basis;
-                const classTime =
-                  lesson &&
-                  (date === lesson.date
-                    ? lesson.time
-                    : lesson.date + " " + lesson.time);
-                const cells: Record<LedgerColumn, ReactNode> = {
-                  计薪日期: date || "—",
-                  上课时间: classTime || "—",
-                  学员: studentName || "—",
-                  计薪项目: row
-                    ? (ledgerTitles[row.title] ?? row.title)
-                    : note === "计薪方式待设置"
-                      ? note
-                      : "课程计薪",
-                  计薪数量:
-                    row?.quantity !== undefined && row.quantityUnit
-                      ? row.quantity + " " + row.quantityUnit
-                      : "—",
-                  老师金额: row ? entryAmount(row, "teacher") : "—",
-                  "SO 金额": row ? entryAmount(row, "office") : "—",
-                  明细状态: (
-                    <Badge
-                      tone={
-                        state === "待核实"
-                          ? "warning"
-                          : state === "已计算"
-                            ? "success"
-                            : "neutral"
-                      }
-                    >
-                      {state}
-                    </Badge>
-                  ),
-                  课型: lesson?.kind || "—",
-                  课程时长: lesson ? lesson.duration + " 分钟" : "—",
-                  课程状态: lesson?.status || "—",
-                  老师单价:
-                    row?.teacherUnitPrice !== undefined
-                      ? money(row.teacherUnitPrice)
-                      : "—",
-                  "SO 单价":
-                    row?.officeUnitPrice !== undefined
-                      ? money(row.officeUnitPrice)
-                      : "—",
-                  计薪比例:
-                    row?.payRatio !== undefined
-                      ? roundPay(row.payRatio * 100) + "%"
-                      : "—",
-                  计算说明: basis || "—",
-                  来源: source.label,
-                };
-                return (
-                  <tr key={key}>
-                    {visibleColumns.map((column) => (
-                      <td key={column} className={ledgerColumnClass[column]}>
-                        {cells[column]}
-                      </td>
-                    ))}
-                    <td className="payroll-entry-actions">
-                      {state === "待核实" ? (
-                        <button
-                          type="button"
-                          className="text-link"
-                          onClick={() => setInspectKey(key)}
-                        >
-                          核实
-                        </button>
-                      ) : (
-                        <>
-                          {row?.key.startsWith("complaint-fee:") &&
-                            lesson &&
-                            (lesson.date < firstDate ||
-                              lesson.date > lastDate) && (
-                              <Link
-                                to={`/payroll/${lesson.date.slice(0, 7)}-${Number(lesson.date.slice(8)) <= 15 ? 1 : 2}/${encodeURIComponent(teacherId)}`}
-                                state={{ listSearch: "?period=" + period }}
-                              >
-                                查看涉事周期工资单
-                              </Link>
-                            )}
-                          {source.path && (
-                            <Link to={source.path}>{source.action}</Link>
-                          )}
-                          {row?.key.startsWith("renewal-lesson:") &&
-                          can("lesson.view")
-                            ? row.dependsOn?.map((key) => {
-                                const id = key.slice("lesson-review:".length);
-                                return (
-                                  <Link
-                                    key={id}
-                                    to={
-                                      "/lessons?lesson=" +
-                                      encodeURIComponent(id)
-                                    }
-                                  >
-                                    {lessonLabel(data, id)}
-                                  </Link>
-                                );
-                              })
-                            : lessonPath && (
-                                <Link to={lessonPath}>查看上课记录</Link>
-                              )}
-                          {!source.path &&
-                            !lessonPath &&
-                            !(
-                              row?.key.startsWith("renewal-lesson:") &&
-                              can("lesson.view") &&
-                              row.dependsOn?.length
-                            ) &&
-                            "—"}
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
+              {ledgerMode === "grouped"
+                ? groupedSections.map((group) => {
+                    const groupRows = group.items.flatMap((x) => (x.row ? [x.row] : []));
+                    const tSub = roundPay(groupRows.reduce((n, r) => n + r.teacher, 0));
+                    const oSub = roundPay(groupRows.reduce((n, r) => n + r.office, 0));
+                    return (
+                      <Fragment key={group.id}>
+                        <tr className={group.urgent ? "payroll-group-row is-urgent" : "payroll-group-row"}>
+                          <td colSpan={visibleColumns.length + 1}>
+                            {group.title}（{group.items.length} 项）
+                            {groupRows.length > 0 &&
+                              ` · 老师小计 ${signedAmount(tSub)} / SO 小计 ${signedAmount(oSub)}`}
+                          </td>
+                        </tr>
+                        {group.items.map(renderLedgerRow)}
+                      </Fragment>
+                    );
+                  })
+                : visibleRows.map(renderLedgerRow)}
               {!visibleLines.length && (
                 <tr>
                   <td colSpan={visibleColumns.length + 1}>
@@ -1814,15 +2468,50 @@ function Statement({
           line={inspectedLine}
           rows={statement.rows}
           teacherId={teacherId}
+          period={period}
+          canAdjust={canAdjust && status === "待确认"}
+          saving={saving}
+          submit={submit}
           onClose={() => setInspectKey("")}
-          onRecord={(key) => {
-            setInspectKey("");
-            setNetworkTeacher("");
-            setNetworkOffice("");
-            setReviewNote("");
-            setReviewItem(key);
-          }}
         />
+      )}
+      {confirmModal && (
+        <Modal
+          open
+          title="确认半月工资单"
+          onClose={() => setConfirmModal(false)}
+          width={440}
+        >
+          <div className="stack">
+            <p>
+              确认后将锁定 <strong>{statement.name}</strong>（{periodLabel(period)}）的薪资快照，后续修改规则或单价不再改动本期已确认金额。
+            </p>
+            <div className="inset">
+              老师应结：{statementSubtotal(statement.rows, "teacher")} · SO 应结：{statementSubtotal(statement.rows, "office")}
+            </div>
+            <div className="payroll-actions">
+              <Button onClick={() => setConfirmModal(false)}>取消</Button>
+              <Button
+                variant="primary"
+                loading={saving}
+                onClick={async () => {
+                  if (
+                    await submit({
+                      type: "halfPay.status",
+                      teacherId,
+                      period,
+                      status: "已确认",
+                    })
+                  ) {
+                    setConfirmModal(false);
+                  }
+                }}
+              >
+                确认锁定
+              </Button>
+            </div>
+          </div>
+        </Modal>
       )}
       {status === "待确认" && canAdjust && action === "serious" && (
         <Modal open title="登记严重违规" onClose={() => setAction(null)}>
@@ -1862,100 +2551,20 @@ function Statement({
           </form>
         </Modal>
       )}
-      {status === "待确认" && canAdjust && reviewItem && (
-        <Modal open title="记录处理结果" onClose={() => setReviewItem("")}>
-          <form
-            className="stack"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (
-                await submit({
-                  type: "halfPay.review",
-                  teacherId,
-                  period,
-                  key: reviewItem,
-                  note: reviewNote,
-                  networkPay: reviewItem.startsWith("network-pay:")
-                    ? {
-                        teacher: Number(networkTeacher),
-                        office: Number(networkOffice),
-                      }
-                    : undefined,
-                  historicalRate: reviewItem.startsWith("historical-rate:")
-                    ? Number(networkTeacher)
-                    : undefined,
-                })
-              ) {
-                setReviewItem("");
-                setReviewNote("");
-              }
-            }}
-          >
-            {reviewItem.startsWith("historical-rate:") && (
-              <Field label="该日老师课时单价（₱）">
-                <input
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  required
-                  value={networkTeacher}
-                  onChange={(e) => setNetworkTeacher(e.target.value)}
-                />
-              </Field>
-            )}
-            {reviewItem.startsWith("network-pay:") && (
-              <>
-                <Field label="本节老师应得课酬（₱）">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    required
-                    value={networkTeacher}
-                    onChange={(e) => setNetworkTeacher(e.target.value)}
-                  />
-                </Field>
-                <Field label="本节 SO 应得课酬（₱）">
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    required
-                    value={networkOffice}
-                    onChange={(e) => setNetworkOffice(e.target.value)}
-                  />
-                </Field>
-              </>
-            )}
-            <Field label="待核处理说明">
-              <input
-                value={reviewNote}
-                required
-                onChange={(e) => setReviewNote(e.target.value)}
-              />
-            </Field>
-            {!reviewItem.startsWith("network-pay:") && (
-              <p>需要补发或补扣时，请另录入人工调整金额。</p>
-            )}
-            <Button type="submit" variant="primary" loading={saving}>
-              保存处理结果
-            </Button>
-          </form>
-        </Modal>
-      )}
       {status === "待确认" && canAdjust && action === "adjust" && (
         <Modal open title="人工调整" onClose={() => setAction(null)}>
           <form
             className="stack"
             onSubmit={async (e) => {
               e.preventDefault();
+              const signed = adjustDirection * Math.abs(Number(amount));
               if (
                 await submit({
                   type: "halfPay.adjust",
                   teacherId,
                   period,
                   side,
-                  amount: Number(amount),
+                  amount: signed,
                   note,
                 })
               ) {
@@ -1974,25 +2583,53 @@ function Statement({
                 <option value="office">SO</option>
               </Select>
             </Field>
-            <Field label="金额（加款填正数，扣款填负数）">
+            <Field label="调整方向">
+              <div className="payroll-direction-toggle">
+                <Button
+                  size="sm"
+                  variant={adjustDirection === 1 ? "primary" : "secondary"}
+                  onClick={() => setAdjustDirection(1)}
+                >
+                  增加 (+)
+                </Button>
+                <Button
+                  size="sm"
+                  variant={adjustDirection === -1 ? "danger-solid" : "secondary"}
+                  onClick={() => setAdjustDirection(-1)}
+                >
+                  扣减 (−)
+                </Button>
+              </div>
+            </Field>
+            <Field label="调整金额（正数）" required>
               <input
                 type="number"
+                min="0.01"
                 step="0.01"
                 required
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
               />
             </Field>
-            <Field label="调整原因">
+            {Number(amount) > 0 && (
+              <div className="inset">
+                本次将记入：{adjustDirection === 1 ? "+" : "−"}
+                {money(Math.abs(Number(amount)))}（{side === "teacher" ? "老师" : "SO"}）
+              </div>
+            )}
+            <Field label="调整原因" required>
               <input
                 required
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
               />
             </Field>
-            <Button type="submit" variant="primary" loading={saving}>
-              添加调整
-            </Button>
+            <div className="payroll-actions">
+              <Button onClick={() => setAction(null)}>取消</Button>
+              <Button type="submit" variant="primary" loading={saving}>
+                添加调整
+              </Button>
+            </div>
           </form>
         </Modal>
       )}

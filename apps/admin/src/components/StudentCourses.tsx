@@ -9,6 +9,7 @@ import {
   getStudentSummary,
   addDays,
   teacherName,
+  adminCancellationAbsenceTag,
   type Student,
   type Lesson,
 } from "@crazytalk/shared";
@@ -339,11 +340,24 @@ export default function StudentCourses({
                           )}
                         </td>
                         <td>
-                          {lesson.status === "未开始"
-                            ? "待上课"
-                            : lesson.status === "已取消"
-                              ? "—"
-                              : lesson.attendance}
+                          {lesson.status === "未开始" ? (
+                            "待上课"
+                          ) : lesson.status === "已取消" ? (
+                            (() => {
+                              const cancelTag = adminCancellationAbsenceTag(lesson);
+                              return cancelTag ? (
+                                <Badge
+                                  tone={cancelTag === "已豁免" ? "info" : "warning"}
+                                >
+                                  {cancelTag}
+                                </Badge>
+                              ) : (
+                                "—"
+                              );
+                            })()
+                          ) : (
+                            lesson.attendance
+                          )}
                         </td>
                         <td>{lessonCharge(lesson)}</td>
                         <td>{lesson.note || "—"}</td>

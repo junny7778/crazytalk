@@ -333,6 +333,10 @@ describe("学员跟进自动关联", () => {
         item.status === "未开始" &&
         item.date >= DEMO_TODAY,
     )!;
+    const teacher = before.teachers.find((item) => item.id === future.teacherId)!;
+    const day = new Date(`${future.date}T12:00:00+08:00`).getUTCDay();
+    teacher.availability = [...teacher.availability, { day, start: "06:00", end: "23:00" }];
+    teacher.availabilityFrom = "";
     const rescheduled = transition(before, {
       type: "lesson.reschedule",
       id: future.id,

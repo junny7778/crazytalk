@@ -8,6 +8,7 @@ import {
 } from "./halfMonthPayrollSchema";
 import { halfMonthLastDay, lessonAttendanceBlocker, personAttendance } from "./lessonAttendance";
 export { hasFinalPayrollAttendance } from "./lessonAttendance";
+import { effectiveScheduleOn, overlapsLeave } from "./availability";
 import { scheduleUnits } from "./scheduleCredits";
 import { packagePurchases } from "./packagePurchases";
 
@@ -27,15 +28,39 @@ function lessonAttendanceForPay(l: Lesson, lateLimit: number) {
   const summary = l.classInAttendanceReceived && !l.incident && l.status !== "已取消";
   const teacher = summary ? l.teacherAttendance ?? ["待核实"] : personAttendance(l, "老师");
   const student = summary ? l.studentAttendance ?? ["待核实"] : personAttendance(l, "学员");
-  const late =
-    /老师迟到|老师早退/.test(issue) ||
-    teacher.some((t) => t === "迟到" || t === "早退");
-  const minutes = l.incident ? l.incident.minutes : l.classInTeacherExceptionMinutes;
+  const hasLate = /老师迟到/.test(issue) || teacher.includes("迟到");
+  const hasEarly = /老师早退/.test(issue) || teacher.includes("早退");
+  const lateFlag = hasLate || hasEarly;
+  const lateFromSec =
+    l.classInTeacherLateSeconds !== undefined
+      ? l.classInTeacherLateSeconds <= 5
+        ? 0
+        : Math.ceil(l.classInTeacherLateSeconds / 60)
+      : undefined;
+  const earlyFromSec =
+    l.classInTeacherEarlySeconds !== undefined
+      ? l.classInTeacherEarlySeconds <= 5
+        ? 0
+        : Math.ceil(l.classInTeacherEarlySeconds / 60)
+      : undefined;
+  const lateMin = !l.incident ? (lateFromSec ?? l.classInTeacherLateMinutes) : undefined;
+  const earlyMin = !l.incident ? (earlyFromSec ?? l.classInTeacherEarlyMinutes) : undefined;
+  const fallbackMin = l.incident ? l.incident.minutes : l.classInTeacherExceptionMinutes;
+  const hasSeparated = lateMin !== undefined || earlyMin !== undefined;
+  const minutes = hasSeparated ? (lateMin ?? 0) + (earlyMin ?? 0) : fallbackMin;
+  const exceedsLimit = hasSeparated
+    ? (lateMin ?? 0) > lateLimit ||
+      (earlyMin ?? 0) > lateLimit ||
+      (l.classInTeacherLateSeconds !== undefined && l.classInTeacherLateSeconds > lateLimit * 60) ||
+      (l.classInTeacherEarlySeconds !== undefined && l.classInTeacherEarlySeconds > lateLimit * 60)
+    : (minutes ?? 0) > lateLimit;
+  const minorLateOrEarly =
+    lateFlag && !(hasSeparated && (minutes ?? 0) === 0);
   const absent =
     /老师缺席/.test(issue) ||
     teacher.includes("缺席") ||
-    (late && (minutes ?? 0) > lateLimit);
-  const studentAbsent = /学员缺席/.test(issue) || student.includes("缺席");
+    (minorLateOrEarly && exceedsLimit);
+  const studentAbsent = !absent && (/学员缺席/.test(issue) || student.includes("缺席"));
   const reviewed = l.status === "已完成" && l.incident !== undefined;
   const pendingAttendance =
     !reviewed && (teacher.includes("待核实") || student.includes("待核实"));
@@ -46,7 +71,17 @@ function lessonAttendanceForPay(l: Lesson, lateLimit: number) {
     !pendingAttendance &&
     !/教材/.test(issue) &&
     (!/网络/.test(issue) || l.incident?.networkOutcome === "正常完课");
-  return { issue, late, minutes, absent, studentAbsent, pendingAttendance, completed };
+  return {
+    issue,
+    late: minorLateOrEarly,
+    lateMin,
+    earlyMin,
+    minutes,
+    absent,
+    studentAbsent,
+    pendingAttendance,
+    completed,
+  };
 }
 
 export function payrollReadiness(rows: PayEntry[], period: string, now = operationsNow()) {
@@ -267,38 +302,45 @@ function calculateStatement(
     );
   const paidSlots = new Map<string, Set<number>>();
   const dayMode = (date: string) => teacher.payModeHistory?.find(entry => date < entry.until)?.mode ?? teacher.payMode;
+  const opLeaves = data.leaves.filter(
+    (lv) => lv.teacherId === teacher.id && lv.status !== "已驳回",
+  );
   if (dates.some(date => dayMode(date) === "OP")) {
     for (const date of dates) {
       if (teacher.payrollEndDate && date > teacher.payrollEndDate) break;
       if (dayMode(date) !== "OP") continue;
-      const history = teacher.payScheduleHistory?.find(
-        (item) => date >= item.from && date < item.until,
-      );
-      const schedule = history
-        ? {
-            ...teacher,
-            availability: history.slots,
-            availabilityFrom: history.from,
-          }
-        : teacher;
+      const schedule = effectiveScheduleOn(teacher, date);
       const paidStarts = new Set<number>();
       paidSlots.set(date, paidStarts);
-      if (date < (schedule.availabilityFrom || teacher.startDate || ""))
+      const activeFrom = schedule.from || teacher.startDate || "";
+      if (!schedule.active || (activeFrom && date < activeFrom))
         continue;
       const day = new Date(date + "T00:00:00Z").getUTCDay();
-      for (const slot of schedule.availability.filter(
+      for (const slot of schedule.slots.filter(
         (item) => item.day === day,
       )) {
         const start = minute(slot.start);
         const end = slot.end === "23:59" ? 24 * 60 : minute(slot.end);
         const units = Math.floor((end - start) / 30);
-        for (let i = 0; i < units; i++) paidStarts.add(start + i * 30);
+        let leaveDeductedUnits = 0;
+        for (let i = 0; i < units; i++) {
+          const blockStart = start + i * 30;
+          const blockTime =
+            String(Math.floor(blockStart / 60)).padStart(2, "0") +
+            ":" +
+            String(blockStart % 60).padStart(2, "0");
+          if (opLeaves.some((lv) => overlapsLeave(date, blockTime, 30, lv.start, lv.end))) {
+            leaveDeductedUnits += 1;
+          } else {
+            paidStarts.add(blockStart);
+          }
+        }
         const midnight = Date.parse(date + "T00:00:00+08:00");
         if (units && now < midnight + end * 60000) {
           add("等待", `op-unfinished:${date}:${slot.start}`, date, "固定时段尚未结束",
             "时段结束后可确认工资单", `${slot.start}–${slot.end}`).nextChangeAt = midnight + end * 60000;
         }
-        if (units)
+        if (units) {
           base(
             `op:${date}:${slot.start}`,
             date,
@@ -306,6 +348,17 @@ function calculateStatement(
             `${slot.start}–${slot.end}`,
             units,
           );
+          if (leaveDeductedUnits > 0) {
+            base(
+              `reversal:leave:${date}:${slot.start}`,
+              date,
+              "OP 请假底薪扣减",
+              `${slot.start}–${slot.end}`,
+              leaveDeductedUnits,
+              -1,
+            );
+          }
+        }
       }
     }
     if (
@@ -363,13 +416,19 @@ function calculateStatement(
     const networkCompleted = net && completed;
     const studentCancel =
       l.status === "已取消" &&
-      (cancellation?.responsibility === "学员" ||
-        /学员请假|学员取消/.test(issue));
+      !material &&
+      !net &&
+      (cancellation
+        ? cancellation.kind === "学员请假" ||
+          cancellation.kind === "学员取消" ||
+          cancellation.responsibility === "学员"
+        : /学员请假|学员取消/.test(issue));
     const studentAbsent =
-      outcome.studentAbsent ||
-      (studentCancel &&
-        leadMinutes !== null &&
-        leadMinutes < rules.studentCancelMinutes);
+      !absent &&
+      (outcome.studentAbsent ||
+        (studentCancel &&
+          leadMinutes !== null &&
+          leadMinutes < rules.studentCancelMinutes));
     let agreedUnits = l.plannedUnits ?? l.confirmedUnits;
     if (l.deducted && l.confirmedUnits && l.confirmedUnits !== agreedUnits) {
       const reviewed = l.incident || !l.classInAttendanceReceived || data.events.some(event =>
@@ -393,9 +452,8 @@ function calculateStatement(
       late ||
       absent ||
       teacherCancel ||
-      l.status === "已取消" ||
-      l.status === "缺席" ||
-      studentAbsent
+      material ||
+      networkCancelled
     )
       attendanceIssue = true;
     if (!material && !net) {
@@ -439,14 +497,16 @@ function calculateStatement(
     if (multiple > 0 && !ratePending) fine = fee * multiple;
     if (fine || ratePending) {
       const feeLabel = ratePending ? "课时费待核" : "课时费 ₱" + fee;
+      const fineDetail =
+        fineTitle === "迟到或早退"
+          ? `${outcome.lateMin && outcome.earlyMin ? `迟到 ${outcome.lateMin} 分钟 + 早退 ${outcome.earlyMin} 分钟，共 ` : ""}${minutes} 分钟 × ₱${rules.latePerMinute} / 分钟${fine === rules.lateCap ? `，单节上限 ₱${rules.lateCap}` : ""}`
+          : `${feeLabel} × ${multiple}`;
       const row = add(
         "扣款",
         "attendance:" + l.id,
         l.date,
         fineTitle,
-        fineTitle === "迟到或早退"
-          ? `${minutes} 分钟 × ₱${rules.latePerMinute} / 分钟${fine === rules.lateCap ? `，单节上限 ₱${rules.lateCap}` : ""}`
-          : `${feeLabel} × ${multiple}`,
+        fineDetail,
         l.id,
         fine ? -fine : 0,
         0,
@@ -457,7 +517,7 @@ function calculateStatement(
       if (ratePending) row.pendingRates = ["teacher"];
     }
     const paidStarts = paidSlots.get(l.date);
-    if (mode === "OP" && paidStarts && (material || fine || ratePending || networkCancelled)) {
+    if (mode === "OP" && paidStarts && (material || absent || teacherCancel || networkCancelled)) {
       const start = minute(l.time);
       const end = start + l.duration;
       const covered = [...paidStarts].filter(
@@ -688,6 +748,7 @@ function calculateStatement(
       (f) =>
         f.teacherId === teacher.id &&
         f.rating === "差评" &&
+        f.tmResult === "处理成功" &&
         !bookedFeedback.has(f.id) &&
         includes(f.tmDate || f.date),
     )
@@ -757,7 +818,8 @@ function calculateStatement(
     const purchase = data.credits.find(
       (entry) => (entry.purchaseId || entry.id) === order.id,
     );
-    const purchaseTime = purchase?.recordedAt ? Date.parse(purchase.recordedAt) : NaN;
+    const purchaseTimeValue = purchase?.occurredAt ?? purchase?.recordedAt;
+    const purchaseTime = purchaseTimeValue ? Date.parse(purchaseTimeValue) : NaN;
     const candidates = data.lessons
       .filter(
         (l) =>
@@ -918,7 +980,10 @@ export function applyHalfMonthCommand(
     return;
   }
   if (command.type === "halfPay.officeRate") {
-    if (!data.teachers.some((t) => t.so === command.so))
+    if (
+      !data.teachers.some((t) => t.so === command.so) &&
+      !data.catalog.some((c) => c.type === "SO" && c.enabled && c.name === command.so)
+    )
       throw new Error("找不到该 SO");
     if (!Number.isFinite(command.rate) || command.rate < 0)
       throw new Error("SO 单价不能小于零");

@@ -154,6 +154,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     kind: id,
     note: text,
     amount: nonnegative.optional(),
+    occurredAt: text.datetime({ offset: true }).optional(),
   }),
   z.object({ type: z.literal("student.bindClassIn"), id, phone: z.string(), uid: id }),
   z.object({
@@ -208,6 +209,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     amount: nonnegative.optional(),
     feedbackId: id.optional(),
     referralId: id.optional(),
+    occurredAt: text.datetime({ offset: true }).optional(),
   }),
   z.object({
     type: z.literal("student.lifecycle"),
@@ -275,7 +277,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     reason: id,
     responsibility: z.enum(["学员", "老师", "平台"]),
     kind: text.optional(),
-    cancelledAt: text.datetime().optional(),
+    cancelledAt: text.datetime({ offset: true }).optional(),
     waived: z.boolean().optional(),
   }),
   z.object({
@@ -326,7 +328,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     id,
     jointVerdict: text,
     result: text,
-    date,
+    date: z.union([date, z.literal("")]),
     note: text,
   }),
   z.object({
@@ -360,8 +362,20 @@ export const commandSchema = z.discriminatedUnion("type", [
     deductionConfirmed: z.boolean(),
     separateDeduction: z.boolean().optional(),
   }),
+  z.object({
+    type: z.literal("feedback.offset"),
+    id,
+    method: z.enum(["学员好评抵消", "优质上课片段抵消"]),
+    referenceId: id.optional(),
+    note: text,
+  }),
   z.object({ type: z.literal("action.confirm"), id, approve: z.boolean() }),
-  z.object({ type: z.literal("teacher.save"), teacher: teacherSchema }),
+  z.object({
+    type: z.literal("teacher.save"),
+    teacher: teacherSchema,
+    scheduleEffectiveDate: date.optional(),
+    clearPendingSchedule: z.boolean().optional(),
+  }),
   z.object({
     type: z.literal("teacher.leave"),
     teacherId: id,

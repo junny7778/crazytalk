@@ -371,6 +371,24 @@ export default function Teachers() {
       render: (t: Teacher) => t.so || "—",
     },
     {
+      key: "payMode",
+      label: "计薪方式",
+      defaultVisible: true,
+      render: (t: Teacher) => (
+        <Badge
+          tone={
+            t.payMode === "OP"
+              ? "info"
+              : t.payMode === "NP"
+                ? "neutral"
+                : "warning"
+          }
+        >
+          {t.payMode || "未设置"}
+        </Badge>
+      ),
+    },
+    {
       key: "team",
       label: "所属队伍",
       defaultVisible: true,
@@ -483,6 +501,7 @@ export default function Teachers() {
   const [groupFilter, setGroupFilter] = useState("");
   const [availabilityDraft, setAvailabilityDraft] =
     useState<AvailabilityValue | null>(null);
+  const [scheduleEffectiveDate, setScheduleEffectiveDate] = useState("");
   const [pendingTeacher, setPendingTeacher] = useState<Teacher | null>(null);
   const update = (key: string, value: string) => {
     const p = new URLSearchParams(params);
@@ -518,6 +537,7 @@ export default function Teachers() {
   const listPage = useListPage(filtered);
   useEffect(() => {
     setAvailabilityDraft(null);
+    setScheduleEffectiveDate("");
     setPendingTeacher(null);
   }, [id]);
   const newTeacher = (): Teacher => ({
@@ -526,7 +546,7 @@ export default function Teachers() {
     photo: defaultPhotos[0],
     so: "BigBrains",
     accent: "B+",
-    level: "B",
+    level: "T1",
     categories: ["少儿"],
     status: "在职",
     trained: false,
@@ -567,14 +587,20 @@ export default function Teachers() {
     ? affectedLessons(availabilityCandidate)
     : [];
   const pendingAffected = pendingTeacher ? affectedLessons(pendingTeacher) : [];
-  async function persistTeacher(candidate: Teacher) {
+  async function persistTeacher(candidate: Teacher, effectiveDate?: string) {
     const onSaved = () => {
       setAvailabilityDraft(null);
+      setScheduleEffectiveDate("");
       setPendingTeacher(null);
       closeTeacherEditor();
     };
+    const savePayload = {
+      type: "teacher.save" as const,
+      teacher: candidate,
+      ...(effectiveDate ? { scheduleEffectiveDate: effectiveDate } : {}),
+    };
     if (businessMode()) {
-      await run({ type: "teacher.save", teacher: candidate }, onSaved);
+      await run(savePayload, onSaved);
       return;
     }
     const selected = [...draftMedia.current].filter(([url]) =>
@@ -598,7 +624,14 @@ export default function Teachers() {
         data.teachers.find((item) => item.id === teacher.id),
       );
       const remainingMedia = teacherMediaSources(teacher);
-      const saved = await run({ type: "teacher.save", teacher }, onSaved);
+      const saved = await run(
+        {
+          type: "teacher.save",
+          teacher,
+          ...(effectiveDate ? { scheduleEffectiveDate: effectiveDate } : {}),
+        },
+        onSaved,
+      );
       const removed = saved
         ? previousMedia.filter(
             (source) =>
@@ -612,12 +645,13 @@ export default function Teachers() {
       setMediaLoading(false);
     }
   }
-  function saveTeacher(candidate: Teacher) {
+  function saveTeacher(candidate: Teacher, effectiveDate?: string) {
     if (affectedLessons(candidate).length) setPendingTeacher(candidate);
-    else persistTeacher(candidate);
+    else persistTeacher(candidate, effectiveDate);
   }
   function saveAvailability() {
-    if (availabilityCandidate) saveTeacher(availabilityCandidate);
+    if (availabilityCandidate)
+      saveTeacher(availabilityCandidate, scheduleEffectiveDate || undefined);
   }
   return (
     <div className="stack">
@@ -708,6 +742,10 @@ export default function Teachers() {
                 <div>
                   <dt>SO</dt>
                   <dd>{teacher.so}</dd>
+                </div>
+                <div>
+                  <dt>计薪方式</dt>
+                  <dd>{teacher.payMode || "未设置"}</dd>
                 </div>
                 <div>
                   <dt>负责 TM</dt>
@@ -883,11 +921,56 @@ export default function Teachers() {
                     legacy={teacher.availabilitySource === "legacy"}
                     onChange={setAvailabilityDraft}
                   />
+                  {teacher.pendingSchedule && (
+                    <div className="inset stack-sm">
+                      <div className="row between wrap">
+                        <strong>
+                          待生效新课表（生效日期：{teacher.pendingSchedule.effectiveDate}）
+                        </strong>
+                        {can("availability.edit") && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              void run({
+                                type: "teacher.save",
+                                teacher,
+                                clearPendingSchedule: true,
+                              })
+                            }
+                          >
+                            撤销待生效课表
+                          </Button>
+                        )}
+                      </div>
+                      <span style={{ whiteSpace: "pre-line" }}>
+                        {availabilitySummary({
+                          ...teacher,
+                          availability: teacher.pendingSchedule.slots,
+                        })}
+                      </span>
+                    </div>
+                  )}
                   {availabilityDraft && affectedByAvailability.length > 0 && (
                     <div className="notice">
                       <AlertTriangle size={18} />
                       调整后有 {affectedByAvailability.length}{" "}
                       节已排课程超出常规时间。课程会保留，请与教务协调。
+                    </div>
+                  )}
+                  {can("availability.edit") && (
+                    <div className="form-grid">
+                      <Field
+                        label="课表生效日期（留空则今日起生效）"
+                        hint="填写未来日期将存入待生效新课表，当前课表继续有效至生效日前一日。"
+                      >
+                        <DatePicker
+                          placeholder="默认今日起生效"
+                          mode="date"
+                          value={scheduleEffectiveDate}
+                          onValueChange={setScheduleEffectiveDate}
+                        />
+                      </Field>
                     </div>
                   )}
                   <div className="row wrap">
@@ -897,6 +980,7 @@ export default function Teachers() {
                         disabled={
                           Boolean(availabilityInputError(availabilityValue)) ||
                           (!availabilityDraft &&
+                            !scheduleEffectiveDate &&
                             teacher.availabilitySource !== "legacy")
                         }
                         onClick={saveAvailability}
@@ -905,6 +989,27 @@ export default function Teachers() {
                       </Button>
                     )}
                   </div>
+                  {!!teacher.payScheduleHistory?.length && (
+                    <details className="inset">
+                      <summary>
+                        历史课表分段（{teacher.payScheduleHistory.length} 段）
+                      </summary>
+                      <div className="stack-xs" style={{ marginTop: 8 }}>
+                        {teacher.payScheduleHistory.map((seg, index) => (
+                          <div key={index}>
+                            <strong>
+                              {seg.from || "起始"} 至 {seg.until}（不含）
+                            </strong>
+                            ：
+                            {availabilitySummary({
+                              ...teacher,
+                              availability: seg.slots,
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    </details>
+                  )}
                 </div>
               ) : tab === "schedule" ? (
                 <TeacherSchedule key={teacher.id} teacherId={teacher.id} />
@@ -1938,7 +2043,13 @@ export default function Teachers() {
             <Button onClick={() => setPendingTeacher(null)}>返回修改</Button>
             <Button
               variant="primary"
-              onClick={() => pendingTeacher && persistTeacher(pendingTeacher)}
+              onClick={() =>
+                pendingTeacher &&
+                persistTeacher(
+                  pendingTeacher,
+                  scheduleEffectiveDate || undefined,
+                )
+              }
             >
               确认保存，保留现有课程
             </Button>

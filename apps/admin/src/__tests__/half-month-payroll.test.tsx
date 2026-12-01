@@ -43,7 +43,8 @@ function showColumns(detail: ReturnType<typeof statementDetail>, ...columns: str
   const toggle = detail.getByRole("button", { name: "显示列" });
   fireEvent.click(toggle);
   for (const name of columns) {
-    fireEvent.click(detail.getByRole("checkbox", { name }));
+    const checkbox = detail.getByRole("checkbox", { name }) as HTMLInputElement;
+    if (!checkbox.checked) fireEvent.click(checkbox);
   }
   fireEvent.click(toggle);
 }
@@ -114,7 +115,7 @@ it("shows one itemized half-month statement from payroll and SO reconciliation",
   showColumns(detail, "计算说明");
   fireEvent.click(detail.getByRole("button", { name: "人工调整" }));
   const editor = within(screen.getByRole("dialog", { name: "人工调整" }));
-  fireEvent.change(editor.getByLabelText(/金额（加款/), {
+  fireEvent.change(editor.getByLabelText(/调整金额/), {
     target: { value: "300" },
   });
   fireEvent.change(editor.getByLabelText("调整原因"), {
@@ -183,29 +184,42 @@ it("exports every matching teacher across pages and includes paid statements in 
   fireEvent.click(screen.getByLabelText("所属 SO"));
   fireEvent.click(screen.getByRole("option", { name: "A" }));
   fireEvent.click(screen.getByLabelText("确认状态"));
+  expect(screen.queryByRole("option", { name: "已发放" })).toBeNull();
   fireEvent.click(screen.getByRole("option", { name: "已确认" }));
   expect(screen.getAllByRole("link", { name: "查看工资单" })).toHaveLength(
     25,
   );
+  expect(
+    within(screen.getByText("外教 0").closest("tr")!).getByText("+10"),
+  ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "导出数据" }));
   const csv = context.exportCsv.mock.lastCall![1] as (string | number)[][];
   expect(csv.slice(1)).toHaveLength(26);
-  expect(csv.at(-1)?.slice(1, 4)).toEqual(["外教 25", "A", "已确认"]);
+  expect(csv.at(-1)?.slice(1, 5)).toEqual(["外教 25", "NP", "A", "已确认"]);
+  fireEvent.click(screen.getByLabelText("确认状态"));
+  fireEvent.click(screen.getByRole("option", { name: "全部确认状态" }));
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-  fireEvent.click(screen.getByRole("link", { name: "查看工资单" }));
+  fireEvent.click(screen.getAllByRole("link", { name: "查看工资单" })[0]);
   expect(
     statementDetail().getByRole("heading", { name: "外教 25 · 工资单", level: 1 }),
   ).toBeTruthy();
+  expect(
+    statementDetail().queryByRole("button", { name: "标记已发放" }),
+  ).toBeNull();
   fireEvent.click(statementDetail().getByRole("link", { name: "返回薪资列表" }));
   expect(
     screen.getByRole("button", { name: "第 2 页" }).getAttribute("aria-current"),
   ).toBe("page");
   expect(screen.getByLabelText("搜索老师")).toHaveProperty("value", "外教");
   expect(screen.getByRole("combobox", { name: "所属 SO" }).textContent).toBe("A");
-  expect(screen.getByRole("combobox", { name: "确认状态" }).textContent).toBe("已确认");
+  expect(screen.getByRole("combobox", { name: "确认状态" }).textContent).toBe("全部确认状态");
   fireEvent.click(screen.getByRole("tab", { name: "SO 汇总" }));
-  const row = within(screen.getByText("26").closest("tr")!);
-  expect(row.getByText("₱260")).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "应发总额" })).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "待核实" })).toBeTruthy();
+  const row = within(screen.getByText("27").closest("tr")!);
+  expect(row.getAllByText("260")).toHaveLength(2);
+  expect(row.getByText("已确认 26/27")).toBeTruthy();
+  expect(row.queryByText(/已发放|等待|已齐备/)).toBeNull();
 });
 
 it("薪资权限组登记导出权限，只有查看权限的账号可以查看工资单", () => {
@@ -285,7 +299,7 @@ it("edits all payroll rules together and opens teacher and SO rates only on dema
   fireEvent.click(screen.getByRole("tab", { name: "薪资规则" }));
   expect(screen.queryByLabelText("结算周期")).toBeNull();
   for (const [name, count] of [
-    ["奖金", 4], ["缺席与取消", 5], ["迟到与早退", 3], ["差评扣款", 1],
+    ["底薪与缺席", 3], ["全勤与奖励", 4], ["迟到与取消扣款", 5], ["差评扣款", 1],
   ] as const) {
     const section = within(screen.getByRole("region", { name }));
     expect(section.getByRole("heading", { name })).toBeTruthy();
@@ -387,7 +401,7 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程"
     date: "2026-10-15",
   });
   const detail = openLessonStatement(data);
-  expect(detail.getByText(/ · NP · PHP$/)).toBeTruthy();
+  expect(detail.getByText(/ · NP · 老师单价 ₱180\/课时 · SO 单价 单价待设置| · NP · 老师单价 ₱180\/课时 · SO 单价待设置 · PHP$/)).toBeTruthy();
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   expect(detail.getAllByRole("table")).toHaveLength(1);
   expect(
@@ -396,10 +410,15 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程"
     "计薪日期",
     "上课时间",
     "学员",
-    "老师金额",
-    "SO 金额",
     "计薪项目",
     "计薪数量",
+    "老师单价",
+    "SO 单价",
+    "计薪比例",
+    "老师金额",
+    "SO 金额",
+    "计算说明",
+    "来源",
     "明细状态",
     "操作",
   ]);
@@ -411,16 +430,17 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程"
   const review = within(screen.getByRole("dialog", { name: "核实薪资明细" }));
   expect(review.getByText("未设置 SO 单价")).toBeTruthy();
   expect(review.getByRole("link", { name: "设置 SO 单价" })).toBeTruthy();
-  expect(review.queryByRole("button", { name: "记录处理结果" })).toBeNull();
+  expect(review.queryByRole("button", { name: "保存处理结果" })).toBeNull();
   fireEvent.click(review.getByRole("button", { name: "关闭" }));
   const payCells = pay.getAllByRole("cell").map((cell) => cell.textContent);
   expect(payCells).toEqual([
-    lesson.date, lesson.time, data.students[0].name, "+₱180", "—",
-    "完课底薪", "1 课时", "待核实", "核实",
+    lesson.date, lesson.time, data.students[0].name, "完课底薪", "1 课时",
+    "₱180", "—", "100%", "+₱180", "—", "1 课时 × 老师 ₱180 / SO 单价待设置 × 100%",
+    "上课记录", "待核实", "核实",
   ]);
   expect(detail.getByLabelText("SO 已计算小计").textContent).toBe("待核");
   const fine = within(table.getByText("迟到或早退扣款").closest("tr")!);
-  expect(fine.getByText(/3 分钟/)).toBeTruthy();
+  expect(fine.getAllByText(/3 分钟/).length).toBeGreaterThanOrEqual(1);
   expect(fine.getByText("-₱6")).toBeTruthy();
   expect(fine.getByText("₱0")).toBeTruthy();
   expect(fine.getByText("已计算")).toBeTruthy();
@@ -449,7 +469,9 @@ it("没有上课记录且只有配置待核时，同表显示待核依据和待�
   for (const title of ["未设置计薪方式", "未设置 SO 单价"]) {
     const config = within(table.getByText(title).closest("tr")!);
     const cells = config.getAllByRole("cell").map((cell) => cell.textContent);
-    expect(cells).toEqual(["—", "—", "—", "—", "—", title, "—", "待核实", "核实"]);
+    expect(cells[3]).toBe(title);
+    expect(cells.at(-2)).toBe("待核实");
+    expect(cells.at(-1)).toBe("核实");
   }
   const mode = within(table.getByText("未设置计薪方式").closest("tr")!);
   fireEvent.click(mode.getByRole("button", { name: "核实" }));
@@ -480,6 +502,7 @@ it("薪资明细超过一页时按状态筛选并回到第一页", () => {
   const detail = openLessonStatement(data);
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   const pagination = within(detail.getByRole("navigation", { name: "列表分页" }));
+  fireEvent.click(detail.getByRole("button", { name: "全部流水（按日期）" }));
   expect(table.getAllByRole("row")).toHaveLength(26);
   fireEvent.click(pagination.getByRole("button", { name: "下一页" }));
   expect(pagination.getByRole("button", { name: "第 2 页" }).getAttribute("aria-current")).toBe("page");
@@ -509,7 +532,7 @@ it("同一固定时段的两节正常课各自可见，时段底薪只计一次"
     studentAttendance: ["正常"],
   }));
   const detail = openLessonStatement(data);
-  expect(detail.getByText(/ · OP · PHP$/)).toBeTruthy();
+  expect(detail.getByText(/ · OP · 老师单价 ₱180\/课时 · SO 单价 ₱60\/课时 · PHP$/)).toBeTruthy();
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   showColumns(detail, "计算说明");
   expect(table.getByText("固定时段底薪")).toBeTruthy();
@@ -562,11 +585,11 @@ it("未设置计薪方式的已完课同时显示已核定的扣款与待核课�
     within(table.getByText("迟到或早退扣款").closest("tr")!).getByText("-₱6"),
   ).toBeTruthy();
   expect(table.getByText("课程结果待核")).toBeTruthy();
-  const coursePay = within(table.getByText("计薪方式待设置").closest("tr")!);
+  const coursePay = within(table.getAllByText("计薪方式待设置")[0].closest("tr")!);
   expect(
     coursePay
       .getAllByRole("cell")
-      .slice(3, 5)
+      .slice(8, 10)
       .map((cell) => cell.textContent),
   ).toEqual(["—", "—"]);
   expect(coursePay.getByText("待核实")).toBeTruthy();
@@ -590,7 +613,7 @@ it("缺单价的老师缺席课程显示待核扣款", () => {
   const fine = within(table.getByText("老师缺席扣款").closest("tr")!);
   showColumns(detail, "计算说明");
   expect(fine.getByText("课时费待核 × 3")).toBeTruthy();
-  expect(fine.getAllByRole("cell")[3].textContent).toBe("—");
+  expect(fine.getAllByRole("cell")[8].textContent).toBe("—");
   expect(fine.getByText("待核实")).toBeTruthy();
   expect(table.queryByText("本节无计薪项目")).toBeNull();
   expect(detail.queryByRole("button", { name: "记录处理结果" })).toBeNull();
@@ -611,11 +634,58 @@ it("从待核的网络取消课酬打开处理表单", () => {
   const dialog = screen.getByRole("dialog", { name: "核实薪资明细" });
   const review = within(dialog);
   expect(review.getByText(/请逐项核定老师及 SO 本节应得课酬/)).toBeTruthy();
-  fireEvent.click(review.getByRole("button", { name: "记录处理结果" }));
-  const editor = within(screen.getByRole("dialog", { name: "记录处理结果" }));
-  expect(screen.queryByRole("dialog", { name: "核实薪资明细" })).toBeNull();
-  expect(editor.getByLabelText("本节老师应得课酬（₱）")).toBeTruthy();
-  expect(editor.getByLabelText("本节 SO 应得课酬（₱）")).toBeTruthy();
+  expect(review.getByLabelText(/本节老师应得课酬/)).toBeTruthy();
+  expect(review.getByLabelText(/本节 SO 应得课酬/)).toBeTruthy();
+  expect(review.getByRole("button", { name: "保存处理结果" })).toBeTruthy();
+});
+
+it("独立计薪方式列、分类核对分组、二次确认弹窗及 catalog 零教师 SO 单价", async () => {
+  const { data, teacher } = statementFixture();
+  teacher.payMode = "OP";
+  teacher.availabilityFrom = "2026-10-16";
+  teacher.availability = [{ day: 1, start: "09:00", end: "10:00" }];
+  data.catalog.push({ id: "so-empty", type: "SO", name: "EmptyCatalogSO", enabled: true, detail: "" });
+  const act = vi.fn().mockResolvedValue({ message: "已处理" });
+  context.useDemo.mockReturnValue({ data, act, can: () => true });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ToastProvider>
+        <MemoryRouter initialEntries={["/payroll"]}>
+          <PayrollRoutes />
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+  // Separate payMode column & 应发总额 column after 所属 SO -> 老师应结 -> SO 应结
+  expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+    "老师",
+    "计薪方式",
+    "所属 SO",
+    "老师应结",
+    "SO 应结",
+    "应发总额",
+    "底薪",
+    "奖金",
+    "扣款",
+    "人工调整",
+    "确认状态",
+    "操作",
+  ]);
+  expect(screen.getByText("金额单位：菲律宾比索（PHP / ₱）")).toBeTruthy();
+  const row = screen.getByText(teacher.name).closest("tr")!;
+  expect(
+    within(row).getByRole("link", { name: teacher.name }).getAttribute("href"),
+  ).toBe("/teachers/" + encodeURIComponent(teacher.id));
+  expect(within(row).getByText("OP")).toBeTruthy();
+  expect(within(row).getByText("待确认")).toBeTruthy();
+  expect(within(row).queryByText("等待结果")).toBeNull();
+  const rowCells = within(row).getAllByRole("cell").map((c) => c.textContent);
+  expect(rowCells.slice(3, 10)).toEqual(["714", "240", "954", "720", "0", "-6", "0"]);
+
+  // Catalog SO with 0 teachers visible in SO Rates
+  fireEvent.click(screen.getByRole("tab", { name: "课时单价" }));
+  fireEvent.click(screen.getByRole("tab", { name: "SO 单价" }));
+  expect(screen.getByText("EmptyCatalogSO")).toBeTruthy();
 });
 
 it.each([

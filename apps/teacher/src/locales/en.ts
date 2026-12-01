@@ -49,6 +49,7 @@ export default {
   completed: "Completed",
   upcoming: "Upcoming",
   cancelled: "Cancelled",
+  studentAbsent: "Student absent",
   needsReport: "Report due",
   lessonDetails: "Lesson details",
   studentProfile: "Student profile",
@@ -241,4 +242,7 @@ export default {
   thu: "Thu",
   fri: "Fri",
   sat: "Sat",
+  opAvailabilityReadOnly: "OP fixed schedules are maintained by Academic Ops (read-only here). Contact Ops for changes.",
+  pendingScheduleTitle: "Upcoming Schedule",
+  pendingScheduleFrom: "Effective date",
 };

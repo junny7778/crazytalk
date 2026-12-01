@@ -1,5 +1,16 @@
 import { isDemoClockEnabled, operationsNow } from "@crazytalk/shared";
-import { purchasedDelivery, organizationView, cancellationParty, cancellationCharge, lessonAttendanceBlocker, needsLessonOutcomeReview, hasFinalPayrollAttendance } from "@crazytalk/shared";
+import {
+  purchasedDelivery,
+  organizationView,
+  cancellationParty,
+  cancellationCharge,
+  lessonAttendanceBlocker,
+  needsLessonOutcomeReview,
+  hasFinalPayrollAttendance,
+  adminCancellationAbsenceTag,
+  studentCancellationLeadMinutes,
+  formatCancellationLead,
+} from "@crazytalk/shared";
 import CourseSyncLink from "../../components/CourseSyncLink";
 import { lessonSyncCategory, syncCategories } from "../../lib/lessonSync";
 import { lessonRecordStatus, lessonStatusLabel } from "../../lib/lessonStatus";
@@ -129,6 +140,7 @@ export default function Lessons() {
           lessonRecordStatus(l, now) === params.get("bookingStatus")) &&
         (!params.get("attendance") ||
           recordAttendance(l).includes(params.get("attendance") || "") ||
+          adminCancellationAbsenceTag(l) === params.get("attendance") ||
           (params.get("attendance") === "待核实" && recordAttendance(l).includes("数据缺失"))) &&
         (view !== "attendance" ||
           (l.status !== "已取消" &&
@@ -440,6 +452,7 @@ export default function Lessons() {
               {visible.map((l) => {
                 const noShowHint = teacherNoShowHint(l);
                 const labels = recordAttendance(l);
+                const cancelTag = adminCancellationAbsenceTag(l);
                 const overdueReview = isOverdueLesson(l, now) && labels.includes("待核实");
                 return (
                   <tr key={l.id} aria-label={`课程 ${l.id}`}>
@@ -493,8 +506,13 @@ export default function Lessons() {
                       {l.conflict && <small>时间冲突</small>}
                     </td>
                     <td>
-                      {!labels.length && (
+                      {!labels.length && !cancelTag && (
                         <span className="muted">—</span>
+                      )}
+                      {cancelTag && (
+                        <Badge tone={cancelTag === "已豁免" ? "info" : "warning"}>
+                          {cancelTag}
+                        </Badge>
                       )}
                       {labels.map((label) => (
                         <Badge
@@ -593,6 +611,20 @@ export default function Lessons() {
         {detail && (
           <div className="stack">
             <CourseSyncLink lesson={detail} detail />
+            {detail.status === "已取消" && detail.cancellation && (() => {
+              const lead = studentCancellationLeadMinutes(detail);
+              return (
+                <p>
+                  取消记录：{detail.cancellation.kind}
+                  {lead !== null ? ` · ${formatCancellationLead(lead)}` : ""}
+                  {detail.cancellation.waived ? " · 已豁免学员扣课" : ""}
+                  {" · "}
+                  {new Date(detail.cancellation.at).toLocaleString("zh-CN", {
+                    timeZone: "Asia/Shanghai",
+                  })}
+                </p>
+              );
+            })()}
             {detail.incident && (
               <p>
                 已核实：{detail.incident.reason}{detail.incident.networkOutcome && " · " + detail.incident.networkOutcome} · {detail.incident.note} ·{" "}
@@ -648,23 +680,42 @@ export default function Lessons() {
               <dd>{detail.material}</dd>
               <dt>课程状态</dt>
               <dd>
-                <Badge tone={tone(recordStatus(detail))}>
-                  {recordStatus(detail)}
-                </Badge>
+                <div className="row wrap">
+                  <Badge tone={tone(recordStatus(detail))}>
+                    {recordStatus(detail)}
+                  </Badge>
+                  {adminCancellationAbsenceTag(detail) && (
+                    <Badge
+                      tone={
+                        adminCancellationAbsenceTag(detail) === "已豁免"
+                          ? "info"
+                          : "warning"
+                      }
+                    >
+                      {adminCancellationAbsenceTag(detail)}
+                    </Badge>
+                  )}
+                </div>
                 {isOverdueLesson(detail, now) && recordAttendance(detail).includes("待核实") && (
                   <p className="lesson-overdue">已过计划结束时间，待核实</p>
                 )}
               </dd>
 
               <dt>考勤</dt>
-              <dd>{recordAttendance(detail).join("、") || "—"}</dd>
+              <dd>
+                {recordAttendance(detail).join("、") ||
+                  adminCancellationAbsenceTag(detail) ||
+                  "—"}
+              </dd>
               <dt>老师考勤</dt>
               <dd>
                 {recordPersonAttendance(detail, "老师", now)}
               </dd>
               <dt>学员考勤</dt>
               <dd>
-                {recordPersonAttendance(detail, "学员", now)}
+                {detail.status === "已取消" && adminCancellationAbsenceTag(detail)
+                  ? adminCancellationAbsenceTag(detail)
+                  : recordPersonAttendance(detail, "学员", now)}
               </dd>
               {(detailBlocker?.dataStatus || attendanceIssue(detail)) && (
                 <div className="lesson-detail-field">

@@ -9,6 +9,11 @@ import { getStudentSummary } from "./studentSummary";
 
 it("购课、后续加入、续费、补赠和不同学员上课均落到同一套餐", () => {
   let data = bindSchedulingStaff(createSeed());
+  data.teachers[0].availability = [
+    { day: 1, start: "18:00", end: "21:00" },
+    { day: 2, start: "18:00", end: "21:00" },
+  ];
+  data.teachers[0].availabilityFrom = "";
   const execute = (cmd: Command) => { data = transition(data, cmd).data; };
   const enroll = (name: string) => {
     execute({ type: "student.create", student: { ...emptyStudentProfile(), ownerAccountId: "u2", chineseName: name, material:"Power Up 1",materialIds:["m1"] } });

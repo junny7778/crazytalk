@@ -90,6 +90,25 @@ it("B队新增学员、共享订单、50分钟课、反馈与改名导出回导�
   };
   await run(report);
   await run(report);
+  expect(data.orders!.find((o) => o.id === "family")?.balance).toBe(72);
+  Object.assign(data.lessons.find((l) => l.id === lesson.id)!, {
+    status: "待确认",
+    attendance: "正常",
+    teacherIn: "11:00",
+    teacherOut: "11:50",
+    studentIn: "11:00",
+    studentOut: "11:50",
+    classInAttendanceReceived: true,
+    teacherAttendance: ["正常"],
+    studentAttendance: ["正常"],
+  });
+  await run({
+    type: "lesson.resolve",
+    ids: [lesson.id],
+    decision: "扣课",
+    reason: "核实完课",
+    units: 2,
+  });
   expect(data.orders!.find((o) => o.id === "family")?.balance).toBe(70);
   await run({
     type: "feedback.create",

@@ -139,3 +139,56 @@ export function hasFinalPayrollAttendance(lesson: Lesson) {
   return !teacherAttendance.some(tag => tag === "迟到" || tag === "早退") ||
     lesson.classInTeacherExceptionMinutes !== undefined;
 }
+
+export function studentCancellationLeadMinutes(lesson: Lesson): number | null {
+  if (lesson.status !== "已取消" || !lesson.cancellation) return null;
+  const { kind, responsibility, at } = lesson.cancellation;
+  if (/教材|网络/.test(kind)) return null;
+  const isStudentLeave =
+    kind === "学员请假" ||
+    kind === "学员取消" ||
+    (responsibility === "学员" && !["换老师", "换时间", "停课"].includes(kind));
+  if (!isStudentLeave) return null;
+  const leadMinutes =
+    (Date.parse(lesson.date + "T" + lesson.time + ":00+08:00") - Date.parse(at)) / 60000;
+  return Number.isFinite(leadMinutes) ? leadMinutes : null;
+}
+
+export function adminCancellationAbsenceTag(
+  lesson: Lesson,
+): "学员缺席" | "已豁免" | undefined {
+  const lead = studentCancellationLeadMinutes(lesson);
+  if (lead === null || lead >= 180) return undefined;
+  return lesson.cancellation?.waived ? "已豁免" : "学员缺席";
+}
+
+export function isTeacherStudentAbsent(
+  lesson: Lesson,
+  studentCancelMinutes = 30,
+): boolean {
+  if (lesson.status === "已取消") {
+    const lead = studentCancellationLeadMinutes(lesson);
+    return lead !== null && lead < studentCancelMinutes;
+  }
+  if (
+    lesson.attendance === "老师缺席" ||
+    personAttendance(lesson, "老师").includes("缺席")
+  ) {
+    return false;
+  }
+  return (
+    lesson.attendance === "学员缺席" ||
+    personAttendance(lesson, "学员").includes("缺席")
+  );
+}
+
+export function formatCancellationLead(leadMinutes: number): string {
+  if (leadMinutes <= 0) return "开课后取消";
+  const rounded = Math.max(1, Math.round(leadMinutes));
+  if (rounded < 60) return `课前 ${rounded} 分钟取消`;
+  const hours = Math.floor(rounded / 60);
+  const minutes = rounded % 60;
+  return minutes
+    ? `课前 ${hours} 小时 ${minutes} 分钟取消`
+    : `课前 ${hours} 小时取消`;
+}

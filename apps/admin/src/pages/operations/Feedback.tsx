@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { useDemo } from "@crazytalk/shared/react";
-import { type Feedback as FeedbackRecord } from "@crazytalk/shared";
+import { DEMO_TODAY, type Feedback as FeedbackRecord } from "@crazytalk/shared";
 import {
   Badge,
   Button,
@@ -241,9 +241,19 @@ export function Processing({
   onClose?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
 }) {
-  const { can } = useDemo();
+  const { data, can } = useDemo();
   const run = useBusinessAction();
   const [action, setAction] = useState<ProcessingAction | undefined>(initialAction);
+  const [offsetOpen, setOffsetOpen] = useState(false);
+  const [offsetMethod, setOffsetMethod] = useState<"学员好评抵消" | "优质上课片段抵消">("学员好评抵消");
+  const [offsetRefId, setOffsetRefId] = useState("");
+  const [offsetNote, setOffsetNote] = useState("");
+  const verifiedPraises = data.feedback.filter(
+    (item) =>
+      item.teacherId === feedback.teacherId &&
+      item.rating === "好评" &&
+      item.tmResult === "处理成功",
+  );
   const editingCustomer = action === "customer";
   const editingTM = action === "tm";
   const addingFollow = action === "follow";
@@ -365,6 +375,116 @@ export function Processing({
       >
         <FeedbackHistory entries={feedback.followUps} />
       </Panel>
+      {feedback.rating === "差评" && (
+        <Panel
+          title="差评抵消记录"
+          action={
+            can("feedback.verdict") && (
+              <Button size="sm" onClick={() => setOffsetOpen(true)}>
+                登记抵消
+              </Button>
+            )
+          }
+        >
+          <div className="stack-sm">
+            <small className="muted">
+              差评抵消仅作申诉留痕，不追溯撤销已产生的扣款或全勤奖影响。
+            </small>
+            {feedback.offsets?.length ? (
+              <ul className="stack-xs">
+                {feedback.offsets.map((off) => (
+                  <li key={off.id} className="inset">
+                    <strong>{off.method}</strong> · {off.date} · {off.operator}
+                    {off.referenceId ? ` · 关联好评 ${off.referenceId}` : ""}
+                    <div>{off.note}</div>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="muted">暂无差评抵消记录</p>
+            )}
+          </div>
+        </Panel>
+      )}
+      <Modal
+        open={offsetOpen && can("feedback.verdict")}
+        title="登记差评抵消"
+        onClose={() => setOffsetOpen(false)}
+        width={520}
+      >
+        <form
+          className="stack"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (
+              await run(
+                {
+                  type: "feedback.offset",
+                  id: feedback.id,
+                  method: offsetMethod,
+                  referenceId:
+                    offsetMethod === "学员好评抵消" && offsetRefId
+                      ? offsetRefId
+                      : undefined,
+                  note: offsetNote,
+                },
+                () => {
+                  setOffsetNote("");
+                  setOffsetRefId("");
+                  setOffsetOpen(false);
+                },
+              )
+            )
+              return;
+          }}
+        >
+          <Field label="抵消方式" required>
+            <Select
+              aria-label="抵消方式"
+              value={offsetMethod}
+              onValueChange={(v) =>
+                setOffsetMethod(
+                  v === "优质上课片段抵消" ? "优质上课片段抵消" : "学员好评抵消",
+                )
+              }
+            >
+              <option value="学员好评抵消">学员好评抵消</option>
+              <option value="优质上课片段抵消">优质上课片段抵消</option>
+            </Select>
+          </Field>
+          {offsetMethod === "学员好评抵消" && (
+            <Field label="关联 TM 已通过好评（选填）">
+              <Select
+                aria-label="关联好评"
+                value={offsetRefId}
+                onValueChange={setOffsetRefId}
+              >
+                <option value="">不关联具体记录</option>
+                {verifiedPraises.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.tmDate || p.date} · {p.content.slice(0, 24)}
+                  </option>
+                ))}
+              </Select>
+            </Field>
+          )}
+          <Field label="抵消说明" required>
+            <textarea
+              rows={3}
+              required
+              value={offsetNote}
+              onChange={(e) => setOffsetNote(e.target.value)}
+              placeholder="填写申诉依据与核验说明"
+            />
+          </Field>
+          <div className="row wrap">
+            <Button onClick={() => setOffsetOpen(false)}>取消</Button>
+            <Button type="submit" variant="primary">
+              保存抵消记录
+            </Button>
+          </div>
+        </form>
+      </Modal>
       </>}
       <Modal
         open={can("feedback.process") && editingCustomer}
@@ -461,11 +581,14 @@ export function Processing({
               <OptionalSelect
                 label="TM处理结果"
                 value={result}
-                onChange={setResult}
+                onChange={(next) => {
+                  setResult(next);
+                  if (next === "处理成功" && !date) setDate(DEMO_TODAY);
+                }}
                 options={processingResults}
               />
             </Field>
-            <Field label="TM处理日期">
+            <Field label="TM处理日期" required={result === "处理成功"}>
               <DatePicker
                 placeholder="TM处理日期"
                 mode="date"
@@ -512,7 +635,7 @@ export function Processing({
             >
               取消 TM 编辑
             </Button>
-            <small>处理结果不会自动改变反馈完成状态。</small>
+            <small>好评判定为「处理成功」或「判定无效」后将自动完成对应审核待办。</small>
           </div>
         </div>
       </Modal>

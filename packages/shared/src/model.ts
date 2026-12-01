@@ -322,6 +322,7 @@ export const teacherSchema = z.preprocess(
     availability: z.array(availabilitySlotSchema).default([]),
     availabilityFrom: z.string().default(""),
     availabilityNote: z.string().default(""),
+    pendingSchedule: z.object({ effectiveDate: z.string(), slots: z.array(availabilitySlotSchema) }).optional(),
     availabilitySource: z
       .enum(["legacy", "entered", "reference"])
       .default("entered"),
@@ -335,6 +336,12 @@ export const lessonSchema = z.object({
   cancellation:z.object({kind:z.string(),at:z.string(),responsibility:z.string(),waived:z.boolean()}).optional(),
   requiresScreenshot:z.boolean().optional(),
   classInTeacherExceptionMinutes: z.number().nonnegative().optional(),
+  classInTeacherLateMinutes: z.number().nonnegative().optional(),
+  classInTeacherEarlyMinutes: z.number().nonnegative().optional(),
+  classInTeacherLateSeconds: z.number().nonnegative().optional(),
+  classInTeacherEarlySeconds: z.number().nonnegative().optional(),
+  classInStudentLateSeconds: z.number().nonnegative().optional(),
+  classInStudentAbsentByRule: z.boolean().optional(),
   classInAttendanceReceived: z.boolean().optional(),
   classInAttendanceIssue: z.string().optional(),
   classInSummaryAt: z.number().optional(),
@@ -488,6 +495,19 @@ export const feedbackSchema = z.object({
   tmNote: z.string().default(""),
   screenshots: feedbackScreenshotsSchema.default([]),
   followUps: z.array(feedbackFollowUpSchema).default([]),
+  offsets: z
+    .array(
+      z.object({
+        id: z.string(),
+        date: z.string(),
+        method: z.enum(["学员好评抵消", "优质上课片段抵消"]),
+        referenceId: z.string().optional(),
+        note: z.string(),
+        operator: z.string(),
+        at: z.string(),
+      }),
+    )
+    .optional(),
 });
 export const recordRelationTypeSchema = z.enum([
   "feedback",
@@ -517,6 +537,7 @@ export const creditSchema = z.object({
   referralId: z.string().optional(),
   lessonId: z.string().optional(),
   recordedAt: z.string().optional(),
+  occurredAt: z.string().optional(),
 });
 export const referralSchema = z.object({
   id: z.string(),
@@ -824,7 +845,7 @@ export type Command = { operator?: string } & (
   | {type:"survey.issue";id:string;token?:string;secret?:string}
   | {type:"survey.submit";token:string;revision?:boolean;submittedAt?:string;nameEdited?:boolean;answers:z.input<typeof studentSurveyAnswers>}
   | { type: "order.join"; orderId: string; studentId: string; bindAccountId?: string }
-  | { type: "order.buy"; id:string; studentId:string; studentIds:string[]; units:number; date:string; kind:string; note:string; amount?:number }
+  | { type: "order.buy"; id:string; studentId:string; studentIds:string[]; units:number; date:string; kind:string; note:string; amount?:number; occurredAt?: string }
   | { type: "student.bindClassIn"; id: string; phone: string; uid: string }
   | { type: "student.profile"; id: string; profile: StudentProfileInput }
   | {
@@ -875,6 +896,7 @@ export type Command = { operator?: string } & (
       amount?: number;
       feedbackId?: string;
       referralId?: string;
+      occurredAt?: string;
     }
   | {
       type: "student.lifecycle";
@@ -1019,8 +1041,20 @@ export type Command = { operator?: string } & (
       deductionConfirmed: boolean;
       separateDeduction?: boolean;
     }
+  | {
+      type: "feedback.offset";
+      id: string;
+      method: "学员好评抵消" | "优质上课片段抵消";
+      referenceId?: string;
+      note: string;
+    }
   | { type: "action.confirm"; id: string; approve: boolean }
-  | { type: "teacher.save"; teacher: Teacher }
+  | {
+      type: "teacher.save";
+      teacher: Teacher;
+      scheduleEffectiveDate?: string;
+      clearPendingSchedule?: boolean;
+    }
   | {
       type: "teacher.leave";
       teacherId: string;

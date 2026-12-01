@@ -114,12 +114,12 @@ describe("学员课程入口与人工确认", () => {
     ).toMatchObject({ material: "新版教材", rating: 0, comment: "" });
     expect(after.students[0]).toMatchObject({
       material: "新版教材",
-      balance: beforeBalance - (lesson.deducted ? 0 : lesson.confirmedUnits ?? 1),
+      balance: beforeBalance,
       status: beforeStatus,
     });
     expect(after.students[0].unit).toMatch(/P12$/);
     expect(after.lessons.find((item) => item.id === lesson.id)?.deducted).toBe(
-      true,
+      false,
     );
   });
   it("从学员详情筛选课程时，不显示其他学生的课程", async () => {
@@ -617,14 +617,12 @@ it("从网络课程实际取消，到工资单录入双方应得金额", async (
   const payroll = within(screen.getByRole("region", { name: "工资单详情" }));
   const row = within(payroll.getByText("网络取消课酬待核").closest("tr")!);
   fireEvent.click(row.getByRole("button", { name: "核实" }));
-  const review = within(screen.getByRole("dialog", { name: "核实薪资明细" }));
-  fireEvent.click(review.getByRole("button", { name: "记录处理结果" }));
-  const payrollForm = within(screen.getByRole("dialog", { name: "记录处理结果" }));
+  const payrollForm = within(screen.getByRole("dialog", { name: "核实薪资明细" }));
   fireEvent.change(payrollForm.getByLabelText(/本节老师应得课酬/), { target: { value: "73" } });
   fireEvent.change(payrollForm.getByLabelText(/本节 SO 应得课酬/), { target: { value: "22" } });
-  fireEvent.change(payrollForm.getByLabelText("待核处理说明"), { target: { value: "办公室核实双方实际金额" } });
+  fireEvent.change(payrollForm.getByLabelText(/待核处理说明/), { target: { value: "办公室核实双方实际金额" } });
   fireEvent.click(payrollForm.getByRole("button", { name: "保存处理结果" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "记录处理结果" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "核实薪资明细" })).toBeNull());
   const table = within(payroll.getByRole("table", { name: "薪资明细" }));
   expect(table.getByText("+₱73")).toBeTruthy();
   expect(table.getByText("+₱22")).toBeTruthy();

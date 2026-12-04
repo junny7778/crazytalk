@@ -1,5 +1,5 @@
 import { loadClassInConfiguration } from "./credentials";
-import { Body, Controller, ForbiddenException, Post, ServiceUnavailableException } from "@nestjs/common";
+import { Body, Controller, ForbiddenException, HttpCode, Post, ServiceUnavailableException } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { classinAcknowledgement, ClassInClient, classinConfiguration } from "./classin";
 import { applyClassInEvent } from "./webhook-events";
@@ -8,6 +8,7 @@ import { database, lockBusiness } from "../store";
 @Controller("webhooks/classin")
 export class ClassInWebhookController {
   @Post()
+  @HttpCode(200)
   async receive(@Body() body: unknown) {
     const configuration = await loadClassInConfiguration();
     let verified;

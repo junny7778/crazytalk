@@ -124,7 +124,7 @@ export async function verifyHalfMonthPayroll(
         ...event,
       }),
     });
-    assert.equal(response.status, 201, await response.text());
+    assert.equal(response.status, 200, await response.text());
   };
   await callback({ Cmd: "End" });
   assert.equal(

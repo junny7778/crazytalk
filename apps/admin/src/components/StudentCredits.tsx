@@ -113,7 +113,11 @@ export default function StudentCredits({
             ["是否续课", summary.renewalStatus],
             [
               "3h 内免扣权益",
-              `共 ${cancelEntitlement.granted} 次（新购累计）· 已用 ${cancelEntitlement.used} 次 · 剩余 ${cancelEntitlement.remaining} 次${cancelEntitlement.overrideCount ? ` · 另组长特批 ${cancelEntitlement.overrideCount} 次` : ""}`,
+              `剩余 ${cancelEntitlement.remaining} / ${cancelEntitlement.granted} 次（${
+                cancelEntitlement.overrideCount > 0
+                  ? `累计已免扣 ${cancelEntitlement.used + cancelEntitlement.overrideCount} 次，含组长特批 ${cancelEntitlement.overrideCount} 次`
+                  : `已免扣 ${cancelEntitlement.used} 次`
+              }）`,
             ],
           ]}
         />

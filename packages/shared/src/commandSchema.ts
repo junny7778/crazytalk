@@ -112,6 +112,8 @@ export const commandSchema = z.discriminatedUnion("type", [
     minutes: nonnegative.optional(),
     reason: id,
     note: text,
+    deduct: z.boolean().optional(),
+    units: positive.optional(),
   }),
   z.object({
     type: z.literal("lesson.attendance"),

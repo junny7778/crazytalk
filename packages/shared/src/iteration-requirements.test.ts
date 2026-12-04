@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { bindSchedulingStaff } from "../../../tests/fixtures/scheduling";
 import { createSeed } from "./seed";
-import { isAvailable, transition } from "./domain";
+import {
+  isAvailable,
+  lessonConflictLabel,
+  lessonConflictReasons,
+  migrateDemoLessonConflicts,
+  transition,
+} from "./domain";
 import { getFixedSchedulePlans } from "./fixedPlans";
 import { studentActiveMaterial } from "./materials";
 import { migrateTeacherTeams } from "./organization";
@@ -358,5 +364,93 @@ describe("2026-11-26 迭代需求专项测试（shared）", () => {
         return tutor?.team === "A队" && tutor?.group === "二组";
       }),
     ).toBe(true);
+  });
+
+  it("T4.1 修改老师非时间资料不触发冲突重算；变更可授时间支持立即或分阶段生效并输出真实冲突原因", () => {
+    let data = createSeed();
+    const tutor = { ...data.teachers.find((t) => t.id === "t1")! };
+    const futureCarolLesson = data.lessons.find(
+      (l) => l.teacherId === tutor.id && l.date >= "2026-11-01" && l.status === "未开始",
+    )!;
+    // 默认种子下 T. Carol 18:00 课不再误报冲突
+    expect(
+      isAvailable(
+        data,
+        tutor.id,
+        futureCarolLesson.date,
+        futureCarolLesson.time,
+        futureCarolLesson.duration,
+        futureCarolLesson.studentId,
+        futureCarolLesson.id,
+        false,
+        true,
+      ),
+    ).toEqual([]);
+
+    // 人为制造一个不随非时间字段改动而改变的标记校验：仅改备注不重算 conflict
+    futureCarolLesson.conflict = true;
+    const afterNoteEdit = transition(data, {
+      type: "teacher.save",
+      teacher: { ...tutor, notes: "仅更新备注" },
+    }).data;
+    expect(
+      afterNoteEdit.lessons.find((l) => l.id === futureCarolLesson.id)?.conflict,
+    ).toBe(true);
+
+    // 清理旧缓存误标迁移：自动重置误报的 conflict，且保留 T. Carol 18:00 可授能力
+    const staleSeed = structuredClone(afterNoteEdit);
+    staleSeed.importedBatches = [];
+    const carol = staleSeed.teachers.find((t) => t.id === "t1")!;
+    carol.availability = [1, 2, 3, 4, 5, 6].map((day) => ({
+      day,
+      start: "10:00",
+      end: "18:00",
+    }));
+    expect(migrateDemoLessonConflicts(staleSeed)).toBe(true);
+    expect(
+      staleSeed.lessons.find((l) => l.id === futureCarolLesson.id)?.conflict,
+    ).toBe(false);
+
+    // 未来生效日期两段课表：生效日前不受影响，生效日及之后课程标记为「超出老师可授时间」
+    const student = data.students[0];
+    data.lessons = [
+      {
+        ...futureCarolLesson,
+        id: "lesson-before-effective",
+        studentId: student.id,
+        date: "2026-11-09", // 周一（2026-11-02 为今天）
+        time: "19:00",
+        duration: 25,
+        status: "未开始",
+        conflict: false,
+      },
+      {
+        ...futureCarolLesson,
+        id: "lesson-after-effective",
+        studentId: student.id,
+        date: "2026-11-16", // 周一
+        time: "19:00",
+        duration: 25,
+        status: "未开始",
+        conflict: false,
+      },
+    ];
+    const phased = transition(data, {
+      type: "teacher.save",
+      scheduleEffectiveDate: "2026-11-16",
+      teacher: {
+        ...tutor,
+        availability: [{ day: 1, start: "10:00", end: "12:00" }],
+      },
+    }).data;
+    const beforeLesson = phased.lessons.find((l) => l.id === "lesson-before-effective")!;
+    const afterLesson = phased.lessons.find((l) => l.id === "lesson-after-effective")!;
+    expect(beforeLesson.conflict).toBe(false);
+    expect(afterLesson.conflict).toBe(true);
+    expect(lessonConflictLabel(phased, afterLesson)).toBe("超出老师可授时间");
+    expect(lessonConflictReasons(phased, afterLesson)).toContain("不在老师的可上课时间内");
+    expect(phased.teachers.find((t) => t.id === tutor.id)?.pendingSchedule).toMatchObject({
+      effectiveDate: "2026-11-16",
+    });
   });
 });

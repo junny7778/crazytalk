@@ -10,6 +10,7 @@ import {
   adminCancellationAbsenceTag,
   studentCancellationLeadMinutes,
   formatCancellationLead,
+  lessonConflictLabel,
 } from "@crazytalk/shared";
 import CourseSyncLink from "../../components/CourseSyncLink";
 import { lessonSyncCategory, syncCategories } from "../../lib/lessonSync";
@@ -508,7 +509,7 @@ export default function Lessons() {
                       {attendanceIssue(l) && (
                         <small>数据提示：{attendanceIssue(l)}</small>
                       )}
-                      {l.conflict && <small>时间冲突</small>}
+                      {l.conflict && <small>{lessonConflictLabel(data, l)}</small>}
                     </td>
                     <td>
                       {!labels.length && !cancelTag && (

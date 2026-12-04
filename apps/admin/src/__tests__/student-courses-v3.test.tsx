@@ -474,4 +474,223 @@ describe("学员课程列表、日历与详情", () => {
     expect(dialog.getByText("已豁免（免扣学员课时）")).toBeTruthy();
     expect(dialog.getByText(/（课前 15 分钟取消） · 已豁免学员扣课/)).toBeTruthy();
   });
+  it("课程详情规整展示课程信息卡、语义异常提示与浅灰缺省备注，无标题副标题重复", async () => {
+    const state = demoRepository.read();
+    const seed = state.lessons[0];
+    const studentId = state.students[0].id;
+    state.lessons = [
+      {
+        ...seed,
+        id: "sc-detail-check",
+        studentId,
+        teacherId: "t1",
+        date: "2026-10-30",
+        time: "18:00",
+        duration: 25,
+        kind: "临时课",
+        material: "Power Up 3",
+        status: "待确认",
+        attendance: "正常",
+        deducted: false,
+        note: "",
+        conflict: true,
+        incident: {
+          reason: "老师网络故障",
+          minutes: 6,
+          note: "课中网络波动 6 分钟后恢复",
+          at: "2026-10-30T18:30:00+08:00",
+          operator: "Rita",
+        },
+      },
+    ];
+    mount();
+    await testAct(async () => { fireEvent.click(course("2026-10-30")); });
+    const dialogEl = screen.getByRole("dialog", { name: "课程详情" });
+    const dialog = within(dialogEl);
+
+    // 抽屉头部不再重复显示学员与时间副标题
+    expect(dialogEl.querySelector("#overlay-description")).toBeNull();
+
+    // 课程信息卡片包含 8 个规整字段且课程类型不混入右上角状态标签
+    const cardEl = dialog.getByRole("heading", { name: "课程信息" }).closest(".sc-cancel-summary-card")! as HTMLElement;
+    const card = within(cardEl);
+    for (const label of ["学员", "上课时间", "教学老师", "课程教材", "课程类型", "课程时长", "出勤情况", "课时结果"]) {
+      expect(card.getByText(label)).toBeTruthy();
+    }
+    expect(card.getByText(/2026-10-30 周五 18:00–18:25/)).toBeTruthy();
+    const badgeWrap = cardEl.querySelector(".sc-detail-badges")!;
+    expect(badgeWrap.textContent).toContain("待确认");
+    expect(badgeWrap.textContent).not.toContain("临时课");
+
+    // 冲突（浅红）与异常（浅黄）使用语义提示卡片
+    expect(dialog.getByText("排课冲突").closest(".sc-detail-alert")?.className).toContain("is-danger");
+    const incidentHead = dialog.getByText(/异常记录 · 老师网络故障（6 分钟）/);
+    expect(incidentHead.closest(".sc-detail-alert")?.className).toContain("is-warning");
+    expect(dialog.getByText("登记人：Rita")).toBeTruthy();
+
+    // 缺省备注与缺省教材进度同样使用浅灰 muted 样式
+    expect(dialog.getByText("尚未提交本节教材进度").className).toContain("muted");
+    expect(dialog.getByText("暂无备注").className).toContain("muted");
+  });
+  it("待确认课程展示明确待确认原因，异常登记一步定论扣课并结束待确认状态", async () => {
+    const state = demoRepository.read();
+    const seed = state.lessons[0];
+    const studentId = state.students[0].id;
+    state.lessons = [
+      {
+        ...seed,
+        id: "sc-pending-reason-test",
+        studentId,
+        teacherId: "t1",
+        date: "2026-10-30",
+        time: "19:30",
+        duration: 25,
+        kind: "固定课",
+        material: "Power Up 3",
+        status: "待确认",
+        attendance: "正常",
+        deducted: false,
+        classInAttendanceReceived: false,
+        requiresScreenshot: false,
+      },
+    ];
+    mount();
+    await testAct(async () => { fireEvent.click(course("2026-10-30")); });
+    const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
+    expect(dialog.getByText("待确认原因")).toBeTruthy();
+    expect(
+      dialog.getByText("尚未收到 ClassIn 课后考勤回传，收到正常考勤后将自动完课"),
+    ).toBeTruthy();
+
+    await testAct(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "异常登记" }));
+    });
+    await choose("课时处理", "扣课");
+    await testAct(async () => {
+      fireEvent.change(dialog.getByLabelText("异常核实说明"), {
+        target: { value: "家长确认孩子临时未上课，按规则扣课" },
+      });
+      fireEvent.click(dialog.getByRole("button", { name: "提交异常登记" }));
+    });
+    await waitFor(() =>
+      expect(
+        demoRepository.read().lessons.find((l) => l.id === "sc-pending-reason-test"),
+      ).toMatchObject({
+        status: "已完成",
+        deducted: true,
+        confirmedUnits: 1,
+      }),
+    );
+    expect(dialog.queryByText("待确认原因")).toBeNull();
+  });
+  it("刚下课尚未回传 ClassIn 考勤时列表与详情出勤统一显示待回传，不误报待核实异常", async () => {
+    const state = demoRepository.read();
+    const seed = state.lessons[0];
+    const studentId = state.students[0].id;
+    state.lessons = [
+      {
+        ...seed,
+        id: "sc-awaiting-receipt",
+        studentId,
+        teacherId: "t1",
+        date: "2026-10-30",
+        time: "18:00",
+        duration: 25,
+        kind: "临时课",
+        material: "Power Up 3",
+        status: "待确认",
+        attendance: "正常",
+        deducted: false,
+        classInAttendanceReceived: undefined,
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        teacherAttendance: undefined,
+        studentAttendance: undefined,
+      },
+    ];
+    mount();
+    const row = course("2026-10-30").closest("tr")!;
+    expect(within(row).getByText("待回传")).toBeTruthy();
+
+    await testAct(async () => { fireEvent.click(course("2026-10-30")); });
+    const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
+    const cardEl = dialog.getByRole("heading", { name: "课程信息" }).closest(".sc-cancel-summary-card")! as HTMLElement;
+    expect(within(cardEl).getByText("待回传")).toBeTruthy();
+    expect(
+      dialog.getByText("尚未收到 ClassIn 课后考勤回传，收到正常考勤后将自动完课"),
+    ).toBeTruthy();
+    expect(dialog.queryByText(/考勤存在异常（待核实）/)).toBeNull();
+  });
+  it("课程备注统一灰色层级，变更记录按最新置顶的时间轴格式展示操作标签与清洗后时间", async () => {
+    const state = demoRepository.read();
+    const seed = state.lessons[0];
+    const studentId = state.students[0].id;
+    state.lessons = [
+      {
+        ...seed,
+        id: "sc-timeline-check",
+        studentId,
+        teacherId: "t1",
+        date: "2026-10-29",
+        time: "18:00",
+        duration: 25,
+        kind: "固定课",
+        material: "Power Up 3",
+        status: "已完成",
+        attendance: "正常",
+        deducted: true,
+        confirmedUnits: 1,
+        note: "家长叮嘱课前复习上一单元词汇",
+      },
+    ];
+    state.events = [
+      {
+        id: "evt-reschedule",
+        type: "调课",
+        content: "2026-10-28 18:00 调至 2026-10-29 18:00，学员临时有活动",
+        studentId,
+        teacherId: "t1",
+        date: "2026-10-28",
+        operator: "Rita",
+        recordedAt: "2026-10-28T10:15:00+08:00",
+        relatedType: "lesson",
+        relatedId: "sc-timeline-check",
+      },
+      {
+        id: "evt-resolve",
+        type: "确认上课",
+        content: "2026-10-29 18:00 · 扣课 · 双方考勤正常，按核定课时扣课。",
+        studentId,
+        teacherId: "t1",
+        date: "2026-10-29",
+        operator: "系统自动扣课",
+        recordedAt: "2026-10-29T18:25:00+08:00",
+        relatedType: "lesson",
+        relatedId: "sc-timeline-check",
+      },
+    ];
+    mount();
+    await testAct(async () => { fireEvent.click(course("2026-10-29")); });
+    const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
+
+    const noteEl = dialog.getByText("家长叮嘱课前复习上一单元词汇");
+    expect(noteEl.className).toContain("sc-note-text");
+
+    const timeline = dialog.getByRole("heading", { name: "变更记录" }).parentElement!.querySelector("ol.sc-change-timeline")!;
+    expect(timeline).toBeTruthy();
+    const items = Array.from(timeline.querySelectorAll("li.sc-change-item"));
+    expect(items).toHaveLength(2);
+    // 最新记录置顶
+    expect(items[0].textContent).toContain("确认上课");
+    expect(items[0].querySelector(".sc-change-tag")?.textContent).toBe("扣课");
+    expect(items[0].querySelector(".sc-change-time")?.textContent).toBe("2026-10-29 18:25");
+    expect(items[0].querySelector(".sc-change-desc")?.textContent).toBe("双方考勤正常，按核定课时扣课。");
+    expect(items[0].querySelector(".sc-change-meta")?.textContent).toBe("操作人：系统自动扣课");
+
+    expect(items[1].textContent).toContain("调课");
+    expect(items[1].querySelector(".sc-change-tag")?.textContent).toBe("时间调整");
+    expect(items[1].querySelector(".sc-change-time")?.textContent).toBe("2026-10-28 10:15");
+  });
 });

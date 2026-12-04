@@ -10,6 +10,8 @@ import {
   addDays,
   teacherName,
   adminCancellationAbsenceTag,
+  isAwaitingAttendanceReceipt,
+  lessonConflictLabel,
   type Student,
   type Lesson,
 } from "@crazytalk/shared";
@@ -297,20 +299,13 @@ export default function StudentCourses({
                       <th>出勤</th>
                       <th>课时结果</th>
                       <th>备注</th>
+                      <th>操作</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filtered.map((lesson) => (
                       <tr key={lesson.id}>
-                        <td>
-                          <button
-                            className="sc-link"
-                            onClick={() => openCourse(lesson.id)}
-                            aria-label={`查看课程 ${courseLabel(lesson)}`}
-                          >
-                            {lesson.date} {lesson.time}
-                          </button>
-                        </td>
+                        <td>{lesson.date} {lesson.time}</td>
                         <td>{lesson.duration} 分钟</td>
                         <td>
                           <Badge tone={lesson.kind === "固定课" ? "info" : "neutral"}>
@@ -336,7 +331,7 @@ export default function StudentCourses({
                               {lesson.incident
                                 ? `异常：${lesson.incident.reason}`
                                 : lesson.conflict
-                                  ? "时间冲突"
+                                  ? lessonConflictLabel(data, lesson)
                                   : "老师请假"}
                             </small>
                           )}
@@ -358,11 +353,21 @@ export default function StudentCourses({
                               );
                             })()
                           ) : (
-                            lesson.attendance
+                            isAwaitingAttendanceReceipt(lesson) ? "待回传" : lesson.attendance
                           )}
                         </td>
                         <td>{lessonCharge(lesson)}</td>
                         <td>{lesson.note || "—"}</td>
+                        <td>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => openCourse(lesson.id)}
+                            aria-label={`查看课程 ${courseLabel(lesson)}`}
+                          >
+                            查看详情
+                          </Button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

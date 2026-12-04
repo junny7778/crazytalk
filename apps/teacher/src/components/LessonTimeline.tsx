@@ -96,8 +96,9 @@ export function LessonTimeline({
         return (
           <div key={lesson.id} className="th5-slot">
             <div className="th5-timecol">
-              {lesson.time}
-              <small>{end}</small>
+              <span className="th5-time-value">{lesson.time}</span>
+              <span className="th5-time-line" aria-hidden="true" />
+              <span className="th5-time-value">{end}</span>
             </div>
             <div className="th5-rail">
               <i />
@@ -108,12 +109,18 @@ export function LessonTimeline({
               onClick={() => go(`/lessons/${lesson.id}`)}
             >
               <div className="th5-spread">
-                <h3>{report?.material || lesson.material}</h3>
+                <div className="th5-identity">
+                  <Avatar
+                    name={student?.name || lesson.studentId}
+                    size={dayList ? 28 : 26}
+                  />
+                  <h3>{student?.name || lesson.studentId}</h3>
+                </div>
                 {statusTag(lesson)}
               </div>
-              <div className="th5-identity">
-                <Avatar name={student?.name || lesson.studentId} size={22} />
-                <span>{student?.name || lesson.studentId}</span>
+              <div className="th5-material">
+                <BookOpen size={14} aria-hidden="true" />
+                <span>{report?.material || lesson.material}</span>
               </div>
               <span className="th5-iconwater" aria-hidden="true">
                 <WaterIcon size={dayList ? 62 : 44} />

@@ -1,5 +1,14 @@
 import { operationsNow } from "./clock";
-import { bothAttendedInClassIn, canEditReportInPayPeriod, cancellationAttendanceConflict, cancellationParty, lessonPayPeriod, needsLessonOutcomeReview, requiresPostClassPhoto } from "./lessonAttendance";
+import {
+  DEFAULT_REQUIRE_POST_CLASS_PHOTO,
+  bothAttendedInClassIn,
+  canEditReportInPayPeriod,
+  cancellationAttendanceConflict,
+  cancellationParty,
+  lessonPayPeriod,
+  needsLessonOutcomeReview,
+  requiresPostClassPhoto,
+} from "./lessonAttendance";
 import { schedulingBookingIssue } from "./schedulingAccounts";
 import { matchingSurveyOptions, studentSurveyPrefill } from "./studentSurvey";
 import { applyHalfMonthCommand, changeTeacherRate, rememberLessonPay, rulesForPeriod } from "./halfMonthPayroll";
@@ -144,6 +153,68 @@ export function isAvailable(
     }
   }
   return [...new Set(reasons)];
+}
+export function lessonConflictReasons(data: DemoState, lesson: Lesson): string[] {
+  if (!lesson.conflict) return [];
+  return isAvailable(
+    data,
+    lesson.teacherId,
+    lesson.date,
+    lesson.time,
+    lesson.duration,
+    lesson.studentId,
+    lesson.id,
+    false,
+    true,
+  );
+}
+export function lessonConflictLabel(data: DemoState, lesson: Lesson): string {
+  if (!lesson.conflict) return "";
+  const reasons = lessonConflictReasons(data, lesson);
+  if (reasons.some((r) => r.includes("已经有课"))) return "排课时间冲突";
+  if (reasons.some((r) => r.includes("请假"))) return "老师请假";
+  if (reasons.some((r) => r.includes("可上课时间"))) return "超出老师可授时间";
+  return reasons[0] || "时间冲突";
+}
+export function migrateDemoLessonConflicts(data: DemoState): boolean {
+  const batch = "demo-conflict-cleanup-v1";
+  if (data.importedBatches?.includes(batch)) return false;
+  let changed = false;
+  const carol = data.teachers.find((t) => t.id === "t1" && t.name === "T. Carol");
+  if (
+    carol &&
+    !carol.pendingSchedule &&
+    carol.availability.length === 6 &&
+    carol.availability.every((s) => s.start === "10:00" && s.end === "18:00")
+  ) {
+    carol.availability = [
+      ...carol.availability,
+      ...[1, 2, 3, 4, 5, 6, 0].map((day) => ({ day, start: "18:00", end: "21:00" })),
+    ];
+    changed = true;
+  }
+  for (const lesson of data.lessons) {
+    if (lesson.date >= DEMO_TODAY && lesson.status === "未开始" && lesson.conflict) {
+      const stillConflicted =
+        isAvailable(
+          data,
+          lesson.teacherId,
+          lesson.date,
+          lesson.time,
+          lesson.duration,
+          lesson.studentId,
+          lesson.id,
+          false,
+          true,
+        ).length > 0;
+      if (!stillConflicted) {
+        lesson.conflict = false;
+        changed = true;
+      }
+    }
+  }
+  (data.importedBatches ??= []).push(batch);
+  return changed || true;
 }
 export function minutes(time: string) {
   const [h, m] = time.split(":").map(Number);
@@ -1602,7 +1673,7 @@ export function transition(
           id: id(),
           studentId: s.id,
           orderId: credits.allocations[slotIndex],
-          requiresScreenshot:true,
+          requiresScreenshot: DEFAULT_REQUIRE_POST_CLASS_PHOTO,
           schedulePlanId: command.schedulePlanId,
           teacherId: t.id,
           ...(command.kind === "固定课" && !slot.extra
@@ -1724,17 +1795,52 @@ export function transition(
       break;
     }
     case "lesson.incident": {
-      const l=lesson(command.id);
-      if(!command.note.trim() || !command.reason.trim())throw new Error("请填写核实依据");
-      if(command.minutes!==undefined && (!Number.isInteger(command.minutes)||command.minutes<0))throw new Error("请填写非负整数分钟");
-      l.incident={minutes:command.minutes,reason:command.reason,note:command.note.trim(),at:recordedAt,operator:command.operator||"教务"};
-      event("考勤核实",command.reason+" · "+command.note,l.studentId,l.teacherId);
+      const l = lesson(command.id);
+      if (!command.note.trim() || !command.reason.trim())
+        throw new Error("请填写核实依据");
+      if (
+        command.minutes !== undefined &&
+        (!Number.isInteger(command.minutes) || command.minutes < 0)
+      )
+        throw new Error("请填写非负整数分钟");
+      if (command.reason === "老师缺席" && command.deduct === true)
+        throw new Error("老师缺席不能扣课");
+      const networkOutcome = command.reason.includes("网络") && command.deduct !== undefined
+        ? (command.deduct ? ("正常完课" as const) : ("取消" as const))
+        : undefined;
+      l.incident = {
+        minutes: command.minutes,
+        reason: command.reason,
+        note: command.note.trim(),
+        at: recordedAt,
+        operator: command.operator || "教务",
+        ...(networkOutcome ? { networkOutcome } : {}),
+      };
+      event("考勤核实", command.reason + " · " + command.note, l.studentId, l.teacherId);
       if (command.reason === "学员缺席" || command.reason === "老师缺席") {
         const person = command.reason === "老师缺席" ? "老师" : "学员";
         confirmAbsence(l, person);
         notifyAbsence(l, person, recordedAt);
+      } else if (command.deduct !== undefined && (command.reason === "老师迟到" || command.reason === "老师早退")) {
+        (l.attendanceFinal ??= {}).老师 = true;
+        l.attendance = command.reason;
+        l.teacherAttendance = [command.reason === "老师迟到" ? "迟到" : "早退"];
       }
-      l.autoSettlementPaused=true;
+      if (command.deduct !== undefined) {
+        deduct(l, command.deduct, command.deduct ? command.units : undefined);
+        rememberLessonPay(data, l, recordedAt);
+        if (l.status === "待确认") {
+          l.status = "已完成";
+          const s = student(l.studentId);
+          if (s.status === "待排课") s.status = "在读";
+          s.lastLesson = l.date;
+        }
+        message = command.deduct
+          ? "课程异常已登记并完成扣课处理"
+          : "课程异常已登记，本节不扣课时";
+      } else {
+        l.autoSettlementPaused = true;
+      }
       break;
     }
     case "lesson.notice": {
@@ -1911,7 +2017,9 @@ export function transition(
           l.studentAttendance = ["缺席"];
           notifyAbsence(l, "学员", recordedAt);
         }
-        l.note = command.reason;
+        if (command.operator !== "系统自动扣课") {
+          l.note = command.reason;
+        }
         const s = student(l.studentId);
         if (s.status === "待排课") s.status = "在读";
         s.lastLesson = l.date;
@@ -2480,23 +2588,6 @@ export function transition(
       parsedTeacher.data.teacherNumber = found?.teacherNumber || newTeacherNumber(data.teachers);
       if (found) Object.assign(found, parsedTeacher.data);
       else data.teachers.push(parsedTeacher.data);
-      for (const l of data.lessons.filter(
-        (l) =>
-          l.teacherId === command.teacher.id &&
-          l.date >= DEMO_TODAY &&
-          l.status === "未开始",
-      ))
-        l.conflict =
-          isAvailable(
-            data,
-            l.teacherId,
-            l.date,
-            l.time,
-            l.duration,
-            l.studentId,
-            l.id,
-            false,
-          ).length > 0;
       const afterSchedule = JSON.stringify([
         parsedTeacher.data.availability,
         parsedTeacher.data.availabilityFrom,
@@ -2504,6 +2595,25 @@ export function transition(
         parsedTeacher.data.pendingSchedule,
       ]);
       if (beforeSchedule && beforeSchedule !== afterSchedule) {
+        for (const l of data.lessons.filter(
+          (l) =>
+            l.teacherId === command.teacher.id &&
+            l.date >= DEMO_TODAY &&
+            l.status === "未开始",
+        )) {
+          l.conflict =
+            isAvailable(
+              data,
+              l.teacherId,
+              l.date,
+              l.time,
+              l.duration,
+              l.studentId,
+              l.id,
+              false,
+              true,
+            ).length > 0;
+        }
         const impacted = data.lessons.filter(
           (item) =>
             item.teacherId === command.teacher.id &&

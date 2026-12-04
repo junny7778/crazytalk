@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act as testAct, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter, RouterProvider, createMemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, RouterProvider, Routes, createMemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
@@ -13,6 +13,7 @@ import StudentDetail from "../pages/StudentDetail";
 import Teachers from "../pages/operations/Teachers";
 import Lessons from "../pages/operations/Lessons";
 import Schedule from "../pages/Schedule";
+import StudentCourses from "../components/StudentCourses";
 import { StudentLessonDrawer } from "../components/StudentLessonDrawer";
 import TeacherSchedule from "../components/TeacherSchedule";
 
@@ -231,5 +232,144 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
     const tempCells = screen.getAllByText("临时课");
     expect(tempCells.length).toBeGreaterThan(0);
     expect(screen.queryByText("固定课", { selector: "td .badge" })).toBeNull();
+  });
+
+  it("T4.2 学员课表点击操作列查看详情（时间列纯文本），并明确展示冲突原因", async () => {
+    const state = demoRepository.read();
+    const student = state.students.find((s) => s.ownerAccountId === "u2")!;
+    const tutor = state.teachers.find((t) => t.id === "t1")!;
+    tutor.availability = [{ day: 1, start: "10:00", end: "12:00" }];
+    const conflictLesson = {
+      id: "l-conflict-ui",
+      studentId: student.id,
+      teacherId: tutor.id,
+      date: "2026-11-09",
+      time: "19:00",
+      duration: 25,
+      kind: "固定课" as const,
+      status: "未开始" as const,
+      attendance: "正常" as const,
+      deducted: false,
+      sync: "已同步" as const,
+      syncReason: "",
+      material: student.material,
+      note: "",
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+      leaveFlag: false,
+      conflict: true,
+    };
+    state.lessons = [conflictLesson];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    mount(<StudentCourses student={student} onReschedule={() => {}} />, `/students/${student.id}?tab=courses`);
+    expect(screen.getByRole("columnheader", { name: "操作" })).toBeTruthy();
+    const timeCell = screen.getByText("2026-11-09 19:00");
+    expect(timeCell.tagName).toBe("TD");
+    expect(screen.getByText("超出老师可授时间")).toBeTruthy();
+    expect(screen.queryByText("时间冲突")).toBeNull();
+
+    const detailBtn = screen.getByRole("button", { name: /查看详情|查看课程 2026-11-09 19:00/ });
+    expect(detailBtn.textContent).toBe("查看详情");
+    await testAct(async () => {
+      fireEvent.click(detailBtn);
+    });
+    const dialog = screen.getByRole("dialog", { name: "课程详情" });
+    expect(within(dialog).getByText("超出老师可授时间")).toBeTruthy();
+    expect(within(dialog).getByText(/冲突说明：不在老师的可上课时间内/)).toBeTruthy();
+  });
+
+  it("T4.3 老师修改可上课时间填写未来生效日期时，仅提示生效日及之后受影响课程并允许二次确认保存", async () => {
+    const state = demoRepository.read();
+    const tutor = state.teachers.find((t) => t.id === "t1")!;
+    tutor.availability = [{ day: 1, start: "18:00", end: "21:00" }];
+    const student = state.students[0];
+    state.lessons = [
+      {
+        id: "l-before-eff",
+        studentId: student.id,
+        teacherId: tutor.id,
+        date: "2026-11-09",
+        time: "19:00",
+        duration: 25,
+        kind: "固定课",
+        status: "未开始",
+        attendance: "正常",
+        deducted: false,
+        sync: "已同步",
+        syncReason: "",
+        material: student.material,
+        note: "",
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        leaveFlag: false,
+        conflict: false,
+      },
+      {
+        id: "l-after-eff",
+        studentId: student.id,
+        teacherId: tutor.id,
+        date: "2026-11-16",
+        time: "19:00",
+        duration: 25,
+        kind: "固定课",
+        status: "未开始",
+        attendance: "正常",
+        deducted: false,
+        sync: "已同步",
+        syncReason: "",
+        material: student.material,
+        note: "",
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        leaveFlag: false,
+        conflict: false,
+      },
+    ];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    mount(
+      <Routes>
+        <Route path="/teachers/:id" element={<Teachers />} />
+      </Routes>,
+      `/teachers/${tutor.id}`,
+    );
+    // 填写未来生效日期 2026-11-16 并切换到「按星期填写」取消周一时段，仅 2026-11-16 课次受影响
+    const effectiveInput = screen.getByLabelText(/课表生效日期/) as HTMLInputElement;
+    await testAct(async () => {
+      fireEvent.change(effectiveInput, { target: { value: "2026-11-16" } });
+    });
+    const byDayBtn = screen.queryByRole("button", { name: "按星期填写" });
+    if (byDayBtn) {
+      await testAct(async () => {
+        fireEvent.click(byDayBtn);
+      });
+    }
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "周一", pressed: true }));
+    });
+    expect(screen.getByText(/调整后有 1 节已排课程超出常规时间/)).toBeTruthy();
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存可用时间" }));
+    });
+    const modal = await screen.findByRole("dialog");
+    expect(within(modal).getByText("2026-11-16 19:00")).toBeTruthy();
+    expect(within(modal).queryByText("2026-11-09 19:00")).toBeNull();
+    await testAct(async () => {
+      fireEvent.click(within(modal).getByRole("button", { name: "确认保存，保留现有课程" }));
+    });
+    await waitFor(() => {
+      const next = demoRepository.read();
+      expect(next.lessons.find((l) => l.id === "l-before-eff")?.conflict).toBe(false);
+      expect(next.lessons.find((l) => l.id === "l-after-eff")?.conflict).toBe(true);
+    });
   });
 });

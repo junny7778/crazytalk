@@ -142,8 +142,10 @@ describe("Teacher H5 Portal V2", () => {
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: /提交答案/ }));
     });
-    expect(screen.getByText("测验结果")).toBeTruthy();
-    expect(screen.getByText("100")).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByText("测验结果")).toBeTruthy();
+      expect(screen.getByText("100")).toBeTruthy();
+    });
     expect(demoRepository.read().trainingAttempts.some((a) => a.courseId === "tk-2" && a.passed)).toBe(true);
   });
 });

@@ -2,6 +2,13 @@ import { operationsNow } from "./clock";
 import { canSubmitLessonReport, type DemoState, type Lesson, type Report } from "./model";
 export const cancellationAttendanceConflict = "课程已取消，但最终考勤显示师生均已到堂，请核实本节实际上课结果";
 
+/**
+ * 代码开关：新排课程是否强制要求老师上传课后教材进度图后才允许自动完课及计薪。
+ * 当前老师端尚未正式上线，默认关闭（false），仅依据 ClassIn 回传考勤自动结课与计薪；
+ * 后续老师端上线启用强制传图时，改为 true 即可对此后新排课程生效，不影响历史已完结课程。
+ */
+export const DEFAULT_REQUIRE_POST_CLASS_PHOTO = false;
+
 export function lessonPayPeriod(date: string): string {
   return `${date.slice(0, 7)}-${Number(date.slice(8, 10)) <= 15 ? 1 : 2}`;
 }
@@ -181,6 +188,62 @@ export function attendanceLabels(lesson: Lesson): string[] {
       .map((tag) => (tag === "待核实" ? tag : `学员${tag}`)),
   ];
   return labels.length ? [...new Set(labels)] : ["正常"];
+}
+
+export function isAwaitingAttendanceReceipt(lesson: Lesson): boolean {
+  return (
+    lesson.status === "待确认" &&
+    lesson.attendance === "正常" &&
+    !lesson.classInAttendanceReceived &&
+    !lesson.teacherIn &&
+    !lesson.studentIn
+  );
+}
+
+export function pendingConfirmationReasons(
+  lesson: Lesson,
+  reports?: Report[],
+  studentCancelMinutes = 30,
+): string[] {
+  if (lesson.status !== "待确认") return [];
+  const reasons: string[] = [];
+  const labels = attendanceLabels(lesson);
+  const abnormalTags = labels.filter(
+    (tag) =>
+      tag !== "正常" &&
+      tag !== "无数据" &&
+      tag !== "账号待关联" &&
+      tag !== "待核实",
+  );
+  if (abnormalTags.length > 0) {
+    reasons.push(
+      `考勤存在异常（${abnormalTags.join("、")}），需人工核实并确认课时`,
+    );
+  }
+  if (lesson.attendance === "无数据") {
+    reasons.push("未收到 ClassIn 考勤数据，请核实本节上课情况");
+  } else if (!lesson.classInAttendanceReceived && abnormalTags.length === 0) {
+    reasons.push("尚未收到 ClassIn 课后考勤回传，收到正常考勤后将自动完课");
+  } else if (
+    lesson.classInAttendanceReceived &&
+    abnormalTags.length === 0 &&
+    labels.includes("待核实")
+  ) {
+    reasons.push("考勤数据不完整，需人工核实并确认课时");
+  }
+  if (lesson.classInAttendanceIssue) {
+    reasons.push(`考勤数据待核：${lesson.classInAttendanceIssue}`);
+  }
+  if (
+    requiresPostClassPhoto(lesson, studentCancelMinutes) &&
+    !hasPostClassPhoto(reports, lesson.id)
+  ) {
+    reasons.push("老师尚未上传课后教材进度截图，上传后将自动完课并计入薪资");
+  }
+  if (lesson.autoSettlementPaused && !lesson.incident && reasons.length === 0) {
+    reasons.push("此前已撤销本节课时确认，请重新核定课时结果");
+  }
+  return reasons;
 }
 
 export function hasFinalPayrollAttendance(lesson: Lesson) {

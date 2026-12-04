@@ -288,22 +288,43 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     );
 
     const picker = within(screen.getByRole("dialog", { name: "选择要取消的课程" }));
-    expect(picker.getByText(/3 小时内新购免扣权益剩余 1 \/ 1 次/)).toBeTruthy();
+    expect(picker.getByText("3 小时内免扣课时权益剩余 1 / 1 次（已免扣 0 次）")).toBeTruthy();
+    expect(picker.getByRole("heading", { name: "10月31日 周六" })).toBeTruthy();
+    expect(picker.getByRole("heading", { name: "11月5日 周四" })).toBeTruthy();
+    expect(picker.getAllByText("18:00").length).toBe(2);
+    expect(picker.getAllByText("Power Up 3").length).toBe(2);
     expect(picker.queryByText(/3h 内|提前 ≥3h|需扣课时/)).toBeNull();
     const cards = picker.getAllByRole("button", { name: /T\. Carol/ });
     expect(cards).toHaveLength(2);
+    expect(cards[0].textContent).toContain("T. Carol");
 
     fireEvent.click(cards[0]);
     const formWithin = within(screen.getByRole("dialog", { name: "取消课程" }));
-    expect(formWithin.getByText(/课前 3 小时内请假/)).toBeTruthy();
-    expect(formWithin.getByText(/使用 1 次新购免扣权益/)).toBeTruthy();
+    const infoCard = within(
+      formWithin.getByRole("heading", { name: "课程信息" }).closest(".sc-cancel-summary-card")! as HTMLElement,
+    );
+    expect(infoCard.getByText("学员")).toBeTruthy();
+    expect(infoCard.getByText("上课时间")).toBeTruthy();
+    expect(infoCard.getByText("教学老师")).toBeTruthy();
+    expect(infoCard.getByText("课程教材")).toBeTruthy();
+    expect(infoCard.getByText("课程类型")).toBeTruthy();
+    expect(infoCard.getByText("课程时长")).toBeTruthy();
+    expect(formWithin.getByText(/课前 3 小时内取消 · 默认扣除 1 课时/)).toBeTruthy();
+    expect(formWithin.getByText(/免扣课时权益剩余 1 \/ 1 次（已免扣 0 次）/)).toBeTruthy();
+    expect(formWithin.queryByText(/教务组长特批免扣课时/)).toBeNull();
 
     fireEvent.change(formWithin.getByLabelText("实际取消时间"), {
       target: { value: "2026-10-31T16:30" },
     });
-    fireEvent.click(formWithin.getByRole("radio", { name: /使用 1 次新购免扣权益/ }));
+    const useWaiverCheckbox = formWithin.getByRole("checkbox", {
+      name: /使用 1 次免扣课时权益/,
+    });
+    expect(useWaiverCheckbox.closest(".sc-entitlement-card")?.className).toContain(
+      "is-within",
+    );
+    fireEvent.click(useWaiverCheckbox);
     expect(formWithin.getByText("预计扣除 0 课时")).toBeTruthy();
-    expect(formWithin.getByText("使用新购免扣权益")).toBeTruthy();
+    expect(formWithin.getByText("使用免扣权益")).toBeTruthy();
 
     fireEvent.click(formWithin.getByRole("button", { name: "更换课程" }));
     const pickerAgain = within(screen.getByRole("dialog", { name: "选择要取消的课程" }));
@@ -312,8 +333,10 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     fireEvent.change(formOver.getByLabelText("实际取消时间"), {
       target: { value: "2026-11-05T14:00" },
     });
-    expect(formOver.getByText(/提前 3 小时以上请假 · 不扣学员课时/)).toBeTruthy();
-    expect(formOver.queryByRole("radiogroup")).toBeNull();
+    const overTitle = formOver.getByText(/提前 3 小时以上取消 · 不扣学员课时/);
+    expect(overTitle.closest(".sc-entitlement-card")?.className).toContain("is-free");
+    expect(formOver.queryByText(/课前 4 小时/)).toBeNull();
+    expect(formOver.queryByRole("checkbox")).toBeNull();
 
     data.lessons.push({
       ...base,
@@ -349,9 +372,12 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     fireEvent.change(opsForm.getByLabelText("实际取消时间"), {
       target: { value: "2026-10-31T17:40" },
     });
-    expect(opsForm.getByText(/新购免扣权益已用完/)).toBeTruthy();
-    expect(opsForm.getByText(/请联系教务组长或管理员操作/)).toBeTruthy();
-    expect(opsForm.queryByRole("radio", { name: /教务组长特批免扣/ })).toBeNull();
+    const exhaustedTitle = opsForm.getByText(/课前 3 小时内取消 · 免扣课时权益已用完/);
+    expect(exhaustedTitle.closest(".sc-entitlement-card")?.className).toContain(
+      "is-exhausted",
+    );
+    expect(opsForm.getByText(/如需特批免扣，请联系教务组长或管理员操作/)).toBeTruthy();
+    expect(opsForm.queryByRole("checkbox", { name: /教务组长特批免扣/ })).toBeNull();
 
     hasExtraWaive = true;
     rerender(
@@ -369,8 +395,68 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
       </QueryClientProvider>,
     );
     const leadForm = within(screen.getByRole("dialog", { name: "取消课程" }));
-    fireEvent.click(leadForm.getByRole("radio", { name: /教务组长特批免扣课时/ }));
+    fireEvent.click(leadForm.getByRole("checkbox", { name: /教务组长特批免扣课时/ }));
     expect(leadForm.getByText("组长特批免扣")).toBeTruthy();
-    expect(leadForm.getByText(/课前 30 分钟内取消，NP 老师与 SO 仍按 50% 计薪/)).toBeTruthy();
+    expect(
+      leadForm.getByText("当前时段取消，老师与 SO 仍按 50% 计薪，平台承担成本。"),
+    ).toBeTruthy();
+
+    data.lessons.push(
+      {
+        ...base,
+        id: "override-1",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-10-30",
+        time: "19:00",
+        status: "已取消",
+        cancellation: {
+          kind: "学员请假",
+          responsibility: "学员",
+          at: "2026-10-30T18:00:00+08:00",
+          waived: true,
+          waiverType: "leader_override",
+        },
+      },
+      {
+        ...base,
+        id: "override-2",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-10-30",
+        time: "20:00",
+        status: "已取消",
+        cancellation: {
+          kind: "学员请假",
+          responsibility: "学员",
+          at: "2026-10-30T19:00:00+08:00",
+          waived: true,
+          waiverType: "leader_override",
+        },
+      },
+    );
+    rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <MemoryRouter>
+            <StudentLessonDrawer
+              lessonId={null}
+              studentId={student.id}
+              candidateLessonIds={["pick-within", "pick-over"]}
+              cancelDirectly
+              onClose={vi.fn()}
+            />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    );
+    const pickerWithOverrides = within(
+      screen.getByRole("dialog", { name: "选择要取消的课程" }),
+    );
+    expect(
+      pickerWithOverrides.getByText(
+        "3 小时内免扣课时权益剩余 0 / 1 次（累计已免扣 3 次，含组长特批 2 次）",
+      ),
+    ).toBeTruthy();
   });
 });

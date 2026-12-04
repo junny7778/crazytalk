@@ -567,31 +567,40 @@ export default function Teachers() {
   });
   const availabilityValue: AvailabilityValue = availabilityDraft ||
     teacher || { availability: [], availabilityFrom: "", availabilityNote: "" };
-  function affectedLessons(candidate: Teacher) {
+  function affectedLessons(candidate: Teacher, effectiveDate?: string) {
     const current = data.teachers.find((item) => item.id === candidate.id);
-    if (
-      !current ||
-      (JSON.stringify(current.availability) ===
-        JSON.stringify(candidate.availability) &&
-        current.availabilityFrom === candidate.availabilityFrom)
-    )
-      return [];
+    if (!current) return [];
+    const availabilityChanged =
+      JSON.stringify(current.availability) !==
+        JSON.stringify(candidate.availability) ||
+      current.availabilityFrom !== candidate.availabilityFrom;
+    if (!availabilityChanged && !effectiveDate) return [];
+    const referenceToday = businessMode() ? configureBusinessClock() : DEMO_TODAY;
+    const simulated: Teacher =
+      effectiveDate && effectiveDate > referenceToday
+        ? {
+            ...current,
+            pendingSchedule: { effectiveDate, slots: candidate.availability },
+          }
+        : candidate;
     return data.lessons.filter(
       (lesson) =>
         lesson.teacherId === candidate.id &&
         lesson.date >= DEMO_TODAY &&
         lesson.status === "未开始" &&
         isRegularTime(current, lesson.date, lesson.time, lesson.duration) &&
-        !isRegularTime(candidate, lesson.date, lesson.time, lesson.duration),
+        !isRegularTime(simulated, lesson.date, lesson.time, lesson.duration),
     );
   }
   const availabilityCandidate: Teacher | null = teacher
     ? { ...teacher, ...availabilityValue, availabilitySource: "entered" }
     : null;
   const affectedByAvailability = availabilityCandidate
-    ? affectedLessons(availabilityCandidate)
+    ? affectedLessons(availabilityCandidate, scheduleEffectiveDate || undefined)
     : [];
-  const pendingAffected = pendingTeacher ? affectedLessons(pendingTeacher) : [];
+  const pendingAffected = pendingTeacher
+    ? affectedLessons(pendingTeacher, scheduleEffectiveDate || undefined)
+    : [];
   async function persistTeacher(candidate: Teacher, effectiveDate?: string) {
     const onSaved = () => {
       setAvailabilityDraft(null);
@@ -651,7 +660,7 @@ export default function Teachers() {
     }
   }
   function saveTeacher(candidate: Teacher, effectiveDate?: string) {
-    if (affectedLessons(candidate).length) setPendingTeacher(candidate);
+    if (affectedLessons(candidate, effectiveDate).length) setPendingTeacher(candidate);
     else persistTeacher(candidate, effectiveDate);
   }
   function saveAvailability() {

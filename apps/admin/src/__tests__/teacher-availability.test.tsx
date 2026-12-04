@@ -666,7 +666,7 @@ describe("教师常规可用时间表单", () => {
     );
     expect(screen.getByText(/contact your TM/i)).toBeTruthy();
     expect(screen.getByText("Monday")).toBeTruthy();
-    expect(screen.getAllByText("10:00–18:00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText(/10:00\s*–\s*18:00/).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole("button", { name: /Save availability/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Request leave/i })).toBeNull();
   });

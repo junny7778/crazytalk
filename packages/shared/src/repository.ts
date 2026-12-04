@@ -22,7 +22,7 @@ import {
   DEMO_TODAY,
 } from "./model";
 import { createSeed } from "./seed";
-import { transition } from "./domain";
+import { migrateDemoLessonConflicts, transition } from "./domain";
 import { migrateStudentIds, resolveStudentCommand } from "./studentIds";
 const storageKey = "crazytalk-demo-standard-v1";
 export const STUDENT_ID_BACKUP_KEY = `${storageKey}:before-student-id-v2`;
@@ -91,6 +91,25 @@ function updateStoredCopy(data: DemoState) {
   return changed;
 }
 
+const autoSettlementNoteBatch = "auto-settlement-note-cleanup-v1";
+const autoSettlementNotes = new Set([
+  "双方考勤正常，按核定课时扣课。",
+  "课程已结束且双方考勤正常，按预设课时自动扣课",
+]);
+
+function cleanupAutoSettlementNotes(data: DemoState): boolean {
+  if (data.importedBatches?.includes(autoSettlementNoteBatch)) return false;
+  let changed = false;
+  for (const lesson of data.lessons) {
+    if (autoSettlementNotes.has(lesson.note)) {
+      lesson.note = "";
+      changed = true;
+    }
+  }
+  (data.importedBatches ??= []).push(autoSettlementNoteBatch);
+  return changed || true;
+}
+
 function read(): DemoState {
   if (memory) return memory;
   if (typeof localStorage !== "undefined") {
@@ -135,6 +154,10 @@ function read(): DemoState {
           upgraded ||= teamsUpdated;
           const teacherTeamsUpdated = migrateTeacherTeams(memory);
           upgraded ||= teacherTeamsUpdated;
+          const conflictsCleaned = migrateDemoLessonConflicts(memory);
+          upgraded ||= conflictsCleaned;
+          const autoNotesCleaned = cleanupAutoSettlementNotes(memory);
+          upgraded ||= autoNotesCleaned;
           memory.catalog = catalog;
           upgraded = migrateTeamCatalog(memory) || upgraded;
           upgraded = migrateProjectChannels(memory) || upgraded;

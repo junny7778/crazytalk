@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { createSeed } from "./seed";
 import { autoSettleLessons } from "./autoLessonSettlement";
+import {
+  DEFAULT_REQUIRE_POST_CLASS_PHOTO,
+  isAwaitingAttendanceReceipt,
+  lessonAttendanceBlocker,
+  pendingConfirmationReasons,
+} from "./lessonAttendance";
 import { transition } from "./domain";
 import type { DemoState } from "./model";
 let data: DemoState;
@@ -23,12 +29,20 @@ beforeEach(() => {
 describe("正常课程自动扣课", () => {
   it("按配置扣课并记录流水，重复执行不重复扣除", () => {
     const lesson = data.lessons[0];
+    lesson.note = "";
     const student = data.students.find((s) => s.id === lesson.studentId)!;
     const result = autoSettleLessons(data, now);
     expect(result.lessons[0]).toMatchObject({
       status: "已完成",
       deducted: true,
       confirmedUnits: 1.5,
+      note: "",
+    });
+    expect(result.events[0]).toMatchObject({
+      type: "确认上课",
+      relatedType: "lesson",
+      relatedId: lesson.id,
+      operator: "系统自动扣课",
     });
     expect(result.students.find((s) => s.id === student.id)!.balance).toBe(
       student.balance - 1.5,
@@ -75,5 +89,181 @@ describe("正常课程自动扣课", () => {
       reason: "人工确认不扣",
     }).data;
     expect(autoSettleLessons(corrected, now)).toBe(corrected);
+  });
+
+  it("新排课默认不强制要求上传进度图，凭 ClassIn 正常考勤即可自动完课计薪", () => {
+    expect(DEFAULT_REQUIRE_POST_CLASS_PHOTO).toBe(false);
+    const teacher = data.teachers[0];
+    const student = data.students[0];
+    teacher.availability = Array.from({ length: 7 }, (_, day) => ({
+      day,
+      start: "08:00",
+      end: "22:00",
+    }));
+    teacher.availabilityFrom = "";
+    teacher.trained = true;
+    teacher.categories = ["少儿"];
+    teacher.classInUid ||= "880001";
+    const owner = data.accounts.find((a) => a.name === student.owner) ?? data.accounts.find((a) => a.roleId === "ops")!;
+    owner.classInUid ||= "770001";
+    student.ownerAccountId ||= owner.id;
+    data.classInAccounts = [
+      { id: "ca-auto-1", phone: student.phone, uid: "990001", studentIds: [student.id] },
+    ];
+    student.balance = 12;
+    data.orders = [];
+
+    const scheduled = transition(data, {
+      type: "lesson.schedule",
+      studentId: student.id,
+      teacherId: teacher.id,
+      slots: [{ date: "2026-11-05", time: "18:00" }],
+      duration: 25,
+      kind: "临时课",
+      material: student.material,
+      confirmedTeacher: true,
+    }).data;
+    const lesson = scheduled.lessons.find(
+      (l) => l.studentId === student.id && l.date === "2026-11-05" && l.time === "18:00" && l.status === "未开始",
+    )!;
+    expect(lesson.requiresScreenshot).toBe(false);
+    lesson.status = "待确认";
+    lesson.classInAttendanceReceived = true;
+    lesson.attendance = "正常";
+    lesson.teacherAttendance = ["正常"];
+    lesson.studentAttendance = ["正常"];
+
+    expect(lessonAttendanceBlocker(lesson, now, scheduled.reports)).toBeUndefined();
+    const settled = autoSettleLessons(scheduled, now);
+    expect(settled.lessons.find((l) => l.id === lesson.id)).toMatchObject({
+      status: "已完成",
+      deducted: true,
+    });
+  });
+
+  it("pendingConfirmationReasons 仅返回真实待确认原因，不包含账号待关联/课时不足/尚未结束", () => {
+    const lesson = { ...data.lessons[0], status: "待确认" as const };
+    // 1. 尚未收到 ClassIn 回传
+    delete lesson.classInAttendanceReceived;
+    expect(pendingConfirmationReasons(lesson)).toEqual([
+      "尚未收到 ClassIn 课后考勤回传，收到正常考勤后将自动完课",
+    ]);
+    // 2. 考勤异常（老师迟到）
+    lesson.classInAttendanceReceived = true;
+    lesson.attendance = "老师迟到";
+    lesson.teacherAttendance = ["迟到"];
+    lesson.studentAttendance = ["正常"];
+    expect(pendingConfirmationReasons(lesson)).toEqual([
+      "考勤存在异常（老师迟到），需人工核实并确认课时",
+    ]);
+    // 3. 撤销确认暂停自动扣课
+    lesson.attendance = "正常";
+    lesson.teacherAttendance = ["正常"];
+    lesson.autoSettlementPaused = true;
+    delete lesson.incident;
+    expect(pendingConfirmationReasons(lesson)).toEqual([
+      "此前已撤销本节课时确认，请重新核定课时结果",
+    ]);
+    // 4. 伪场景账号待关联不会输出
+    lesson.autoSettlementPaused = false;
+    lesson.attendance = "账号待关联";
+    expect(
+      pendingConfirmationReasons(lesson).join("\n"),
+    ).not.toMatch(/账号|课时不足|尚未结束/);
+
+    // 5. 刚下课尚未收到 ClassIn 回传（默认 attendance="正常" 且进出时间为空）不应误报“考勤存在异常（待核实）”
+    const unreceived = {
+      ...data.lessons[0],
+      status: "待确认" as const,
+      attendance: "正常" as const,
+      classInAttendanceReceived: undefined,
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+      teacherAttendance: undefined,
+      studentAttendance: undefined,
+    };
+    expect(isAwaitingAttendanceReceipt(unreceived)).toBe(true);
+    expect(pendingConfirmationReasons(unreceived)).toEqual([
+      "尚未收到 ClassIn 课后考勤回传，收到正常考勤后将自动完课",
+    ]);
+
+    // 6. 无数据时不应输出“待核实”
+    const noData = { ...unreceived, attendance: "无数据" as const };
+    expect(pendingConfirmationReasons(noData)).toEqual([
+      "未收到 ClassIn 考勤数据，请核实本节上课情况",
+    ]);
+
+    // 7. 已收到回传但缺少详细进出考勤时提示考勤数据不完整
+    const incomplete = {
+      ...unreceived,
+      classInAttendanceReceived: true,
+    };
+    expect(isAwaitingAttendanceReceipt(incomplete)).toBe(false);
+    expect(pendingConfirmationReasons(incomplete)).toEqual([
+      "考勤数据不完整，需人工核实并确认课时",
+    ]);
+  });
+
+  it("lesson.incident 支持一步完成异常处理与课时定论，老师缺席禁止扣课", () => {
+    const lesson = data.lessons[0];
+    const student = data.students.find((s) => s.id === lesson.studentId)!;
+    const before = student.balance;
+
+    // 老师缺席禁止扣课
+    expect(() =>
+      transition(data, {
+        type: "lesson.incident",
+        id: lesson.id,
+        reason: "老师缺席",
+        note: "未上线",
+        deduct: true,
+        units: 1,
+      }),
+    ).toThrow("老师缺席不能扣课");
+
+    // 学员网络故障选择不扣课时 -> 直接转为已完成且不扣课时
+    const waivedResult = transition(data, {
+      type: "lesson.incident",
+      id: lesson.id,
+      reason: "学员网络故障",
+      note: "掉线超过一半时长，协商不扣课时",
+      deduct: false,
+    }).data;
+    expect(waivedResult.lessons[0]).toMatchObject({
+      status: "已完成",
+      deducted: false,
+      incident: { reason: "学员网络故障", networkOutcome: "取消" },
+    });
+    expect(waivedResult.students.find((s) => s.id === student.id)!.balance).toBe(before);
+
+    // 新待确认课按学员缺席扣 1 课时 -> 一步扣课并转为已完成
+    const nextData = createSeed();
+    const target = {
+      ...nextData.lessons[0],
+      id: "incident-deduct-1",
+      status: "待确认" as const,
+      deducted: false,
+    };
+    nextData.lessons = [target];
+    const before2 = nextData.students.find((s) => s.id === target.studentId)!.balance;
+    const deductResult = transition(nextData, {
+      type: "lesson.incident",
+      id: target.id,
+      reason: "学员缺席",
+      note: "已通知家长并确认扣课",
+      deduct: true,
+      units: 1,
+    }).data;
+    expect(deductResult.lessons[0]).toMatchObject({
+      status: "已完成",
+      deducted: true,
+      confirmedUnits: 1,
+      absenceNotice: "已送达",
+    });
+    expect(deductResult.students.find((s) => s.id === target.studentId)!.balance).toBe(
+      before2 - 1,
+    );
   });
 });

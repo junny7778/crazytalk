@@ -928,7 +928,7 @@ export type Command = { operator?: string } & (
       intent: ScheduleIntent;
     }
   | {type:"slot.lock";manual?:boolean;studentId:string;slots:{teacherId:string;date:string;time:string}[];duration:number;expiresAt:string}
-  | {type:"lesson.incident";minutes?:number;id:string;reason:string;note:string}
+  | {type:"lesson.incident";minutes?:number;id:string;reason:string;note:string;deduct?:boolean;units?:number}
   | {type:"lesson.attendance";id:string;person:"学员"|"老师";result:"未到堂"|"到堂"|"缺席";at:string;operator?:string}
   | {type:"lesson.notice";id:string;sent:boolean;error:string}
   | HalfMonthCommand

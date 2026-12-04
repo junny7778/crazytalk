@@ -20,7 +20,10 @@ const hours = (
 ): AvailabilitySlot[] =>
   days.flatMap((day) => ranges.map(([start, end]) => ({ day, start, end })));
 const teacherAvailability: AvailabilitySlot[][] = [
-  hours([1, 2, 3, 4, 5, 6], [["10:00", "18:00"]]),
+  [
+    ...hours([1, 2, 3, 4, 5, 6], [["10:00", "18:00"], ["18:00", "21:00"]]),
+    ...hours([0], [["18:00", "21:00"]]),
+  ],
   [
     ...hours([3, 4, 5], [["18:00", "22:00"]]),
     ...hours([6, 0], [["10:00", "22:00"]]),

@@ -308,3 +308,9 @@ model TrainingAttempt {
   position Int
   data     Json
 }
+
+model StudentFeedback {
+  id       String @id
+  position Int
+  data     Json
+}

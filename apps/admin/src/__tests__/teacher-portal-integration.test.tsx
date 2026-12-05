@@ -140,4 +140,35 @@ describe("管理端与老师端联动集成测试", () => {
       demoRepository.read().trainingCourses.some((c) => c.title === "语音语调专项提升"),
     ).toBe(true);
   });
+
+  it("管理端学员课程与教材进度展示「学习情况反馈」面板，支持半月周期、字数与一键复制", async () => {
+    const state = demoRepository.read();
+    const sf = state.studentFeedbacks[0];
+    expect(sf).toBeTruthy();
+    const targetStudent = state.students.find((s) => s.id === sf.studentId)!;
+    expect(targetStudent).toBeTruthy();
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    renderWithProviders(<StudentCourses student={targetStudent} />);
+
+    // Title must be 「学习情况反馈」, not 「老师半月学员反馈」
+    expect(screen.getByRole("heading", { name: "学习情况反馈" })).toBeTruthy();
+    expect(screen.queryByText(/老师半月学员反馈/)).toBeNull();
+
+    // Verify seeded bi-monthly feedback sf-seed-1 metadata, text & word count
+    expect(screen.getByText("2026年10月（月末截止）")).toBeTruthy();
+    expect(screen.getByText("Oct 2026 (End)")).toBeTruthy();
+    expect(screen.getByText("104 words")).toBeTruthy();
+    expect(screen.getByText(/Li Muqing has shown consistent enthusiasm/)).toBeTruthy();
+
+    // Copy button works
+    fireEvent.click(screen.getByRole("button", { name: "复制反馈" }));
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(writeText.mock.calls[0][0]).toContain("Li Muqing has shown consistent enthusiasm");
+  });
 });

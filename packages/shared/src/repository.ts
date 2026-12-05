@@ -23,7 +23,8 @@ import {
 } from "./model";
 import { createSeed } from "./seed";
 import { migrateDemoLessonConflicts, transition } from "./domain";
-import { migrateStudentIds, resolveStudentCommand } from "./studentIds";
+import { migrateStudentIds, resolveStudentCommand, resolveStudentId } from "./studentIds";
+import { countFeedbackWords } from "./studentFeedback";
 const storageKey = "crazytalk-demo-standard-v1";
 export const STUDENT_ID_BACKUP_KEY = `${storageKey}:before-student-id-v2`;
 const storedFeedbackPresenceSchema = z.object({
@@ -276,6 +277,200 @@ function save(data: DemoState) {
     window.dispatchEvent(new Event("crazytalk-change"));
 }
 const standardDemoBatch = "standard-demo-october-2026";
+const teacherRichSamplesBatch = "teacher-portal-rich-samples-v1";
+
+function applyTeacherRichSamples(data: DemoState): boolean {
+  if (data.importedBatches?.includes(teacherRichSamplesBatch)) return false;
+  const tutor = data.teachers.find((item) => item.id === "t1") ?? data.teachers[0];
+  const resolveTargetStudentId = (legacyId: string, fallbackId: string) => {
+    const resolved = resolveStudentId(data, legacyId);
+    if (data.students.some((student) => student.id === resolved)) return resolved;
+    if (data.students.some((student) => student.id === fallbackId)) return fallbackId;
+    return "";
+  };
+
+  const sfSpecs = [
+    {
+      id: "sf-seed-1",
+      legacyId: "s8",
+      fallbackId: "10000008",
+      period: "2026-10-2",
+      cutoffLabel: "Oct 2026 (End)",
+      wordCount: 104,
+      at: `${DEMO_TODAY}T14:20:00+08:00`,
+      content:
+        "1. Overall Performance: Li Muqing has shown consistent enthusiasm and steady concentration throughout this bi-monthly cycle.\n\n2. Strengths and Progress: Her listening comprehension and classroom interaction improved noticeably. For example, during yesterday's Think 1 role-play, she answered spontaneously in full sentences: \"I visited my grandparents last Sunday and we cooked noodles together!\"\n\n3. Areas for Improvement: She occasionally drops past-tense endings when telling longer stories, such as saying \"walk\" instead of \"walked\" before self-correcting.\n\n4. Suggestions: Keep encouraging her to retell short picture stories aloud with her own words during our warm-up chats at the start of class.",
+    },
+    {
+      id: "sf-seed-3",
+      legacyId: "s8",
+      fallbackId: "10000008",
+      period: "2026-10-1",
+      cutoffLabel: "Oct 2026 (15th)",
+      at: "2026-10-15T15:10:00+08:00",
+      content:
+        "1. Overall Performance: Tang Shuyao demonstrated strong curiosity and focused listening across her Think 1 classes in early October.\n\n2. Strengths and Progress: Her descriptive speaking improved clearly. When comparing city and countryside pictures, she shared confidently: \"I prefer living near a park because the air feels fresher and quieter!\"\n\n3. Areas for Improvement: She sometimes pauses when choosing between present perfect and simple past phrases during spontaneous follow-up questions.\n\n4. Suggestions: Continue chatting briefly in English about interesting daily news or weekend trips at the start of class.",
+    },
+    {
+      id: "sf-seed-4",
+      legacyId: "s8",
+      fallbackId: "10000008",
+      period: "2026-09-2",
+      cutoffLabel: "Sep 2026 (End)",
+      at: "2026-09-30T17:40:00+08:00",
+      content:
+        "1. Overall Performance: Tang Shuyao adapted smoothly to our Think 1 discussion rhythm during late September and remained active in every dialogue.\n\n2. Strengths and Progress: Her listening recall sharpened noticeably. During our Unit 3 story recap, she summarized accurately: \"The two friends missed the early bus, so they walked across the bridge instead.\"\n\n3. Areas for Improvement: She occasionally omits articles before singular nouns when speaking at a faster pace.\n\n4. Suggestions: Keep giving her relaxed wait time during open-ended questions so she can build fuller answers naturally.",
+    },
+    {
+      id: "sf-seed-2",
+      legacyId: "s1",
+      fallbackId: "10000001",
+      period: "2026-10-1",
+      cutoffLabel: "Oct 2026 (15th)",
+      wordCount: 90,
+      at: "2026-10-15T16:10:00+08:00",
+      content:
+        "1. Overall Performance: Jayden stayed engaged and participated eagerly throughout every Power Up 3 lesson in early October.\n\n2. Strengths and Progress: His listening comprehension and speaking fluency grew noticeably. For example, during our travel map role-play, he asked naturally: \"How can we get to the science museum from the train station?\"\n\n3. Areas for Improvement: He occasionally mixes up past-tense verb forms when telling longer stories before quickly correcting himself.\n\n4. Suggestions: Keep encouraging him to share two or three full sentences about his favorite school activities during warm-up.",
+    },
+    {
+      id: "sf-seed-5",
+      legacyId: "s1",
+      fallbackId: "10000001",
+      period: "2026-09-2",
+      cutoffLabel: "Sep 2026 (End)",
+      at: "2026-09-29T19:20:00+08:00",
+      content:
+        "1. Overall Performance: Jayden maintained positive energy and cooperative focus across his late-September Power Up 3 lessons.\n\n2. Strengths and Progress: His phonics decoding and sentence building progressed well. For instance, while discussing outdoor sports, he smiled and said: \"My cousin taught me how to ride a bicycle in the park last Sunday!\"\n\n3. Areas for Improvement: He tends to use short phrases instead of joining ideas with linking words like \"because\" or \"then\" during story retells.\n\n4. Suggestions: Encourage him to describe one picture in class using two connected sentences during our warm-up conversation.",
+    },
+    {
+      id: "sf-seed-6",
+      legacyId: "s15",
+      fallbackId: "10000015",
+      period: "2026-10-2",
+      cutoffLabel: "Oct 2026 (End)",
+      at: `${DEMO_TODAY}T11:30:00+08:00`,
+      content:
+        "1. Overall Performance: Lu Mingxuan joined every Power Up Starter session cheerfully and kept steady attention throughout the late-October cycle.\n\n2. Strengths and Progress: His vocabulary recall and pronunciation improved clearly. During our animal flashcards game, he answered with a bright smile: \"The little brown monkey is climbing up the tall tree right now!\"\n\n3. Areas for Improvement: He occasionally needs a visual cue to switch from single-word replies to complete subject-verb sentences during fast warm-up questions.\n\n4. Suggestions: Keep pairing new action verbs with playful gestures during our live class warm-ups.",
+    },
+    {
+      id: "sf-seed-7",
+      legacyId: "s15",
+      fallbackId: "10000015",
+      period: "2026-10-1",
+      cutoffLabel: "Oct 2026 (15th)",
+      at: "2026-10-14T20:15:00+08:00",
+      content:
+        "1. Overall Performance: Lu Mingxuan showed warm enthusiasm and growing confidence throughout our early-October Power Up Starter lessons.\n\n2. Strengths and Progress: His listening response time became much quicker. When matching classroom objects, he clearly said: \"Look, I have two blue pencils and a green ruler inside my bag!\"\n\n3. Areas for Improvement: He sometimes mixes singular \"is\" and plural \"are\" when counting multiple classroom items aloud in conversation.\n\n4. Suggestions: Continue singing the unit rhythm chants together in class so complete sentence patterns become automatic and natural.",
+    },
+  ];
+
+  data.studentFeedbacks ??= [];
+  if (tutor) {
+    for (const spec of sfSpecs) {
+      const targetStudentId = resolveTargetStudentId(spec.legacyId, spec.fallbackId);
+      if (!targetStudentId) continue;
+      const exists = data.studentFeedbacks.some(
+        (item) =>
+          item.studentId === targetStudentId &&
+          item.teacherId === tutor.id &&
+          item.period === spec.period,
+      );
+      if (!exists) {
+        data.studentFeedbacks.push({
+          id: spec.id,
+          studentId: targetStudentId,
+          teacherId: tutor.id,
+          tutorName: tutor.name,
+          office: tutor.so,
+          period: spec.period,
+          cutoffLabel: spec.cutoffLabel,
+          content: spec.content,
+          wordCount: spec.wordCount ?? countFeedbackWords(spec.content),
+          submittedAt: spec.at,
+          updatedAt: spec.at,
+        });
+      }
+    }
+  }
+
+  const reportSpecs = [
+    {
+      id: "rep-seed-1",
+      lessonId: "l1",
+      from: "Unit 3 / P28",
+      to: "Unit 3 / P32",
+      comment: "Jayden spoke in full sentences and mastered the new travel vocabulary smoothly.",
+      screenshot: "/textbooks/book-0-1.jpg",
+    },
+    {
+      id: "rep-seed-2",
+      lessonId: "l14",
+      from: "Unit 3 / P32",
+      to: "Unit 3 / P36",
+      comment: "Great reading comprehension and clear phonics decoding on Unit 3 story pages.",
+      screenshot: "/textbooks/book-0-0.jpg",
+    },
+    {
+      id: "rep-seed-3",
+      lessonId: "l7",
+      from: "Unit 4 / P40",
+      to: "Unit 4 / P44",
+      comment: "Nancy answered comprehension follow-ups with strong logic and rich examples.",
+      screenshot: "/textbooks/book-1-1.jpg",
+    },
+    {
+      id: "rep-seed-4",
+      lessonId: "l20",
+      from: "Unit 4 / P44",
+      to: "Unit 4 / P48",
+      comment: "Completed Unit 4 reading and role-play discussion fluently.",
+      screenshot: "/textbooks/book-1-0.jpg",
+    },
+    {
+      id: "rep-seed-5",
+      lessonId: "l13",
+      from: "Unit 2 / P18",
+      to: "Unit 2 / P22",
+      comment: "Oliver recognized all Unit 2 phonics words and read the dialogue aloud happily.",
+      screenshot: "/textbooks/book-2-0.jpg",
+    },
+  ];
+
+  for (const spec of reportSpecs) {
+    const completedLesson = data.lessons.find(
+      (item) =>
+        item.id === spec.lessonId &&
+        item.status === "已完成" &&
+        item.teacherId === (tutor?.id ?? "t1"),
+    );
+    if (!completedLesson) continue;
+    const exists = data.reports.some(
+      (item) => item.lessonId === completedLesson.id,
+    );
+    if (!exists) {
+      const stamp = `${completedLesson.date}T${completedLesson.teacherOut || "20:05"}:00+08:00`;
+      data.reports.push({
+        id: spec.id,
+        lessonId: completedLesson.id,
+        studentId: completedLesson.studentId,
+        teacherId: completedLesson.teacherId,
+        date: completedLesson.date,
+        material: completedLesson.material,
+        from: spec.from,
+        to: spec.to,
+        rating: 5,
+        comment: spec.comment,
+        suggestedLevel: "",
+        screenshot: spec.screenshot,
+        recordedAt: stamp,
+        updatedAt: stamp,
+      });
+    }
+  }
+
+  (data.importedBatches ??= []).push(teacherRichSamplesBatch);
+  return true;
+}
 
 function buildStandardDemo(base: DemoState) {
   const data = withDemoSchedulingSamples(withErikaSamples(base));
@@ -290,14 +485,23 @@ function buildStandardDemo(base: DemoState) {
   }
   const result = finalizeDemoLessonHistory(withDemoPayrollSamples(data));
   (result.importedBatches ??= []).push(standardDemoBatch);
+  applyTeacherRichSamples(result);
   return result;
 }
 
 export const demoRepository = {
   read,
   initializeDemoSamples() {
-    const before = read();
-    if (!before.importedBatches?.includes(standardDemoBatch)) save(buildStandardDemo(before));
+    let current = read();
+    let changed = false;
+    if (!current.importedBatches?.includes(standardDemoBatch)) {
+      current = buildStandardDemo(current);
+      changed = true;
+    }
+    if (applyTeacherRichSamples(current)) {
+      changed = true;
+    }
+    if (changed) save(current);
   },
   restoreStandardDemo() {
     save(buildStandardDemo(createDemoBase()));

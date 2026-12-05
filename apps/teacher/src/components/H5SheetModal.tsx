@@ -1,6 +1,7 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useTeacherPortal } from "../context/TeacherContext";
+import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 
 export function H5SheetModal({
   open,
@@ -14,6 +15,9 @@ export function H5SheetModal({
   children: ReactNode;
 }) {
   const { t } = useTeacherPortal();
+  const modalRef = useRef<HTMLElement | null>(null);
+
+  useBodyScrollLock(open, modalRef);
 
   useEffect(() => {
     if (!open) return;
@@ -34,6 +38,7 @@ export function H5SheetModal({
       }}
     >
       <section
+        ref={modalRef}
         className="th5-modal"
         role="dialog"
         aria-modal="true"

@@ -140,15 +140,14 @@ export function TodayPage() {
                   className="th5-studentLine"
                   onClick={() => {
                     setPendingOpen(false);
-                    go(`/lessons/${lesson.id}/close`);
+                    go(`/lessons/${lesson.id}`);
                   }}
                 >
                   <Avatar name={student?.name || lesson.studentId} size={36} />
                   <div className="th5-grow">
-                    <h3>{lesson.material}</h3>
+                    <h3>{student?.name || lesson.studentId}</h3>
                     <small className="th5-muted">
-                      {student?.name || lesson.studentId} · {dateLabel}{" "}
-                      {lesson.time}
+                      {lesson.material} · {dateLabel} {lesson.time}
                     </small>
                   </div>
                   <ChevronRight size={16} />

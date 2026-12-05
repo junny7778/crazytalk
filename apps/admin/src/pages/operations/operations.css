@@ -24,7 +24,7 @@
 .ops-side-tabs button.active {
   background: var(--ct-brand-50);
   color: var(--ct-brand-700);
-  font-weight: 600;
+  font-weight: 500;
 }
 .ops-permissions {
   display: grid;
@@ -592,7 +592,7 @@
 }
 .teacher-photo-upload-content strong {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .teacher-photo-upload-content small {
   color: var(--ct-gray-500);
@@ -1166,7 +1166,7 @@ th.payroll-num { text-align: left; }
   background: transparent;
   color: var(--ct-brand-600);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
 }
@@ -1246,7 +1246,7 @@ th.payroll-num { text-align: left; }
 }
 .payroll-group-row td {
   background: var(--ct-gray-50);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ct-gray-800);
   border-top: 1px solid var(--ct-gray-200);
   border-bottom: 1px solid var(--ct-gray-200);
@@ -1273,7 +1273,7 @@ th.payroll-num { text-align: left; }
 .payroll-direction-toggle { display: flex; gap: 8px; }
 .payroll-rate-group-row td {
   background: var(--ct-gray-50);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .teacher-tag-library-toolbar .ct-select-trigger {
@@ -1301,7 +1301,7 @@ th.payroll-num { text-align: left; }
 }
 .teacher-tag-table .teacher-tag {
   display: inline-block;
-  font-weight: 600;
+  font-weight: 400;
 }
 .teacher-tag-table .teacher-tag-category {
   padding-top: 14px;
@@ -1310,7 +1310,7 @@ th.payroll-num { text-align: left; }
   border-radius: 0;
   background: transparent;
   vertical-align: top;
-  font-weight: 600;
+  font-weight: 500;
 }
 .teacher-tag-table td:nth-last-child(-n + 2) {
   white-space: nowrap;

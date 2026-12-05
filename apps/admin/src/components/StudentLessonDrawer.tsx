@@ -1381,7 +1381,7 @@ export function StudentLessonDrawer({
                     )}
                   </div>
                 ) : (
-                  <p className="muted">尚未提交本节教材进度</p>
+                  <p className="muted">尚未上传本节教材进度图</p>
                 )}
               </section>
               <section className="sc-detail-section">

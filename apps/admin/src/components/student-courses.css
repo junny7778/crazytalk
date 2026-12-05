@@ -349,7 +349,7 @@
 }
 .sc-progress-heading {
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   margin: 0 0 12px;
 }
 .sc-progress-summary {
@@ -393,7 +393,7 @@
 }
 .sc-cancel-banner-body strong {
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 400;
 }
 .sc-cancel-banner-body p {
   margin: 0;
@@ -418,12 +418,12 @@
 .sc-cancel-date-head h4 {
   margin: 0;
   font-size: 15px;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--ct-gray-900);
 }
 .sc-cancel-date-head small {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--ct-gray-500);
 }
 .sc-cancel-timeline {
@@ -552,7 +552,7 @@
 }
 .sc-cancel-tl-teacher-name {
   font-size: 16px;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--ct-gray-900);
   line-height: 1.3;
   overflow-wrap: anywhere;
@@ -563,7 +563,7 @@
   padding: 3px 9px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 400;
   white-space: nowrap;
   flex-shrink: 0;
   background: var(--ct-white);
@@ -628,7 +628,7 @@
 .sc-cancel-summary-head h3 {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--ct-gray-900);
 }
 .sc-detail-badges {
@@ -708,7 +708,7 @@
 .sc-detail-section > h3 {
   margin: 0;
   font-size: 14px;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--ct-gray-900);
 }
 .sc-detail-section > p {
@@ -787,7 +787,7 @@
 }
 .sc-change-title strong {
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 400;
   color: var(--ct-gray-900);
 }
 .sc-change-tag {
@@ -796,7 +796,7 @@
   padding: 1px 7px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 500;
+  font-weight: 400;
   line-height: 1.5;
 }
 .sc-change-tag.is-success {
@@ -852,7 +852,7 @@
 .sc-cancel-summary-grid dd {
   margin: 0;
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--ct-gray-900);
   overflow-wrap: anywhere;
 }
@@ -996,7 +996,7 @@
 }
 .sc-cancel-charge-summary small {
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--ct-gray-700);
 }
 .sc-cancel-footer-actions {

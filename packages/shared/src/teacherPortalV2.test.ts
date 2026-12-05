@@ -13,6 +13,7 @@ import {
 } from "./lessonAttendance";
 import { canAutoSettleLesson } from "./autoLessonSettlement";
 import { assertCommandAccess, scopeState } from "./access";
+import { applyHalfMonthCommand } from "./halfMonthPayroll";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -308,5 +309,142 @@ describe("老师端 V2 核心业务闭环", () => {
         answers: {},
       }),
     ).toThrow("本人");
+  });
+
+  it("半月学员反馈校验 80 词硬拦截、只读自动带入、同周期覆盖、权限边界与不阻断薪资确认", () => {
+    const base = createSeed();
+    const t1 = base.teachers[0];
+    const t2 = base.teachers[1];
+    const student = base.students[0];
+
+    // 1. < 80 words -> hard reject
+    expect(() =>
+      transition(base, {
+        type: "studentFeedback.save",
+        feedback: {
+          studentId: student.id,
+          teacherId: t1.id,
+          period: "2026-10-2",
+          content: "Only five words too short.",
+        },
+      }),
+    ).toThrow(/80/);
+
+    // 2. >= 80 words -> succeeds and populates read-only tutorName / office / cutoffLabel
+    const eightyTwo = Array.from({ length: 82 }, (_, i) => `word${i + 1}`).join(" ");
+    const savedOnce = transition(base, {
+      type: "studentFeedback.save",
+      feedback: {
+        studentId: student.id,
+        teacherId: t1.id,
+        period: "2026-10-2",
+        content: `  ${eightyTwo}  `,
+      },
+    }).data;
+    const created = savedOnce.studentFeedbacks.find(
+      (item) => item.teacherId === t1.id && item.studentId === student.id && item.period === "2026-10-2",
+    );
+    expect(created).toMatchObject({
+      tutorName: t1.name,
+      office: t1.so,
+      cutoffLabel: "Oct 2026 (End)",
+      wordCount: 82,
+    });
+
+    // 3. Re-saving the same (teacherId, studentId, period) updates/overwrites in place without duplicate
+    const ninety = Array.from({ length: 90 }, (_, i) => `term${i + 1}`).join(" ");
+    const savedTwice = transition(savedOnce, {
+      type: "studentFeedback.save",
+      feedback: {
+        studentId: student.id,
+        teacherId: t1.id,
+        period: "2026-10-2",
+        content: ninety,
+      },
+    }).data;
+    const matches = savedTwice.studentFeedbacks.filter(
+      (item) => item.teacherId === t1.id && item.studentId === student.id && item.period === "2026-10-2",
+    );
+    expect(matches).toHaveLength(1);
+    expect(matches[0].id).toBe(created!.id);
+    expect(matches[0].wordCount).toBe(90);
+
+    // 4. Permission boundary & scopeState isolation
+    savedTwice.accounts.push({
+      id: "acc-t2-sf",
+      name: t2.name,
+      phone: t2.phone,
+      roleId: "teacher",
+      scope: "本人",
+      enabled: true,
+    });
+    const t2Identity = {
+      accountId: "acc-t2-sf",
+      roleId: "teacher",
+      teacherId: t2.id,
+      name: t2.name,
+    };
+    const unrelatedStudent = {
+      ...student,
+      id: "s-unrelated",
+      name: "Unrelated Student",
+      teacherId: t1.id,
+    };
+    savedTwice.students.push(unrelatedStudent);
+
+    expect(() =>
+      assertCommandAccess(savedTwice, t2Identity, {
+        type: "studentFeedback.save",
+        feedback: {
+          studentId: student.id,
+          teacherId: t1.id,
+          period: "2026-10-2",
+          content: ninety,
+        },
+      }),
+    ).toThrow("本人");
+
+    expect(() =>
+      assertCommandAccess(savedTwice, t2Identity, {
+        type: "studentFeedback.save",
+        feedback: {
+          studentId: unrelatedStudent.id,
+          teacherId: t2.id,
+          period: "2026-10-2",
+          content: ninety,
+        },
+      }),
+    ).toThrow();
+
+    const scopedT2 = scopeState(savedTwice, t2Identity);
+    expect(scopedT2.studentFeedbacks.every((item) => item.teacherId === t2.id)).toBe(true);
+    expect(scopedT2.studentFeedbacks.some((item) => item.teacherId === t1.id)).toBe(false);
+
+    // 5. Missing bi-monthly student feedback MUST NOT block half-month payroll confirmation
+    const cleanPayState = createSeed();
+    const payTeacher = cleanPayState.teachers[0];
+    payTeacher.payMode = "NP";
+    payTeacher.rate = 180;
+    cleanPayState.officePayRates = { [payTeacher.so]: 60 };
+    cleanPayState.studentFeedbacks = [];
+    cleanPayState.lessons = [];
+    cleanPayState.feedback = [];
+    cleanPayState.actions = [];
+    cleanPayState.orders = [];
+    cleanPayState.credits = [];
+    applyHalfMonthCommand(
+      cleanPayState,
+      {
+        type: "halfPay.status",
+        teacherId: payTeacher.id,
+        period: "2026-10-1",
+        status: "已确认",
+      },
+      "2026-10-16T01:00:00+08:00",
+    );
+    const confirmed = cleanPayState.halfMonthPayroll?.find(
+      (item) => item.teacherId === payTeacher.id && item.period === "2026-10-1",
+    );
+    expect(confirmed?.status).toBe("已确认");
   });
 });

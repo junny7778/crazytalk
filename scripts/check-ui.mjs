@@ -26,6 +26,16 @@ for (const dir of ["apps/admin/src", "apps/teacher/src"])
       errors.push(`${path}: default palette`);
     if (/rounded-\[/.test(source)) errors.push(`${path}: arbitrary radius`);
   }
+for (const dir of ["packages/ui/src", "apps/admin/src", "apps/teacher/src"])
+  for (const path of await files(dir)) {
+    if (!/\.css$/.test(path)) continue;
+    const stripped = (await readFile(path, "utf8")).replace(/@font-face\s*\{[\s\S]*?\}/g, "");
+    for (const match of stripped.matchAll(/font-weight\s*:\s*([^;}\n]+)/gi)) {
+      const value = match[1].trim();
+      if (/^bold(?:er)?$/i.test(value) || (/^\d+$/.test(value) && Number(value) > 600))
+        errors.push(`${path}: font-weight ${value} exceeds 600`);
+    }
+  }
 async function locale(name) {
   const source = await readFile(`apps/teacher/src/locales/${name}.ts`, "utf8");
   const { outputText } = ts.transpileModule(source, {

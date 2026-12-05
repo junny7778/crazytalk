@@ -1,11 +1,22 @@
-import { useState } from "react";
-import { ArrowRight, BookOpen, Fingerprint } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowRight, BookOpen, Clock3, Fingerprint } from "lucide-react";
 import { useToast } from "@crazytalk/ui";
-import { addDays, DEMO_TODAY } from "@crazytalk/shared";
+import { checkInWindowStatus, DEMO_TODAY, operationsNow } from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
+
+function formatCountdown(remainingMs: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  return [hours, minutes, seconds]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
 
 export function CheckInCard() {
   const {
+    data,
     teacher,
     lessons,
     students,
@@ -16,9 +27,23 @@ export function CheckInCard() {
   } = useTeacherPortal();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  const [, setTick] = useState(0);
+
+  const nowMs = operationsNow();
+  const liveStatus = teacher
+    ? checkInWindowStatus(data, teacher.id, nowMs)
+    : checkInStatus;
+
+  useEffect(() => {
+    if (liveStatus.phase !== "not_open") return;
+    const timer = window.setInterval(() => {
+      setTick((value) => value + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [liveStatus.phase]);
 
   const firstLesson =
-    checkInStatus.firstLesson ??
+    liveStatus.firstLesson ??
     lessons.find((item) => item.date === DEMO_TODAY && item.status !== "已取消");
 
   const nextTodayLesson = lessons.find(
@@ -35,7 +60,7 @@ export function CheckInCard() {
       await act({
         type: "checkin.submit",
         teacherId: teacher.id,
-        date: checkInStatus.date,
+        date: liveStatus.date,
       });
       toast(t("checkInSuccess"));
     } catch (cause) {
@@ -53,41 +78,45 @@ export function CheckInCard() {
   }
 
   let variantClass = "";
+  let showClockArt = true;
   let headIcon = <Fingerprint size={17} />;
   let headTitle = t("checkInHeader");
   let flagText = t("checkInOpenFlag");
   let mainDisplay = firstLesson?.time || t("checkInDayOffFlag");
   let subTitle = "";
   let noteText = "";
+  let waitBarText = "";
   let ctaLabel = t("checkInBtn");
   let ctaActionClass = "";
   let ctaDisabled = false;
   let onCtaClick: () => void = () => go("/schedule");
 
-  if (checkInStatus.phase === "no_lesson") {
+  if (liveStatus.phase === "no_lesson") {
     variantClass = "quiet";
+    showClockArt = false;
     flagText = t("checkInDayOffFlag");
     mainDisplay = t("checkInNoLessonTitle");
     noteText = t("checkInNoLessonDesc");
     ctaLabel = t("viewScheduleBtn");
     onCtaClick = () => {
-      void addDays;
       go("/schedule");
     };
-  } else if (checkInStatus.phase === "not_open") {
-    variantClass = "";
+  } else if (liveStatus.phase === "not_open") {
+    variantClass = "waitinghero";
+    showClockArt = true;
     flagText = t("checkInNotOpenFlag");
-    noteText = checkInStatus.remainingMinutes
-      ? `${t("checkInOpensInPre")}${checkInStatus.remainingMinutes}${t("checkInOpensInPost")}`
-      : t("checkInNotOpenDesc");
-    ctaLabel = `${openClockText(firstLesson?.time)}${t("opensAtSuffix")}`;
-    ctaDisabled = true;
+    noteText = `${t("checkInOpensAtPre")}${openClockText(firstLesson?.time)}${t("checkInOpensAtPost")}`;
+    const remainingMs = liveStatus.openAtMs
+      ? Math.max(0, liveStatus.openAtMs - nowMs)
+      : (liveStatus.remainingMinutes ?? 0) * 60_000;
+    waitBarText = `${t("checkInCountdownPre")}${formatCountdown(remainingMs)}${t("checkInCountdownPost")}`;
   } else if (
-    checkInStatus.phase === "open" ||
-    checkInStatus.phase === "overdue_open"
+    liveStatus.phase === "open" ||
+    liveStatus.phase === "overdue_open"
   ) {
-    const isOverdue = checkInStatus.phase === "overdue_open";
+    const isOverdue = liveStatus.phase === "overdue_open";
     variantClass = isOverdue ? "warnhero" : "";
+    showClockArt = true;
     headTitle = isOverdue ? t("checkInOverdueHeader") : t("checkInHeader");
     flagText = isOverdue ? t("checkInOverdueFlag") : t("checkInOpenFlag");
     noteText = isOverdue ? t("checkInOverdueDesc") : t("checkInOpenDesc");
@@ -96,15 +125,17 @@ export function CheckInCard() {
       : isOverdue
         ? t("checkInLateBtn")
         : t("checkInBtn");
-    ctaActionClass = "checkAction";
+    ctaActionClass = isOverdue ? "warnAction" : "";
     ctaDisabled = busy;
     onCtaClick = () => {
       void handleCheckIn();
     };
-  } else if (checkInStatus.phase === "checked_in") {
+  } else if (liveStatus.phase === "checked_in") {
+    variantClass = "donehero";
+    showClockArt = false;
     headIcon = <BookOpen size={17} />;
     headTitle = t("nextLessonHeader");
-    const isLate = checkInStatus.record?.status === "late";
+    const isLate = liveStatus.record?.status === "late";
     flagText = isLate ? t("checkInLateBadge") : t("checkInDoneBadge");
     const targetLesson = nextUpcomingLesson ?? firstLesson;
     mainDisplay = targetLesson?.time || mainDisplay;
@@ -114,7 +145,7 @@ export function CheckInCard() {
     subTitle = targetLesson
       ? `${studentName} · ${targetLesson.material}`
       : "";
-    const clockTime = checkInStatus.record?.checkedInAt?.slice(11, 16) || "";
+    const clockTime = liveStatus.record?.checkedInAt?.slice(11, 16) || "";
     noteText = isLate
       ? `${clockTime ? `${clockTime} ` : ""}${t("checkInCheckedLateDesc")}${firstLesson?.time || ""}`
       : `${clockTime ? `${clockTime} ` : ""}${t("checkInCheckedOnTimeDesc")}`;
@@ -125,6 +156,7 @@ export function CheckInCard() {
     };
   } else {
     variantClass = "closedhero";
+    showClockArt = true;
     headTitle = t("checkInMissedHeader");
     flagText = t("checkInMissedFlag");
     noteText = t("checkInMissedDesc");
@@ -132,7 +164,7 @@ export function CheckInCard() {
     onCtaClick = () => go("/me/attendance");
   }
 
-  if (!subTitle && firstLesson && checkInStatus.phase !== "no_lesson") {
+  if (!subTitle && firstLesson && liveStatus.phase !== "no_lesson") {
     const firstStudent =
       students.find((s) => s.id === firstLesson.studentId)?.name || "";
     subTitle = `${t("firstLessonLabel")}${firstStudent} · ${firstLesson.material}`;
@@ -158,20 +190,31 @@ export function CheckInCard() {
         <p className="th5-infoText th5-heroNote">{noteText}</p>
       ) : null}
 
-      <div className="th5-clockart" aria-hidden="true">
-        <i />
-        <b />
-      </div>
+      {showClockArt ? (
+        <div className="th5-clockart" aria-hidden="true">
+          <i />
+          <b />
+        </div>
+      ) : null}
 
-      <button
-        type="button"
-        className={`th5-heroaction ${ctaActionClass}`}
-        disabled={ctaDisabled}
-        onClick={onCtaClick}
-      >
-        <span>{ctaLabel}</span>
-        <ArrowRight size={17} />
-      </button>
+      {waitBarText ? (
+        <div className="th5-hero-waitbar" role="status" aria-live="off">
+          <Clock3 size={16} aria-hidden="true" />
+          <span>{waitBarText}</span>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={`th5-heroaction ${ctaActionClass}`}
+          disabled={ctaDisabled}
+          onClick={onCtaClick}
+        >
+          <span>{ctaLabel}</span>
+          <span className="th5-heroaction-arrow" aria-hidden="true">
+            <ArrowRight size={12} strokeWidth={2.2} />
+          </span>
+        </button>
+      )}
     </section>
   );
 }

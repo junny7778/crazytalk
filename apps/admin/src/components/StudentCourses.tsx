@@ -1,6 +1,6 @@
 import { CourseViewSwitch, CourseWeekNavigation } from "./CourseCalendarControls";
 import { DatePicker } from "@crazytalk/ui";
-import { formatStudentProgress } from "@crazytalk/shared";
+import { formatCutoffOption, formatStudentProgress } from "@crazytalk/shared";
 import { useId, useMemo, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
@@ -784,9 +784,68 @@ export default function StudentCourses({
               </div>
             ) : (
               <p className="muted">
-                暂无逐节学习记录，老师提交课后进度后将显示在这里。
+                暂无逐节学习记录，老师提交下课打卡图片后将显示在这里。
               </p>
             )}
+          </Panel>
+          <Panel title="学习情况反馈">
+            {(() => {
+              const items = (data.studentFeedbacks ?? [])
+                .filter((sf) => sf.studentId === student.id)
+                .slice()
+                .sort(
+                  (a, b) =>
+                    b.period.localeCompare(a.period) ||
+                    b.updatedAt.localeCompare(a.updatedAt),
+                );
+              if (!items.length) {
+                return (
+                  <p className="muted">
+                    暂无老师提交的学习情况反馈，老师按半月周期提交后将展示在这里。
+                  </p>
+                );
+              }
+              return (
+                <div className="sc-progress-list">
+                  {items.map((sf) => (
+                    <article key={sf.id} className="inset" style={{ padding: 14 }}>
+                      <div className="row between wrap" style={{ marginBottom: 8 }}>
+                        <div className="row" style={{ gap: 8 }}>
+                          <Badge tone="info">
+                            {formatCutoffOption(sf.period, "zh")}
+                          </Badge>
+                          <Badge tone="neutral">{sf.cutoffLabel}</Badge>
+                          <strong>
+                            {sf.tutorName} · {sf.office}
+                          </strong>
+                        </div>
+                        <div className="row" style={{ gap: 8 }}>
+                          <span className="muted">{sf.wordCount} words</span>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => {
+                              void navigator.clipboard
+                                ?.writeText(sf.content)
+                                .catch(() => undefined);
+                              toast("已复制学习情况反馈");
+                            }}
+                          >
+                            复制反馈
+                          </Button>
+                        </div>
+                      </div>
+                      <p style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>
+                        {sf.content}
+                      </p>
+                      <small className="muted">
+                        提交于 {reportSubmittedAt(sf.updatedAt || sf.submittedAt)}
+                      </small>
+                    </article>
+                  ))}
+                </div>
+              );
+            })()}
           </Panel>
         </>
       )}

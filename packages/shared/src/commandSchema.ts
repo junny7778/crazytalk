@@ -470,6 +470,15 @@ export const commandSchema = z.discriminatedUnion("type", [
     teacherId: id,
     answers: z.record(z.string(), z.array(z.number().int().nonnegative())),
   }),
+  z.object({
+    type: z.literal("studentFeedback.save"),
+    feedback: z.object({
+      studentId: id,
+      teacherId: id,
+      period: text.regex(/^\d{4}-(0[1-9]|1[0-2])-[12]$/),
+      content: text,
+    }),
+  }),
 ]);
 
 export function parseCommand(input: unknown): Command {

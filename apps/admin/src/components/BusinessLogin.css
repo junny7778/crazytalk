@@ -34,7 +34,7 @@
 .business-login__intro h2 {
   font-size: clamp(24px, 2.35vw, 36px);
   line-height: 1.25;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .business-login__intro p,
@@ -69,7 +69,7 @@
 .business-login__content h1 {
   font-size: 30px;
   line-height: 1.3;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .business-login form {

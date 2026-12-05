@@ -13,6 +13,8 @@ export type { AvailabilityValue } from "./WeeklyAvailabilityEditor";
 import React, {
   createContext,
   useContext,
+  useEffect,
+  useRef,
   useState,
   type ReactNode,
   type ButtonHTMLAttributes,
@@ -22,6 +24,7 @@ import {
   X,
   Search,
   Check,
+  Info,
   AlertCircle,
   ArrowUpRight,
   Inbox,
@@ -119,8 +122,20 @@ export function defaultAvatarSource(name: string) {
   );
   return `/avatars/avatar-${((hash >>> 0) % 4) + 1}.webp`;
 }
-export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
-  const source = defaultAvatarSource(name);
+export function Avatar({
+  name,
+  src,
+  size = 36,
+}: {
+  name: string;
+  src?: string | null;
+  size?: number;
+}) {
+  const customSource = src?.trim() || "";
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const fallbackSource = defaultAvatarSource(name);
+  const source =
+    customSource && failedSrc !== customSource ? customSource : fallbackSource;
   return (
     <span
       className="avatar"
@@ -134,6 +149,11 @@ export function Avatar({ name, size = 36 }: { name: string; size?: number }) {
         height={size}
         loading="lazy"
         decoding="async"
+        onError={
+          customSource && source === customSource
+            ? () => setFailedSrc(customSource)
+            : undefined
+        }
       />
     </span>
   );
@@ -394,39 +414,118 @@ type Toast = {
   tone: "success" | "error" | "info" | "hint";
   undo?: () => void | Promise<void>;
   undoing?: boolean;
+  leaving?: boolean;
 };
+const MOBILE_TOAST_EXIT_MS = 220;
 const ToastContext = createContext<
   (
     message: string,
     options?: { tone?: Toast["tone"]; undo?: () => void | Promise<void> },
   ) => void
 >(() => {});
-export function ToastProvider({ children }: { children: ReactNode }) {
+export function ToastProvider({
+  children,
+  variant = "desktop",
+}: {
+  children: ReactNode;
+  variant?: "desktop" | "mobile";
+}) {
   const [items, setItems] = useState<Toast[]>([]);
+  const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>[]>>(new Map());
+  const isMobile = variant === "mobile";
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const group of timers.values()) {
+        for (const timer of group) clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  function clearToastTimers(id: number) {
+    const group = timersRef.current.get(id);
+    if (group) {
+      for (const timer of group) clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
+  }
+
+  function dismiss(id: number) {
+    clearToastTimers(id);
+    setItems((s) => s.filter((t) => t.id !== id));
+  }
+
   function show(
     message: string,
     options?: { tone?: Toast["tone"]; undo?: () => void | Promise<void> },
   ) {
     const id = Date.now() + Math.random();
-    setItems((s) => [
-      ...(options?.tone === "hint" ? s.filter((item) => item.tone !== "hint") : s),
-      { id, message, tone: options?.tone || "success", undo: options?.undo },
-    ]);
-    setTimeout(
-      () => setItems((s) => s.filter((t) => t.id !== id)),
-      options?.tone === "hint" ? 3200 : options?.undo ? 10000 : 4200,
+    const tone: Toast["tone"] = options?.tone || "success";
+    if (isMobile) {
+      for (const group of timersRef.current.values()) {
+        for (const timer of group) clearTimeout(timer);
+      }
+      timersRef.current.clear();
+      setItems([{ id, message, tone, undo: options?.undo, leaving: false }]);
+    } else {
+      setItems((s) => [
+        ...(tone === "hint" ? s.filter((item) => item.tone !== "hint") : s),
+        { id, message, tone, undo: options?.undo },
+      ]);
+    }
+    const duration = isMobile
+      ? options?.undo
+        ? 8000
+        : tone === "error"
+          ? 2800
+          : 2200
+      : tone === "hint"
+        ? 3200
+        : options?.undo
+          ? 10000
+          : 4200;
+    const group: ReturnType<typeof setTimeout>[] = [];
+    if (isMobile) {
+      const fadeDelay = Math.max(0, duration - MOBILE_TOAST_EXIT_MS);
+      group.push(
+        setTimeout(() => {
+          setItems((s) =>
+            s.map((t) => (t.id === id ? { ...t, leaving: true } : t)),
+          );
+        }, fadeDelay),
+      );
+    }
+    group.push(
+      setTimeout(() => {
+        timersRef.current.delete(id);
+        setItems((s) => s.filter((t) => t.id !== id));
+      }, duration),
     );
+    timersRef.current.set(id, group);
   }
+
+  const iconSize = isMobile ? 16 : 22;
+
   return (
     <ToastContext.Provider value={show}>
       {children}
-      <div className="toast-stack" aria-live="polite">
+      <div
+        className={`toast-stack${isMobile ? " toast-stack-mobile" : ""}`}
+        aria-live="polite"
+      >
         {items.map((item) => (
-          <div className={`toast toast-${item.tone}`} key={item.id}>
+          <div
+            className={`toast${isMobile ? " toast-mobile" : ""} toast-${item.tone}${isMobile && item.undo ? " toast-mobile-interactive" : ""}${isMobile && item.leaving ? " toast-mobile-out" : ""}`}
+            key={item.id}
+          >
             {item.tone === "error" ? (
-              <AlertCircle size={22} />
+              <AlertCircle size={iconSize} />
+            ) : isMobile && item.tone === "info" ? (
+              <Info size={iconSize} />
             ) : item.tone !== "hint" ? (
-              <Check size={22} />
+              <Check size={iconSize} />
             ) : null}
             <span>{item.message}</span>
             {item.undo && (
@@ -440,7 +539,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   );
                   try {
                     await item.undo?.();
-                    setItems((s) => s.filter((t) => t.id !== item.id));
+                    dismiss(item.id);
                   } catch (error) {
                     setItems((s) =>
                       s.map((t) =>
@@ -459,10 +558,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 撤销
               </button>
             )}
-            {item.tone !== "hint" && (
+            {!isMobile && item.tone !== "hint" && (
               <button
                 aria-label="关闭提示"
-                onClick={() => setItems((s) => s.filter((t) => t.id !== item.id))}
+                onClick={() => dismiss(item.id)}
               >
                 <X size={16} />
               </button>

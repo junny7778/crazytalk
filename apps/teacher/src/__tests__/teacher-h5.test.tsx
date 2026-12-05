@@ -5,9 +5,12 @@ import { act as testAct } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider } from "@crazytalk/shared/react";
-import { DEMO_TODAY, demoRepository } from "@crazytalk/shared";
-import { ToastProvider } from "@crazytalk/ui";
+import { DEMO_TODAY, demoRepository, feedbackPeriodForDate } from "@crazytalk/shared";
+import { useState, type ReactNode } from "react";
 import TeacherApp from "../App";
+import { H5SheetModal } from "../components/H5SheetModal";
+import { ImageLightbox } from "../components/ImageLightbox";
+import { TeacherPortalProvider } from "../context/TeacherContext";
 
 function mountTeacher(initialEntry = "/", inRouter = true) {
   const client = new QueryClient({
@@ -16,18 +19,46 @@ function mountTeacher(initialEntry = "/", inRouter = true) {
   return render(
     <QueryClientProvider client={client}>
       <DemoProvider>
-        <ToastProvider>
-          {inRouter ? (
-            <MemoryRouter initialEntries={[initialEntry]}>
-              <TeacherApp />
-            </MemoryRouter>
-          ) : (
+        {inRouter ? (
+          <MemoryRouter initialEntries={[initialEntry]}>
             <TeacherApp />
-          )}
-        </ToastProvider>
+          </MemoryRouter>
+        ) : (
+          <TeacherApp />
+        )}
       </DemoProvider>
     </QueryClientProvider>,
   );
+}
+
+function mountWithPortal(node: ReactNode) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <DemoProvider>
+        <MemoryRouter>
+          <TeacherPortalProvider basePath="">{node}</TeacherPortalProvider>
+        </MemoryRouter>
+      </DemoProvider>
+    </QueryClientProvider>,
+  );
+}
+
+function dispatchTouchEvent(
+  target: EventTarget,
+  type: "touchstart" | "touchmove",
+  clientX: number,
+  clientY: number,
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "touches", {
+    value: [{ clientX, clientY }],
+    configurable: true,
+  });
+  target.dispatchEvent(event);
+  return event;
 }
 
 beforeEach(() => {
@@ -48,6 +79,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   cleanup();
+  document.documentElement.style.overflow = "";
+  document.documentElement.style.overscrollBehavior = "";
+  document.body.style.overflow = "";
+  document.body.style.overscrollBehavior = "";
+  document.body.style.paddingRight = "";
 });
 
 describe("Teacher H5 Portal V2", () => {
@@ -147,5 +183,639 @@ describe("Teacher H5 Portal V2", () => {
       expect(screen.getByText("100")).toBeTruthy();
     });
     expect(demoRepository.read().trainingAttempts.some((a) => a.courseId === "tk-2" && a.passed)).toBe(true);
+  });
+
+  it("课程详情以学员为第一信息、集成下课打卡且无图片角标放大", async () => {
+    const state = demoRepository.read();
+    const targetLesson = state.lessons.find(
+      (l) =>
+        l.teacherId === "t1" &&
+        l.status === "待确认" &&
+        !state.reports.some((r) => r.lessonId === l.id && r.screenshot),
+    );
+    expect(targetLesson).toBeTruthy();
+    const student = state.students.find((s) => s.id === targetLesson!.studentId)!;
+
+    const view = mountTeacher(`/lessons/${targetLesson!.id}/close`);
+    // Redirected to integrated LessonDetailPage with Student hero card before textbook
+    const studentHeading = screen.getByRole("heading", { name: student.name });
+    const materialStrong = screen.getByText(targetLesson!.material);
+    expect(
+      Boolean(studentHeading.compareDocumentPosition(materialStrong) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true);
+
+    // Single check-out entry ("下课打卡"), no duplicate entries, no corner zoom badge
+    const checkOutBtn = screen.getByRole("button", { name: /下课打卡/ });
+    expect(checkOutBtn).toBeTruthy();
+    expect(screen.queryByText(/填写课后记录/)).toBeNull();
+    expect(view.container.querySelector(".th5-enlarge")).toBeNull();
+
+    // Upload a progress photo via PhotoUploader -> click 下课打卡 -> saves photo & shows direct zoom image
+    const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+    const mockFile = new File(["img"], "progress.png", { type: "image/png" });
+    vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (this: FileReader) {
+      Object.defineProperty(this, "result", { value: "data:image/png;base64,iVBORw0KGgo=", configurable: true });
+      this.onload?.(new ProgressEvent("load") as ProgressEvent<FileReader>);
+    });
+    await testAct(async () => {
+      fireEvent.change(fileInput, { target: { files: [mockFile] } });
+    });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /下课打卡/ }));
+    });
+    await waitFor(() => {
+      expect(demoRepository.read().reports.find((r) => r.lessonId === targetLesson!.id)?.screenshot).toBe(
+        "data:image/png;base64,iVBORw0KGgo=",
+      );
+    });
+    expect(view.container.querySelector(".th5-enlarge")).toBeNull();
+    expect(screen.getByRole("button", { name: /点击图片放大查看/ })).toBeTruthy();
+  });
+
+  it("学员页展示本期反馈进度与待反馈筛选，学员档案区分学员反馈与教学情况评价", async () => {
+    const currentPeriod = feedbackPeriodForDate(DEMO_TODAY);
+    const view = mountTeacher("/students");
+    expect(screen.getByText("本期学员反馈进度")).toBeTruthy();
+    const allCountBefore = view.container.querySelectorAll(".th5-studentrow").length;
+    expect(view.container.querySelectorAll(".th5-studentrow .th5-tag.good").length).toBe(1);
+
+    const pendingFilter = screen.getByRole("button", { name: /^待反馈\s*\(/ });
+    await testAct(async () => {
+      fireEvent.click(pendingFilter);
+    });
+
+    // Submitted student row must be filtered out under 待反馈
+    expect(view.container.querySelectorAll(".th5-studentrow .th5-tag.good").length).toBe(0);
+    expect(view.container.querySelectorAll(".th5-studentrow").length).toBe(allCountBefore - 1);
+
+    const state = demoRepository.read();
+    const submittedInPeriod = new Set(
+      state.studentFeedbacks.filter((sf) => sf.period === currentPeriod).map((sf) => sf.studentId),
+    );
+    const seededSubmitted = state.students.find((s) => submittedInPeriod.has(s.id));
+    expect(seededSubmitted).toBeTruthy();
+
+    view.unmount();
+    const profileView = mountTeacher(`/students/${seededSubmitted!.id}`);
+    expect(screen.getByRole("heading", { name: "学员反馈" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "教学情况评价" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "教学反馈" })).toBeNull();
+
+    const profileStudent =
+      state.students.find(
+        (s) =>
+          s.teacherId === "t1" &&
+          Boolean(s.personality || s.preferences || s.goal || s.foreignTeacherExperience),
+      ) ?? seededSubmitted!;
+    if (profileStudent.id !== seededSubmitted!.id) {
+      profileView.unmount();
+      mountTeacher(`/students/${profileStudent.id}`);
+    }
+    const progressHeading = screen.getByRole("heading", { name: "最新教材进度" });
+    const traitsHeading = screen.getByRole("heading", { name: "学情画像与教学偏好" });
+    expect(
+      Boolean(
+        progressHeading.compareDocumentPosition(traitsHeading) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+  });
+
+  it("半月学员反馈页自动带入只读老师/团队，拦截不足 80 词提交并保存有效反馈", async () => {
+    const state = demoRepository.read();
+    const currentPeriod = feedbackPeriodForDate(DEMO_TODAY);
+    const submittedIds = new Set(
+      state.studentFeedbacks.filter((sf) => sf.period === currentPeriod).map((sf) => sf.studentId),
+    );
+    const pendingStudent = state.students.find((s) => !submittedIds.has(s.id))!;
+    const teacher = state.teachers.find((t) => t.id === "t1")!;
+
+    const view = mountTeacher(`/students/${pendingStudent.id}/feedback`);
+    // Inline notice icon on first line & clean section headings with red asterisk for required fields
+    expect(view.container.querySelector(".th5-notice.th5-notice-inline")).toBeTruthy();
+    expect(view.container.querySelector(".th5-notice.th5-withicon")).toBeNull();
+    const sectionHeadings = Array.from(view.container.querySelectorAll(".th5-sectionhead h2"));
+    expect(sectionHeadings.map((h) => h.textContent)).toEqual([
+      "基础信息",
+      "截止周期*",
+      "学员反馈*",
+    ]);
+    expect(view.container.querySelectorAll(".th5-sectionhead .th5-req-mark")).toHaveLength(2);
+    // Unified feedback form card integrates 4-point guidelines + no-homework rule inside item 4 + textarea
+    const formCard = view.container.querySelector(".th5-fb-form-card");
+    expect(formCard).toBeTruthy();
+    expect(view.container.querySelector(".th5-guide-rule")).toBeNull();
+    expect(formCard!.querySelector(".th5-fb-guide-heading")?.textContent).toBe("填写要求");
+    expect(formCard!.textContent).toContain("请勿在建议中布置课后作业");
+    expect(formCard!.textContent).not.toContain("学员反馈正文");
+    expect(formCard!.querySelectorAll(".th5-fb-input-wrap .th5-formhint")).toHaveLength(0);
+    // Read-only teacher name and office rendered, no native dropdown
+    expect(screen.getByText(teacher.name)).toBeTruthy();
+    expect(screen.getByText(teacher.so)).toBeTruthy();
+    expect(screen.queryByRole("combobox")).toBeNull();
+
+    // Too short -> hard blocked with alert
+    const textarea = screen.getByRole("textbox") as HTMLTextAreaElement;
+    expect(textarea.getAttribute("placeholder")).toBe("请输入学员反馈");
+    fireEvent.change(textarea, { target: { value: "Too short English feedback only six words." } });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /提交学员反馈/ }));
+    });
+    expect(screen.getByRole("alert").textContent).toMatch(/80/);
+    expect(
+      demoRepository.read().studentFeedbacks.some(
+        (sf) => sf.studentId === pendingStudent.id && sf.period === currentPeriod,
+      ),
+    ).toBe(false);
+
+    // 85 English words -> succeeds
+    const validText = Array.from({ length: 85 }, (_, i) => `word${i + 1}`).join(" ");
+    fireEvent.change(textarea, { target: { value: validText } });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /提交学员反馈/ }));
+    });
+    await waitFor(() => {
+      const saved = demoRepository
+        .read()
+        .studentFeedbacks.find((sf) => sf.studentId === pendingStudent.id && sf.period === currentPeriod);
+      expect(saved).toMatchObject({
+        tutorName: teacher.name,
+        office: teacher.so,
+        wordCount: 85,
+      });
+    });
+  });
+
+  it("今日待填课后记录抽屉将学员姓名置于第一优先级，教材置于次行", async () => {
+    mountTeacher("/");
+    const trigger = screen.getByRole("button", { name: /待下课打卡|待填课后记录/ });
+    await testAct(async () => {
+      fireEvent.click(trigger);
+    });
+
+    const dialog = screen.getByRole("dialog");
+    const firstRow = dialog.querySelector(".th5-studentLine");
+    expect(firstRow).toBeTruthy();
+
+    const state = demoRepository.read();
+    const expectedLesson = state.lessons.find(
+      (l) =>
+        l.teacherId === "t1" &&
+        l.status !== "未开始" &&
+        l.status !== "已取消" &&
+        l.status !== "缺席" &&
+        !state.reports.some((r) => r.lessonId === l.id && r.screenshot),
+    );
+    expect(expectedLesson).toBeTruthy();
+    const expectedStudent = state.students.find((s) => s.id === expectedLesson!.studentId)!;
+
+    const heading = firstRow!.querySelector("h3");
+    const sub = firstRow!.querySelector("small");
+    expect(heading?.textContent).toBe(expectedStudent.name);
+    expect(sub?.textContent).toContain(expectedLesson!.material);
+  });
+
+  it("老师端提示采用移动端深色胶囊样式，单条防堆叠且无关闭按钮", async () => {
+    const state = demoRepository.read();
+    const targetLesson = state.lessons.find(
+      (l) =>
+        l.teacherId === "t1" &&
+        l.status === "待确认" &&
+        !state.reports.some((r) => r.lessonId === l.id && r.screenshot),
+    )!;
+    const view = mountTeacher(`/lessons/${targetLesson.id}`);
+    const checkOutBtn = screen.getByRole("button", { name: /下课打卡/ });
+    await testAct(async () => {
+      fireEvent.click(checkOutBtn);
+      fireEvent.click(checkOutBtn);
+    });
+
+    expect(view.container.querySelector(".toast-stack-mobile")).toBeTruthy();
+    const pills = view.container.querySelectorAll(".toast-mobile.toast-error");
+    expect(pills).toHaveLength(1);
+    expect(pills[0].textContent).toBe("请先选择教材进度图片");
+    expect(view.container.querySelector('button[aria-label="关闭提示"]')).toBeNull();
+  });
+
+  it("未开放上班打卡时展示静态倒计时条，到点自动切换可打卡，打卡后转为已打卡浅薄荷态", async () => {
+    const state = demoRepository.read();
+    const firstToday = state.lessons
+      .filter((l) => l.teacherId === "t1" && l.date === DEMO_TODAY && l.status !== "已取消")
+      .sort((a, b) => a.time.localeCompare(b.time))[0];
+    expect(firstToday).toBeTruthy();
+
+    const startMs = Date.parse(`${firstToday.date}T${firstToday.time}:00+08:00`);
+    const openMs = startMs - 60 * 60_000;
+    const openClock = new Intl.DateTimeFormat("en-GB", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      timeZone: "Asia/Shanghai",
+    }).format(new Date(openMs));
+
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(startMs - 3602_000);
+      const view = mountTeacher("/");
+
+      const heroCard = view.container.querySelector("section.th5-hero");
+      expect(heroCard?.classList.contains("waitinghero")).toBe(true);
+      expect(screen.getByText(`${openClock} 开放上班打卡`)).toBeTruthy();
+
+      const waitBar = screen.getByRole("status");
+      expect(waitBar.textContent).toContain("00:00:02 后可打卡");
+      expect(waitBar.tagName).toBe("DIV");
+      expect(screen.queryByRole("button", { name: /立即上班打卡/ })).toBeNull();
+
+      await testAct(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+
+      const clockInBtn = screen.getByRole("button", { name: /立即上班打卡/ });
+      expect(heroCard?.classList.contains("waitinghero")).toBe(false);
+
+      await testAct(async () => {
+        fireEvent.click(clockInBtn);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(heroCard?.classList.contains("donehero")).toBe(true);
+      expect(screen.getByText("✓ 已准时打卡")).toBeTruthy();
+      expect(screen.getByRole("button", { name: /查看课程/ })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("弹窗打开时锁定背景滚动、拦截遮罩与越界滑动并在关闭后恢复", async () => {
+    const view = mountTeacher("/");
+    expect(document.documentElement.style.overflow).toBe("");
+    expect(document.body.style.overflow).toBe("");
+
+    const trigger = screen.getByRole("button", { name: /待下课打卡|待填课后记录/ });
+    await testAct(async () => {
+      fireEvent.click(trigger);
+    });
+
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    expect(document.documentElement.style.overscrollBehavior).toBe("none");
+    expect(document.body.style.overflow).toBe("hidden");
+    expect(document.body.style.overscrollBehavior).toBe("none");
+
+    const veil = view.container.querySelector(".th5-veil") as HTMLElement;
+    const dialog = screen.getByRole("dialog");
+    expect(veil).toBeTruthy();
+
+    dispatchTouchEvent(veil, "touchstart", 120, 200);
+    const veilMove = dispatchTouchEvent(veil, "touchmove", 120, 150);
+    expect(veilMove.defaultPrevented).toBe(true);
+
+    dialog.style.overflowY = "auto";
+    let mockScrollTop = 100;
+    Object.defineProperty(dialog, "scrollHeight", { value: 800, configurable: true });
+    Object.defineProperty(dialog, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(dialog, "scrollTop", {
+      get: () => mockScrollTop,
+      set: (v: number) => {
+        mockScrollTop = v;
+      },
+      configurable: true,
+    });
+
+    const row = dialog.querySelector(".th5-studentLine") as HTMLElement;
+    expect(row).toBeTruthy();
+
+    dispatchTouchEvent(row, "touchstart", 120, 300);
+    const innerMove = dispatchTouchEvent(row, "touchmove", 120, 260);
+    expect(innerMove.defaultPrevented).toBe(false);
+
+    mockScrollTop = 0;
+    dispatchTouchEvent(row, "touchstart", 120, 200);
+    const topOverscroll = dispatchTouchEvent(row, "touchmove", 120, 240);
+    expect(topOverscroll.defaultPrevented).toBe(true);
+
+    mockScrollTop = 400;
+    dispatchTouchEvent(row, "touchstart", 120, 240);
+    const bottomOverscroll = dispatchTouchEvent(row, "touchmove", 120, 200);
+    expect(bottomOverscroll.defaultPrevented).toBe(true);
+
+    await testAct(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    });
+    expect(document.documentElement.style.overflow).toBe("");
+    expect(document.documentElement.style.overscrollBehavior).toBe("");
+    expect(document.body.style.overflow).toBe("");
+    expect(document.body.style.overscrollBehavior).toBe("");
+  });
+
+  it("弹窗内点击条目跳转到详情页卸载后自动释放背景滚动锁", async () => {
+    mountTeacher("/");
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /待下课打卡|待填课后记录/ }));
+    });
+    expect(document.body.style.overflow).toBe("hidden");
+
+    const dialog = screen.getByRole("dialog");
+    const firstRow = dialog.querySelector(".th5-studentLine") as HTMLElement;
+    expect(firstRow).toBeTruthy();
+
+    await testAct(async () => {
+      fireEvent.click(firstRow);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.documentElement.style.overflow).toBe("");
+    expect(document.body.style.overflow).toBe("");
+  });
+
+  it("ImageLightbox 与多层并发弹窗通过引用计数正确维持和释放背景滚动锁", async () => {
+    function MultiOverlayHarness() {
+      const [sheetOpen, setSheetOpen] = useState(true);
+      const [lightboxOpen, setLightboxOpen] = useState(true);
+      return (
+        <>
+          <H5SheetModal
+            open={sheetOpen}
+            title="底部弹窗"
+            onClose={() => setSheetOpen(false)}
+          >
+            <p>弹窗内容</p>
+          </H5SheetModal>
+          <ImageLightbox
+            src={lightboxOpen ? "data:image/png;base64,iVBORw0KGgo=" : null}
+            alt="预览图片"
+            onClose={() => setLightboxOpen(false)}
+          />
+        </>
+      );
+    }
+
+    mountWithPortal(<MultiOverlayHarness />);
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    expect(document.body.style.overflow).toBe("hidden");
+
+    const lightbox = screen.getByRole("dialog", { name: "预览图片" });
+    await testAct(async () => {
+      fireEvent.click(within(lightbox).getByRole("button", { name: "关闭" }));
+    });
+    expect(screen.queryByRole("dialog", { name: "预览图片" })).toBeNull();
+    expect(document.documentElement.style.overflow).toBe("hidden");
+    expect(document.body.style.overflow).toBe("hidden");
+
+    const sheet = screen.getByRole("dialog", { name: "底部弹窗" });
+    await testAct(async () => {
+      fireEvent.click(within(sheet).getByRole("button", { name: "关闭" }));
+    });
+    expect(screen.queryByRole("dialog", { name: "底部弹窗" })).toBeNull();
+    expect(document.documentElement.style.overflow).toBe("");
+    expect(document.body.style.overflow).toBe("");
+  });
+
+  it("我的与账号页服务列表采用无底框线性图标，退出登录带警示类，可上课时间正常渲染 7 天排班", () => {
+    const meView = mountTeacher("/me");
+    const meServices = meView.container.querySelector(".th5-services");
+    expect(meServices).toBeTruthy();
+    expect(meServices!.querySelectorAll(".th5-service-icon")).toHaveLength(2);
+    expect(meServices!.querySelectorAll(".th5-sheeticon")).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "账号与设置" }));
+    const accountServices = meView.container.querySelector(".th5-services");
+    expect(accountServices).toBeTruthy();
+    expect(accountServices!.querySelectorAll(".th5-service-icon")).toHaveLength(2);
+    expect(accountServices!.querySelectorAll(".th5-sheeticon")).toHaveLength(0);
+
+    const signOutBtn = screen.getByRole("button", { name: "退出登录" });
+    expect(signOutBtn.classList.contains("danger")).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "修改密码" }));
+    expect(screen.getByRole("dialog", { name: "修改密码" })).toBeTruthy();
+    fireEvent.click(within(screen.getByRole("dialog", { name: "修改密码" })).getByRole("button", { name: "关闭" }));
+
+    fireEvent.click(signOutBtn);
+    expect(screen.getByRole("dialog", { name: "退出登录？" })).toBeTruthy();
+    cleanup();
+
+    const avView = mountTeacher("/me/availability");
+    const rows = avView.container.querySelectorAll(".th5-avrow");
+    expect(rows).toHaveLength(7);
+    expect(avView.container.querySelectorAll(".th5-avrow .th5-clock")).toHaveLength(7);
+  });
+
+  it("顶部栏移除头像入口，我的与账号页优先渲染老师真实 photo 并支持回退默认头像", () => {
+    const todayView = mountTeacher("/");
+    const todayHeader = todayView.container.querySelector("header.th5-top");
+    expect(todayHeader).toBeTruthy();
+    expect(todayHeader!.querySelector(".th5-avatbtn")).toBeNull();
+    expect(todayHeader!.querySelector("img")).toBeNull();
+    expect(within(todayHeader as HTMLElement).getByText("今日")).toBeTruthy();
+    cleanup();
+
+    const state = demoRepository.read();
+    const t1 = state.teachers.find((t) => t.id === "t1")!;
+    demoRepository.execute({
+      type: "teacher.save",
+      teacher: { ...t1, photo: "/api/files/teacher-photo-1" },
+    });
+
+    const meView = mountTeacher("/me");
+    const meHeader = meView.container.querySelector("header.th5-top");
+    expect(meHeader!.querySelector(".th5-avatbtn")).toBeNull();
+    expect(meHeader!.querySelector("img")).toBeNull();
+    const meAvatarImg = meView.container.querySelector(".th5-mehead .avatar img");
+    expect(meAvatarImg?.getAttribute("src")).toBe("/api/files/teacher-photo-1");
+    cleanup();
+
+    const accountView = mountTeacher("/me/account");
+    const accountAvatarImg = accountView.container.querySelector(
+      ".th5-mehead .avatar img",
+    );
+    expect(accountAvatarImg?.getAttribute("src")).toBe(
+      "/api/files/teacher-photo-1",
+    );
+    cleanup();
+
+    demoRepository.execute({
+      type: "teacher.save",
+      teacher: { ...t1, photo: "" },
+    });
+    const fallbackView = mountTeacher("/me");
+    const fallbackImg = fallbackView.container.querySelector(
+      ".th5-mehead .avatar img",
+    );
+    expect(fallbackImg?.getAttribute("src")).toMatch(
+      /^\/avatars\/avatar-[1-4]\.webp$/,
+    );
+  });
+
+  it("学员档案使用统一白底卡片，支持历史反馈弹窗及文字在上进度图在下结构", async () => {
+    const state = demoRepository.read();
+    const targetFeedback = state.studentFeedbacks.find((sf) => sf.teacherId === "t1")!;
+    const targetStudent = state.students.find((s) => s.id === targetFeedback.studentId)!;
+    const studentLesson = state.lessons.find(
+      (l) => l.teacherId === "t1" && l.studentId === targetStudent.id,
+    )!;
+    demoRepository.execute({
+      type: "report.save",
+      report: {
+        lessonId: studentLesson.id,
+        studentId: targetStudent.id,
+        teacherId: "t1",
+        date: studentLesson.date,
+        material: studentLesson.material,
+        from: "p.10",
+        to: "p.12",
+        rating: 5,
+        comment: "Great focus.",
+        suggestedLevel: "",
+        screenshot: "data:image/png;base64,iVBORw0KGgo=",
+      },
+    });
+
+    const view = mountTeacher(`/students/${targetStudent.id}`);
+    expect(view.container.querySelector(".th5-profile-card.th5-profile-hero")).toBeTruthy();
+    expect(view.container.querySelector(".th5-profile-hero .th5-profile-metrics")).toBeNull();
+    const metricLabels = Array.from(
+      view.container.querySelectorAll(".th5-profile-metrics .th5-profile-metric span"),
+    ).map((el) => el.textContent);
+    expect(metricLabels).toEqual(["学习教材", "已上课次", "下次上课"]);
+    const submittedFbCard = view.container.querySelector(".th5-profile-fb-card.is-submitted");
+    expect(submittedFbCard).toBeTruthy();
+    expect(submittedFbCard!.querySelector(".th5-profile-fb-meta")?.textContent).toBe(
+      `${DEMO_TODAY.slice(5, 7)}/${DEMO_TODAY.slice(8, 10)}`,
+    );
+    expect(submittedFbCard!.querySelector(".th5-profile-fb-meta")?.textContent).not.toContain("词");
+    expect(submittedFbCard!.querySelector(".th5-profile-fb-title")?.textContent).toBe("2026年10月 · 下半月");
+    expect(submittedFbCard!.querySelector(".th5-profile-fb-desc.is-preview")?.textContent).toContain("Overall Performance");
+    const submittedCta = view.container.querySelector(".th5-profile-fb-cta.is-submitted");
+    expect(submittedCta?.textContent).toContain("查看详情");
+    expect(submittedCta?.textContent).not.toContain("编辑");
+    expect(view.container.querySelector(".th5-profile-idline")?.textContent).not.toMatch(/Pre-A1|A1|A2|B1/);
+    expect(view.container.querySelectorAll(".th5-profile-trait")).toHaveLength(0);
+    expect(view.container.querySelector(".th5-lav")).toBeNull();
+    expect(view.container.querySelector(".th5-peach")).toBeNull();
+
+    // Open feedback history modal (view details only, no edit link)
+    const historyBtn = screen.getByRole("button", { name: /历史记录/ });
+    await testAct(async () => {
+      fireEvent.click(historyBtn);
+    });
+    const historyDialog = screen.getByRole("dialog", { name: "历史学员反馈明细" });
+    expect(historyDialog.textContent).toContain(targetFeedback.content);
+    expect(historyDialog.textContent).not.toContain("编辑本期反馈");
+    fireEvent.click(within(historyDialog).getByRole("button", { name: "关闭" }));
+
+    // Clicking 查看详情 navigates to read-only feedback view (no textarea, no submit/edit buttons)
+    await testAct(async () => {
+      fireEvent.click(submittedCta!);
+    });
+    expect(screen.getByText(/提交后不可修改/)).toBeTruthy();
+    expect(view.container.querySelector(".th5-fb-readonly-text")?.textContent).toBe(
+      targetFeedback.content,
+    );
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /提交学员反馈|保存修改/ })).toBeNull();
+    cleanup();
+
+    // Re-mount targetStudent to verify textbook progress & modal structure
+    const targetReView = mountTeacher(`/students/${targetStudent.id}`);
+
+    // Textbook progress card renders text BEFORE photo, without "最新" badge or zoom hint
+    const progressHeading = targetReView.container.querySelector(".th5-profile-progress-head h3");
+    const progressPhotoBtn = targetReView.container.querySelector(".th5-profile-photo-clean");
+    expect(progressHeading).toBeTruthy();
+    expect(progressPhotoBtn).toBeTruthy();
+    expect(
+      Boolean(
+        progressHeading!.compareDocumentPosition(progressPhotoBtn!) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ),
+    ).toBe(true);
+    expect(screen.queryByText("最新")).toBeNull();
+    expect(screen.queryByText("点击图片可全屏放大查看")).toBeNull();
+
+    // Open all textbook progress modal
+    const viewAllPhotosBtns = screen.getAllByRole("button", { name: /查看全部/ });
+    await testAct(async () => {
+      fireEvent.click(viewAllPhotosBtns[viewAllPhotosBtns.length - 1]);
+    });
+    expect(screen.getByRole("dialog", { name: "全部教材进度" })).toBeTruthy();
+    cleanup();
+
+    // Verify first student (pending cycle) displays redesigned pending card & non-duplicated recent lesson rows
+    const firstStudent = demoRepository.read().students[0]!;
+    const s1View = mountTeacher(`/students/${firstStudent.id}`);
+    const pendingFbCard = s1View.container.querySelector(".th5-profile-fb-card");
+    expect(pendingFbCard).toBeTruthy();
+    expect(pendingFbCard!.classList.contains("is-submitted")).toBe(false);
+    expect(pendingFbCard!.querySelector(".th5-profile-fb-status")?.textContent).toContain("待反馈");
+    expect(pendingFbCard!.querySelector(".th5-profile-fb-meta")?.textContent).toBe("10/31 截止");
+    expect(pendingFbCard!.querySelector(".th5-profile-fb-title")?.textContent).toBe("2026年10月 · 下半月");
+    expect(pendingFbCard!.querySelector(".th5-profile-fb-desc")?.textContent).toBe("不少于 80 词，每周期提交一次");
+    expect(pendingFbCard!.querySelector(".th5-profile-fb-cta")?.textContent).toContain("填写本期反馈");
+    expect(s1View.container.querySelector(".th5-profile-idline")?.textContent).not.toContain("A2");
+    expect(screen.getByText("外教课经验")).toBeTruthy();
+    expect(screen.getByText("有外教课经验")).toBeTruthy();
+    expect(screen.queryByText("有")).toBeNull();
+    const lessonRow = s1View.container.querySelector(".th5-profile-list-row");
+    expect(lessonRow).toBeTruthy();
+    expect(lessonRow!.querySelector(".th5-profile-row-date")?.textContent).toMatch(/^\d{2}\/\d{2}$/);
+    expect(lessonRow!.querySelector(".th5-profile-row-day")?.textContent?.trim()).toBeTruthy();
+    expect(lessonRow!.querySelector(".th5-profile-row-time")?.textContent).toMatch(
+      /^\d{2}:\d{2}\s*[–-]\s*\d{2}:\d{2}$/,
+    );
+    expect(lessonRow!.textContent).not.toContain(firstStudent.material);
+  });
+
+  it("initializeDemoSamples 会为已存在的本地标准示例幂等补全多期反馈与教材进度图", async () => {
+    const legacySnapshot = structuredClone(demoRepository.read());
+    legacySnapshot.importedBatches = ["standard-demo-october-2026"];
+    legacySnapshot.studentFeedbacks = [];
+    legacySnapshot.reports = [];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(legacySnapshot));
+    demoRepository.refresh();
+
+    demoRepository.initializeDemoSamples();
+    const backfilled = demoRepository.read();
+    expect(backfilled.studentFeedbacks.length).toBeGreaterThanOrEqual(7);
+    expect(backfilled.reports.length).toBeGreaterThanOrEqual(5);
+    expect(backfilled.importedBatches).toContain("teacher-portal-rich-samples-v1");
+
+    const countBeforeSecondCall = backfilled.studentFeedbacks.length;
+    const reportsBeforeSecondCall = backfilled.reports.length;
+    demoRepository.initializeDemoSamples();
+    const afterSecondCall = demoRepository.read();
+    expect(afterSecondCall.studentFeedbacks.length).toBe(countBeforeSecondCall);
+    expect(afterSecondCall.reports.length).toBe(reportsBeforeSecondCall);
+
+    // UI verification on initialized standard demo
+    const listView = mountTeacher("/students");
+    expect(listView.container.querySelectorAll(".th5-studentrow .th5-tag.good").length).toBe(2);
+    listView.unmount();
+
+    const s8View = mountTeacher("/students/10000008");
+    expect(screen.getByRole("button", { name: /历史记录 \(3\)/ })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /查看全部 \(2\)/ })).toHaveLength(1);
+    s8View.unmount();
+
+    const s1View = mountTeacher("/students/10000001");
+    expect(screen.queryByRole("dialog", { name: "最新教材进度" })).toBeNull();
+    expect(document.body.style.overflow).toBe("");
+    expect(screen.getByRole("button", { name: /历史记录 \(2\)/ })).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /查看全部 \(2\)/ })).toHaveLength(1);
+    expect(s1View.container.querySelector(".th5-profile-fb-cta")?.textContent).toContain("填写本期反馈");
+    const s1PhotoBtn = s1View.container.querySelector(".th5-profile-photo-clean");
+    expect(s1PhotoBtn?.querySelector("img")?.getAttribute("src")).toMatch(
+      /^\/textbooks\/book-/,
+    );
+    await testAct(async () => {
+      fireEvent.click(s1PhotoBtn!);
+    });
+    const openedLightbox = screen.getByRole("dialog", { name: "最新教材进度" });
+    expect(openedLightbox.textContent).toContain("1 / 2");
+    await testAct(async () => {
+      fireEvent.click(within(openedLightbox).getByRole("button", { name: "关闭" }));
+    });
+    expect(screen.queryByRole("dialog", { name: "最新教材进度" })).toBeNull();
+    expect(document.body.style.overflow).toBe("");
   });
 });

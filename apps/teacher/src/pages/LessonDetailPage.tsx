@@ -1,12 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   ArrowRight,
+  BookOpen,
+  CalendarClock,
   ChevronRight,
   Coffee,
-  Expand,
   Image as ImageIcon,
-  ImagePlus,
+  RefreshCw,
 } from "lucide-react";
 import {
   canEditReportInPayPeriod,
@@ -14,10 +15,11 @@ import {
   isTeacherStudentAbsent,
   requiresPostClassPhoto,
 } from "@crazytalk/shared";
-import { Avatar } from "@crazytalk/ui";
+import { Avatar, useToast } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SheetDetailShell } from "../layouts/H5Layouts";
 import { ImageLightbox } from "../components/ImageLightbox";
+import { PhotoUploader } from "../components/PhotoUploader";
 
 export function LessonDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -28,13 +30,25 @@ export function LessonDetailPage() {
     reports,
     studentCancelMinutes,
     language,
+    act,
     go,
     t,
     lessonEndClock,
   } = useTeacherPortal();
+  const toast = useToast();
+
+  const lesson = lessons.find((item) => item.id === id);
+  const report = reports.find((item) => item.lessonId === lesson?.id);
 
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
-  const lesson = lessons.find((item) => item.id === id);
+  const [draftPhoto, setDraftPhoto] = useState<string>(report?.screenshot ?? "");
+  const [replacing, setReplacing] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDraftPhoto(report?.screenshot ?? "");
+    setReplacing(false);
+  }, [lesson?.id, report?.screenshot]);
 
   if (!lesson) {
     return (
@@ -48,7 +62,6 @@ export function LessonDetailPage() {
   }
 
   const student = students.find((item) => item.id === lesson.studentId);
-  const report = reports.find((item) => item.lessonId === lesson.id);
   const studentAbsent = isTeacherStudentAbsent(lesson, studentCancelMinutes);
   const needPhoto = requiresPostClassPhoto(lesson, studentCancelMinutes);
   const canEdit =
@@ -77,68 +90,114 @@ export function LessonDetailPage() {
   const endTime = lessonEndClock(lesson.time, lesson.duration);
   const dateLabel =
     language === "zh"
-      ? `${formatDate(lesson.date)}　·　${lesson.time} – ${endTime}`
-      : `${lesson.date}　·　${lesson.time} – ${endTime}`;
+      ? `${formatDate(lesson.date)} · ${lesson.time} – ${endTime}`
+      : `${lesson.date} · ${lesson.time} – ${endTime}`;
 
-  const stickyCta = canEdit ? (
+  const hasSavedPhoto = Boolean(report?.screenshot);
+  const inUploadMode = canEdit && (!hasSavedPhoto || replacing);
+
+  async function handleSubmitPhotoCheckOut() {
+    if (!lesson || !canEdit || saving) return;
+    if (!draftPhoto) {
+      toast(t("checkOutPhotoRequired"), { tone: "error" });
+      return;
+    }
+    setSaving(true);
+    try {
+      await act({
+        type: "report.save",
+        report: {
+          lessonId: lesson.id,
+          studentId: lesson.studentId,
+          teacherId: lesson.teacherId,
+          date: lesson.date,
+          material: report?.material || lesson.material,
+          from: report?.from ?? "",
+          to: report?.to ?? "",
+          rating: report?.rating ?? 0,
+          comment: report?.comment ?? "",
+          suggestedLevel: report?.suggestedLevel ?? "",
+          screenshot: draftPhoto,
+        },
+      });
+      setReplacing(false);
+      toast(t("checkOutSuccess"));
+    } catch (cause) {
+      toast(cause instanceof Error ? cause.message : t("retry"), { tone: "error" });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const stickyCta = inUploadMode ? (
     <button
       type="button"
       className="th5-primary"
-      onClick={() => go(`/lessons/${lesson.id}/close`)}
+      disabled={saving}
+      onClick={handleSubmitPhotoCheckOut}
     >
       <span>
-        {report
-          ? t("editPostClassReport")
-          : needPhoto
-            ? t("checkOutAndUpload")
-            : t("fillPostClassReport")}
+        {saving
+          ? t("saving")
+          : hasSavedPhoto
+            ? t("saveNewPhotoBtn")
+            : t("checkOutAndUpload")}
       </span>
       <ArrowRight size={16} />
     </button>
   ) : undefined;
 
   let photoBlock: JSX.Element;
-  if (report?.screenshot) {
+  if (inUploadMode) {
+    photoBlock = (
+      <>
+        <PhotoUploader
+          value={draftPhoto}
+          onChange={setDraftPhoto}
+          disabled={saving}
+        />
+        {replacing ? (
+          <button
+            type="button"
+            className="th5-plainlink"
+            onClick={() => {
+              setDraftPhoto(report?.screenshot ?? "");
+              setReplacing(false);
+            }}
+          >
+            {t("cancelReplacePhoto")}
+          </button>
+        ) : null}
+      </>
+    );
+  } else if (report?.screenshot) {
     photoBlock = (
       <>
         <button
           type="button"
           className="th5-photo"
+          aria-label={t("tapToZoom")}
           onClick={() => setLightboxSrc(report.screenshot!)}
         >
           <img src={report.screenshot} alt={t("textbookProgressPhoto")} />
-          <span className="th5-enlarge" aria-hidden="true">
-            <Expand size={16} />
-          </span>
         </button>
-        {periodLocked ? (
+        <p className="th5-formhint">{t("tapImageToPreviewHint")}</p>
+        {canEdit ? (
+          <button
+            type="button"
+            className="th5-outline th5-spaced"
+            onClick={() => {
+              setDraftPhoto(report.screenshot ?? "");
+              setReplacing(true);
+            }}
+          >
+            <RefreshCw size={15} />
+            <span>{t("editPostClassReport")}</span>
+          </button>
+        ) : periodLocked ? (
           <p className="th5-formhint">{t("payrollLockedNotice")}</p>
         ) : null}
       </>
-    );
-  } else if (needPhoto && canEdit) {
-    photoBlock = (
-      <button
-        type="button"
-        className="th5-upload"
-        onClick={() => go(`/lessons/${lesson.id}/close`)}
-      >
-        <ImagePlus size={28} />
-        <b>{t("photoUploadPromptTitle")}</b>
-        <small>{t("photoUploadPromptDesc")}</small>
-      </button>
-    );
-  } else if (canEdit) {
-    photoBlock = (
-      <button
-        type="button"
-        className="th5-upload"
-        onClick={() => go(`/lessons/${lesson.id}/close`)}
-      >
-        <ImagePlus size={28} />
-        <b>{t("photoOptionalPromptTitle")}</b>
-        <small>{t("photoOptionalPromptDesc")}</small>
-      </button>
     );
   } else {
     const isUpcoming = lesson.status === "未开始";
@@ -161,26 +220,50 @@ export function LessonDetailPage() {
       fallback="/schedule"
       stickyCta={stickyCta}
     >
-      <div className="th5-summarytitle">
-        <p className="th5-kicker">{dateLabel}</p>
-        <h1>{report?.material || lesson.material}</h1>
-        <span className={`th5-tag ${statusTagInfo.cls}`}>
-          {statusTagInfo.label}
-        </span>
-      </div>
-
+      {/* 1st priority: Student Card (Avatar + Name + Status -> Student Detail) */}
       {student ? (
         <button
           type="button"
-          className="th5-studentLine"
+          className="th5-lesson-hero th5-peach"
           onClick={() => go(`/students/${student.id}`)}
         >
-          <Avatar name={student.name} size={38} />
-          <strong>{student.name}</strong>
-          <ChevronRight size={17} />
+          <Avatar name={student.name} size={46} />
+          <div className="th5-grow">
+            <div className="th5-spread">
+              <h2>{student.name}</h2>
+              <span className={`th5-tag ${statusTagInfo.cls}`}>
+                {statusTagInfo.label}
+              </span>
+            </div>
+            <p className="th5-sub">
+              {student.level ? `${student.level} · ` : ""}
+              {student.id}
+            </p>
+          </div>
+          <ChevronRight size={18} />
         </button>
-      ) : null}
+      ) : (
+        <div className="th5-spread">
+          <h2>{lesson.studentId}</h2>
+          <span className={`th5-tag ${statusTagInfo.cls}`}>
+            {statusTagInfo.label}
+          </span>
+        </div>
+      )}
 
+      {/* 2nd priority: Date/Time + Textbook */}
+      <div className="th5-lesson-meta">
+        <div className="th5-withicon">
+          <CalendarClock size={15} />
+          <span>{dateLabel}</span>
+        </div>
+        <div className="th5-withicon">
+          <BookOpen size={15} />
+          <strong>{report?.material || lesson.material}</strong>
+        </div>
+      </div>
+
+      {/* 3rd block: Classroom Time */}
       <div className="th5-sectionhead">
         <h2>{t("classroomTimeTitle")}</h2>
       </div>
@@ -202,6 +285,7 @@ export function LessonDetailPage() {
         </div>
       </div>
 
+      {/* 4th block: Single Integrated Post-Class Photo Check-Out */}
       <div className="th5-sectionhead">
         <h2>{t("textbookProgressPhoto")}</h2>
       </div>

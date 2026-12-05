@@ -98,6 +98,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "announcement.delete": "teacher.edit",
   "teacherMessage.send": "teacher.edit",
   "trainingCourse.save": "training.edit",
+  "studentFeedback.save": "student.edit",
 };
 export function assertCommandAccess(
   state: DemoState,
@@ -153,6 +154,21 @@ export function assertCommandAccess(
         if (command.teacherId !== identity.teacherId)
           throw new Error("只能提交本人培训测验");
         return;
+      case "studentFeedback.save": {
+        if (command.feedback.teacherId !== identity.teacherId)
+          throw new Error("只能以本人身份提交学员反馈");
+        const s = state.students.find((item) => item.id === command.feedback.studentId);
+        const teachesStudent =
+          s?.teacherId === identity.teacherId ||
+          state.lessons.some(
+            (l) =>
+              l.teacherId === identity.teacherId &&
+              l.studentId === command.feedback.studentId,
+          );
+        if (!s || !teachesStudent)
+          throw new Error("只能为本人名下或授课学员提交反馈");
+        return;
+      }
       case "leave.request":
         throw new Error("老师端暂不支持自助请假，请联系 TM 处理");
       case "teacher.save":
@@ -707,6 +723,9 @@ export function scopeState(
       : (state.trainingCourses ?? []),
     trainingAttempts: (state.trainingAttempts ?? []).filter((item) =>
       teacherId ? item.teacherId === teacherId : teacherIds.has(item.teacherId),
+    ),
+    studentFeedbacks: (state.studentFeedbacks ?? []).filter((item) =>
+      teacherId ? item.teacherId === teacherId : studentIds.has(item.studentId),
     ),
     roles: identity.roleId === "admin"
       ? [superAdminRole(), ...state.roles.filter((role) => role.id !== "admin")]

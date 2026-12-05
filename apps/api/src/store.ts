@@ -36,6 +36,7 @@ const collections = {
   teacherMessages: "TeacherMessage",
   trainingCourses: "TrainingCourse",
   trainingAttempts: "TrainingAttempt",
+  studentFeedbacks: "StudentFeedback",
 } as const;
 const columns: Record<string, string[]> = {
   students: ["owner", "project", "channel"],

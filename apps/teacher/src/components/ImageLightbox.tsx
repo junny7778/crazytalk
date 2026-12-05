@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, X, ZoomIn, ZoomOut } from "lucide-react";
 import { useTeacherPortal } from "../context/TeacherContext";
+import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 
 export function ImageLightbox({
   images,
@@ -16,9 +17,12 @@ export function ImageLightbox({
   onClose: () => void;
 }) {
   const { t } = useTeacherPortal();
-  const list = images?.length ? images : src ? [src] : [];
+  const list = src === null ? [] : images?.length ? images : src ? [src] : [];
   const [index, setIndex] = useState(initialIndex);
   const [zoom, setZoom] = useState(false);
+  const viewRef = useRef<HTMLDivElement | null>(null);
+
+  useBodyScrollLock(list.length > 0, viewRef);
 
   useEffect(() => {
     setIndex(Math.min(Math.max(0, initialIndex), Math.max(0, list.length - 1)));
@@ -67,7 +71,7 @@ export function ImageLightbox({
           <X size={19} />
         </button>
       </header>
-      <div className={`th5-view ${zoom ? "zoom" : ""}`}>
+      <div ref={viewRef} className={`th5-view ${zoom ? "zoom" : ""}`}>
         <img src={activeSrc} alt={label} />
       </div>
       <footer>

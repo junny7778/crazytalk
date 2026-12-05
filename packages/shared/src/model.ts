@@ -652,7 +652,12 @@ export const payrollSchema = z.object({
     .optional(),
 });
 export const reportSchema = z.object({
-  screenshot:z.string().regex(/^(?:data:image\/(png|jpeg|webp);base64,|\/api\/files\/[0-9a-f-]{36}$)/).optional(),
+  screenshot: z
+    .string()
+    .regex(
+      /^(?:data:image\/(png|jpeg|webp);base64,|\/api\/files\/[0-9a-f-]{36}$|\/textbooks\/[a-z0-9-]+\.(?:jpg|jpeg|png|webp)$)/,
+    )
+    .optional(),
   id: z.string(),
   lessonId: z.string(),
   studentId: z.string(),
@@ -735,6 +740,19 @@ export const trainingAttemptSchema = z.object({
   score: z.number().int().min(0).max(100),
   passed: z.boolean(),
   submittedAt: z.string(),
+});
+export const studentFeedbackSchema = z.object({
+  id: z.string(),
+  studentId: z.string(),
+  teacherId: z.string(),
+  tutorName: z.string(),
+  office: z.string(),
+  period: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])-[12]$/),
+  cutoffLabel: z.string(),
+  content: z.string(),
+  wordCount: z.number().int().nonnegative(),
+  submittedAt: z.string(),
+  updatedAt: z.string(),
 });
 export const roleSchema = z.object({
   id: z.string(),
@@ -830,6 +848,7 @@ export const stateSchema = z.object({
   teacherMessages: z.array(teacherMessageSchema).default([]),
   trainingCourses: z.array(trainingCourseSchema).default([]),
   trainingAttempts: z.array(trainingAttemptSchema).default([]),
+  studentFeedbacks: z.array(studentFeedbackSchema).default([]),
   rules: z.object({
     lowBalance: z.number(),
     trainingRequired: z.boolean(),
@@ -866,6 +885,7 @@ export type TrainingMaterial = z.infer<typeof trainingMaterialSchema>;
 export type TrainingQuestion = z.infer<typeof trainingQuestionSchema>;
 export type TrainingCourse = z.infer<typeof trainingCourseSchema>;
 export type TrainingAttempt = z.infer<typeof trainingAttemptSchema>;
+export type StudentFeedback = z.infer<typeof studentFeedbackSchema>;
 export function studentOrderStatus(status: Student["status"]): string {
   return status === "退费"
     ? "退款"
@@ -1212,6 +1232,15 @@ export type Command = { operator?: string } & (
       courseId: string;
       teacherId: string;
       answers: Record<string, number[]>;
+    }
+  | {
+      type: "studentFeedback.save";
+      feedback: {
+        studentId: string;
+        teacherId: string;
+        period: string;
+        content: string;
+      };
     }
 );
 // Demo keeps its reference date. Business entry points refresh this before reading or writing.

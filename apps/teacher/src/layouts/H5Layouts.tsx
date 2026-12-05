@@ -8,7 +8,6 @@ import {
   UserRound,
   Users,
 } from "lucide-react";
-import { Avatar } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
 
 export function MobileFrame({ children }: { children: ReactNode }) {
@@ -29,12 +28,10 @@ export function TabShell({
   const {
     language,
     setLanguage,
-    teacher,
     pendingLessons,
     unreadCount,
     trainingCourses,
     trainingAttempts,
-    go,
     t,
     to,
   } = useTeacherPortal();
@@ -70,14 +67,6 @@ export function TabShell({
   return (
     <MobileFrame>
       <header className="th5-top">
-        <button
-          type="button"
-          className="th5-avatbtn"
-          aria-label={t("meTitle")}
-          onClick={() => go("/me")}
-        >
-          <Avatar name={teacher?.name || "T"} size={34} />
-        </button>
         <strong>{title}</strong>
         <div className="th5-langcap" role="group" aria-label="Language">
           <button
@@ -189,7 +178,6 @@ export function SheetDetailShell({
         <strong>{title}</strong>
       </header>
       <main className={`th5-sheet ${stickyCta ? "" : "no-footer"}`}>
-        <div className="th5-handle" aria-hidden="true" />
         {children}
       </main>
       {stickyCta ? <footer className="th5-footer">{stickyCta}</footer> : null}

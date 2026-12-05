@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Camera, Expand, Trash2, Upload } from "lucide-react";
+import { Camera, Trash2, Upload } from "lucide-react";
 import { useToast } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { uploadLessonProgressPhoto } from "../services/upload";
@@ -52,13 +52,12 @@ export function PhotoUploader({
           <button
             type="button"
             className="th5-photo"
+            aria-label={t("tapToZoom")}
             onClick={() => setZoomOpen(true)}
           >
             <img src={value} alt={t("textbookProgressPhoto")} />
-            <span className="th5-enlarge" aria-hidden="true">
-              <Expand size={16} />
-            </span>
           </button>
+          <p className="th5-formhint">{t("tapImageToPreviewHint")}</p>
           <div className="th5-thumbtools">
             <button
               type="button"

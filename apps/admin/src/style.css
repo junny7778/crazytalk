@@ -59,7 +59,7 @@
   height: 48px;
   border-radius: 6px;
   color: var(--ct-gray-700);
-  font-weight: 600;
+  font-weight: 500;
   position: relative;
   white-space: nowrap;
 }
@@ -90,7 +90,7 @@
   flex: 1;
 }
 .nav-count {
-  font-weight: 600;
+  font-weight: 500;
   font-size: 11px;
   min-width: 20px;
   height: 20px;
@@ -491,7 +491,7 @@
 }
 .activity-item strong {
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 400;
 }
 .activity-item p {
   font-size: 11px;
@@ -523,7 +523,7 @@
 }
 .group-row {
   background: var(--ct-gray-50);
-  font-weight: 600;
+  font-weight: 500;
 }
 .inline-meter {
   height: 7px;
@@ -868,7 +868,7 @@
 .dashboard-reminder-card h3 {
   font-size: 15px;
   line-height: 24px;
-  font-weight: 600;
+  font-weight: 400;
   margin: 0;
 }
 .dashboard-reminder-total {
@@ -990,7 +990,7 @@
 .dashboard-stat > .row {
   color: var(--ct-gray-900);
   font-size: 14px;
-  font-weight: 500;
+  font-weight: 400;
   gap: 8px;
 }
 .dashboard-stat .stat-arrow {
@@ -1423,7 +1423,7 @@
 .dashboard-booking-rate-number { margin-top: 16px; font-size: 38px; line-height: 1.2; letter-spacing: -1px; font-variant-numeric: tabular-nums; }
 .dashboard-booking-rate-number small { font-size: 18px; margin-left: 3px; font-weight: 400; }
 .dashboard-booking-cancellation p { color: var(--ct-gray-500); font-size: 12px; line-height: 1.8; margin: 10px 0 16px; }
-.dashboard-booking-cancellation b { color: var(--ct-gray-700); font-weight: 500; }
+.dashboard-booking-cancellation b { color: var(--ct-gray-700); font-weight: 400; }
 .dashboard-booking-rate-track { height: 4px; border-radius: 4px; background: var(--ct-gray-200); overflow: hidden; }
 .dashboard-booking-rate-track span { display: block; height: 100%; background: var(--ct-gray-400); }
 .dashboard-booking-cancellation button { display: flex; align-items: center; gap: 4px; align-self: flex-start; margin-top: 18px; padding: 0; border: 0; background: transparent; color: var(--ct-brand-800); cursor: pointer; font-size: 12px; }
@@ -1544,7 +1544,7 @@
 }
 .survey-question { display: grid; gap: 8px; margin: 0; border: 0; padding: 0; min-width: 0; }
 .survey-question legend { padding: 0; margin-bottom: 8px; }
-.survey-question legend, .survey-question > label:not(.survey-option) { font-weight: 600; }
+.survey-question legend, .survey-question > label:not(.survey-option) { font-weight: 500; }
 .survey-required { color: var(--ct-danger); }
 .survey-choices { display: grid; gap: 8px; }
 .survey-option { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--ct-gray-200); border-radius: 8px; cursor: pointer; }
@@ -1683,7 +1683,7 @@ details[open]:not(.student-more) > summary::before { transform: rotate(45deg); }
   border-radius: 999px;
   background: var(--ct-white);
   color: var(--ct-brand-700);
-  font-weight: 600;
+  font-weight: 500;
 }
 .admin-file-picker:hover { background: var(--ct-brand-50); }
 .admin-file-picker:focus-within, .feedback-upload:focus-within {

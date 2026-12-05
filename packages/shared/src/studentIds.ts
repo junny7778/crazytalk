@@ -53,6 +53,7 @@ export function migrateStudentIds(current: DemoState) {
     data.tasks,
     data.referrals,
     data.events,
+    data.studentFeedbacks ?? [],
   ])
     for (const record of records) record.studentId = remap(record.studentId);
   for (const entry of data.credits) {
@@ -103,6 +104,11 @@ export function resolveStudentCommand(
     next.report = {
       ...next.report,
       studentId: resolveStudentId(data, next.report.studentId),
+    };
+  if (next.type === "studentFeedback.save")
+    next.feedback = {
+      ...next.feedback,
+      studentId: resolveStudentId(data, next.feedback.studentId),
     };
   return next;
 }

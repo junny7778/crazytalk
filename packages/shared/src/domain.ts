@@ -14,6 +14,11 @@ import { matchingSurveyOptions, studentSurveyPrefill } from "./studentSurvey";
 import { applyHalfMonthCommand, changeTeacherRate, rememberLessonPay, rulesForPeriod } from "./halfMonthPayroll";
 import { beijingDateString, checkInWindowStatus, formatEndClock, resolveCheckInRecipients } from "./checkIn";
 import { autoSettleLessons } from "./autoLessonSettlement";
+import {
+  STUDENT_FEEDBACK_MIN_WORDS,
+  countFeedbackWords,
+  formatCutoffOption,
+} from "./studentFeedback";
 import { initializeTeacherNumbers, newTeacherNumber } from "./teacherNumbers";
 import { materialMatchIssue, studentMaterials } from "./materials";
 import { teacherOffboardImpact, refreshOffboardRebooking } from "./teacherOffboard";
@@ -63,6 +68,7 @@ import {
   type TeacherMessage,
   type TrainingAttempt,
   type TrainingCourse,
+  type StudentFeedback,
   DEMO_TODAY,
   addDays,
   studentOrderStatus,
@@ -2939,7 +2945,10 @@ export function transition(
       if (
         command.report.screenshot &&
         !/^data:image\/(png|jpeg|webp);base64,/.test(command.report.screenshot) &&
-        !/^\/api\/files\/[0-9a-f-]{36}$/.test(command.report.screenshot)
+        !/^\/api\/files\/[0-9a-f-]{36}$/.test(command.report.screenshot) &&
+        !/^\/textbooks\/[a-z0-9-]+\.(?:jpg|jpeg|png|webp)$/.test(
+          command.report.screenshot,
+        )
       )
         throw new Error("截图格式无效");
       if (!command.report.material.trim() || (!command.report.to.trim() && !command.report.screenshot))
@@ -3242,6 +3251,61 @@ export function transition(
       message = passed
         ? `Quiz passed (${score})`
         : `Quiz submitted (${score})`;
+      break;
+    }
+    case "studentFeedback.save": {
+      const s = student(command.feedback.studentId);
+      const t = teacher(command.feedback.teacherId);
+      const period = command.feedback.period;
+      if (!/^\d{4}-(0[1-9]|1[0-2])-[12]$/.test(period)) {
+        throw new Error("无效的半月反馈周期");
+      }
+      const trimmedContent = command.feedback.content.trim();
+      const wordCount = countFeedbackWords(trimmedContent);
+      if (wordCount < STUDENT_FEEDBACK_MIN_WORDS) {
+        throw new Error(
+          `学员反馈内容不少于 ${STUDENT_FEEDBACK_MIN_WORDS} 个英文词（当前 ${wordCount} 词）`,
+        );
+      }
+      data.studentFeedbacks = data.studentFeedbacks ?? [];
+      const cutoffLabel = formatCutoffOption(period, "en");
+      const existing = data.studentFeedbacks.find(
+        (item) =>
+          item.teacherId === t.id &&
+          item.studentId === s.id &&
+          item.period === period,
+      );
+      if (existing) {
+        existing.tutorName = t.name;
+        existing.office = t.so;
+        existing.cutoffLabel = cutoffLabel;
+        existing.content = trimmedContent;
+        existing.wordCount = wordCount;
+        existing.updatedAt = recordedAt;
+      } else {
+        const record: StudentFeedback = {
+          id: id(),
+          studentId: s.id,
+          teacherId: t.id,
+          tutorName: t.name,
+          office: t.so,
+          period,
+          cutoffLabel,
+          content: trimmedContent,
+          wordCount,
+          submittedAt: recordedAt,
+          updatedAt: recordedAt,
+        };
+        data.studentFeedbacks.unshift(record);
+      }
+      event(
+        "提交学员学习反馈",
+        `${t.name} 提交 ${s.name} ${cutoffLabel} 学习情况反馈（${wordCount} 词）`,
+        s.id,
+        t.id,
+        { relatedType: "student", relatedId: s.id },
+      );
+      message = existing ? "Student feedback updated" : "Student feedback submitted";
       break;
     }
     default: {

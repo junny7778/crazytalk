@@ -27,7 +27,7 @@ export function MePage() {
   return (
     <TabShell title={t("meTitle")}>
       <div className="th5-profilecard th5-card th5-mehead">
-        <Avatar name={teacher?.name || "T"} size={58} />
+        <Avatar name={teacher?.name || "T"} src={teacher?.photo} size={58} />
         <div>
           <p className="th5-kicker">{t("teacherRoleKicker")}</p>
           <h2>{teacher?.name || "Teacher"}</h2>
@@ -102,8 +102,8 @@ export function MePage() {
           className="th5-service"
           onClick={() => go("/me/feedback")}
         >
-          <span className="th5-sheeticon">
-            <MessageSquareText size={18} />
+          <span className="th5-service-icon" aria-hidden="true">
+            <MessageSquareText size={19} />
           </span>
           <span>{t("menuFeedback")}</span>
           <ChevronRight size={16} />
@@ -113,8 +113,8 @@ export function MePage() {
           className="th5-service"
           onClick={() => go("/me/account")}
         >
-          <span className="th5-sheeticon">
-            <Settings size={18} />
+          <span className="th5-service-icon" aria-hidden="true">
+            <Settings size={19} />
           </span>
           <span>{t("menuAccount")}</span>
           <ChevronRight size={16} />

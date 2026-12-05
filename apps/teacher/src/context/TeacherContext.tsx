@@ -14,6 +14,7 @@ import {
   type Lesson,
   type Report,
   type Student,
+  type StudentFeedback,
   type Teacher,
   type TeacherCheckIn,
   type TeacherMessage,
@@ -33,6 +34,7 @@ export type TeacherPortalValue = {
   students: Student[];
   reports: Report[];
   feedback: Feedback[];
+  studentFeedbacks: StudentFeedback[];
   checkIns: TeacherCheckIn[];
   announcements: Announcement[];
   messages: TeacherMessage[];
@@ -112,6 +114,15 @@ export function TeacherPortalProvider({
         (item) => item.teacherId === teacher?.id && item.status === "已完成",
       ),
     [data.feedback, teacher?.id],
+  );
+
+  const studentFeedbacks = useMemo(
+    () =>
+      (data.studentFeedbacks ?? [])
+        .filter((item) => item.teacherId === teacher?.id)
+        .slice()
+        .sort((a, b) => b.period.localeCompare(a.period) || b.updatedAt.localeCompare(a.updatedAt)),
+    [data.studentFeedbacks, teacher?.id],
   );
 
   const checkIns = useMemo(
@@ -214,6 +225,7 @@ export function TeacherPortalProvider({
     students,
     reports,
     feedback,
+    studentFeedbacks,
     checkIns,
     announcements,
     messages,

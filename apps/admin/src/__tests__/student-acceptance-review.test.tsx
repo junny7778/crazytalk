@@ -109,7 +109,7 @@ describe("独立需求验收：学生档案与老师结课", () => {
     expect(resumed.students[0]).toMatchObject({ status: "在读", orderStatus: "正常", balance: student.balance + 1 });
   });
 
-  it("老师能对今天已完成的课程立即提交教材页码并结课", async () => {
+  it("老师能对今天已完成的课程立即上传教材进度图并完成下课打卡", async () => {
     const fixture = createSeed();
     fixture.language = "zh";
     const l = fixture.lessons.find(row => row.teacherId === "t1")!;
@@ -118,20 +118,18 @@ describe("独立需求验收：学生档案与老师结课", () => {
     localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(fixture));
     demoRepository.refresh();
     mount(<TeacherApp />, "/");
-    const tile = screen.getByText("17:00").closest(".th5-timeline-row")!.querySelector(".th5-lesson-tile")!;
+    const tile = screen.getByText("17:00").closest(".th5-slot")!.querySelector(".th5-lessoncard")!;
     await testAct(async () => { fireEvent.click(tile); });
-    expect(screen.getByRole("button", { name: /下课打卡并上传图片/ })).toBeTruthy();
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: /下课打卡并上传图片/ })); });
-    await testAct(async () => { fireEvent.change(screen.getByLabelText(/当前教材/), { target: { value: "验收新教材" } }); });
-    await testAct(async () => { fireEvent.change(screen.getByLabelText(/单元 \/ 页码/), { target: { value: "P17" } }); });
-    await testAct(async () => { fireEvent.change(screen.getByLabelText(/教材进度图片/), {target:{files:[new File(["png"],"page.png",{type:"image/png"})]}}); });
+    const fileInput = screen.getByLabelText(/教材进度图片/) as HTMLInputElement;
+    await testAct(async () => {
+      fireEvent.change(fileInput, { target: { files: [new File(["png"], "page.png", { type: "image/png" })] } });
+    });
     await screen.findByAltText("教材进度图片");
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "提交下课打卡" })); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: /下课打卡/ })); });
     const saved = demoRepository.read();
     expect(saved.reports).toHaveLength(1);
-    expect(saved.reports[0]).toMatchObject({ material: "验收新教材", comment: "" });
-    expect(saved.students.find(s => s.id === saved.lessons[0].studentId)?.material).toBe("验收新教材");
-    expect(saved.students.find(s => s.id === saved.lessons[0].studentId)?.unit).toContain("P17");
+    expect(saved.reports[0]).toMatchObject({ material: l.material, comment: "" });
+    expect(saved.reports[0].screenshot).toBeTruthy();
     expect(saved.lessons[0].deducted).toBe(l.deducted);
   });
 

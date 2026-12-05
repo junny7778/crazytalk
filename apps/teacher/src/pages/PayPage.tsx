@@ -116,7 +116,7 @@ export function PayPage() {
         <button
           type="button"
           className="th5-notice th5-banner"
-          onClick={() => go(`/lessons/${missingPhotoLessons[0].id}/close`)}
+          onClick={() => go(`/lessons/${missingPhotoLessons[0].id}`)}
         >
           <ImagePlus size={20} />
           <div className="th5-grow">

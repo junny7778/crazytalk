@@ -871,6 +871,36 @@ export function createSeed(): DemoState {
         submittedAt: `${addDays(DEMO_TODAY, -4)}T15:30:00+08:00`,
       },
     ],
+    studentFeedbacks: [
+      {
+        id: "sf-seed-1",
+        studentId: "s8",
+        teacherId: "t1",
+        tutorName: teachers[0]?.name || "T. Carol",
+        office: teachers[0]?.so || "BigBrains",
+        period: "2026-10-2",
+        cutoffLabel: "Oct 2026 (End)",
+        content:
+          "1. Overall Performance: Li Muqing has shown consistent enthusiasm and steady concentration throughout this bi-monthly cycle.\n\n2. Strengths and Progress: Her listening comprehension and classroom interaction improved noticeably. For example, during yesterday's Think 1 role-play, she answered spontaneously in full sentences: \"I visited my grandparents last Sunday and we cooked noodles together!\"\n\n3. Areas for Improvement: She occasionally drops past-tense endings when telling longer stories, such as saying \"walk\" instead of \"walked\" before self-correcting.\n\n4. Suggestions: Keep encouraging her to retell short picture stories aloud with her own words during our warm-up chats at the start of class.",
+        wordCount: 104,
+        submittedAt: `${DEMO_TODAY}T14:20:00+08:00`,
+        updatedAt: `${DEMO_TODAY}T14:20:00+08:00`,
+      },
+      {
+        id: "sf-seed-2",
+        studentId: "s1",
+        teacherId: "t1",
+        tutorName: teachers[0]?.name || "T. Carol",
+        office: teachers[0]?.so || "BigBrains",
+        period: "2026-10-1",
+        cutoffLabel: "Oct 2026 (15th)",
+        content:
+          "1. Overall Performance: Jayden stayed engaged and participated eagerly throughout every Power Up 3 lesson in early October.\n\n2. Strengths and Progress: His listening comprehension and speaking fluency grew noticeably. For example, during our travel map role-play, he asked naturally: \"How can we get to the science museum from the train station?\"\n\n3. Areas for Improvement: He occasionally mixes up past-tense verb forms when telling longer stories before quickly correcting himself.\n\n4. Suggestions: Keep encouraging him to share two or three full sentences about his favorite school activities during warm-up.",
+        wordCount: 90,
+        submittedAt: "2026-10-15T16:10:00+08:00",
+        updatedAt: "2026-10-15T16:10:00+08:00",
+      },
+    ],
     rules: {
       lowBalance: 4,
       trainingRequired: true,

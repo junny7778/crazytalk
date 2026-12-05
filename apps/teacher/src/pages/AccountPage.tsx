@@ -66,7 +66,7 @@ export function AccountPage() {
   return (
     <SubpageShell title={t("accountTitle")} fallback="/me">
       <div className="th5-profilecard th5-card th5-mehead">
-        <Avatar name={teacher?.name || "T"} size={56} />
+        <Avatar name={teacher?.name || "T"} src={teacher?.photo} size={56} />
         <div>
           <h2>{teacher?.name || "Teacher"}</h2>
           <small className="th5-muted">
@@ -110,19 +110,19 @@ export function AccountPage() {
           className="th5-service"
           onClick={() => setPwdOpen(true)}
         >
-          <span className="th5-sheeticon">
-            <KeyRound size={18} />
+          <span className="th5-service-icon" aria-hidden="true">
+            <KeyRound size={19} />
           </span>
           <span>{t("changePasswordAction")}</span>
           <ChevronRight size={16} />
         </button>
         <button
           type="button"
-          className="th5-service"
+          className="th5-service danger"
           onClick={() => setSignOutOpen(true)}
         >
-          <span className="th5-sheeticon">
-            <LogOut size={18} />
+          <span className="th5-service-icon" aria-hidden="true">
+            <LogOut size={19} />
           </span>
           <span>{t("signOutAction")}</span>
           <ChevronRight size={16} />

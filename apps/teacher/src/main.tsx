@@ -3,7 +3,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider, BusinessProvider, businessMode } from "@crazytalk/shared/react";
-import { LoadingFailureScreen, LoadingScreen, ToastProvider } from "@crazytalk/ui";
+import { LoadingFailureScreen, LoadingScreen } from "@crazytalk/ui";
 import "@crazytalk/ui/styles.css";
 import App from "./App";
 import { TeacherLoginPage } from "./pages/LoginPage";
@@ -13,11 +13,7 @@ if (!businessMode()) {
   demoRepository.initializeDemoSamples();
 }
 
-const app = (
-  <ToastProvider>
-    <App />
-  </ToastProvider>
-);
+const app = <App />;
 
 const entry = businessMode() ? (
   <BusinessProvider

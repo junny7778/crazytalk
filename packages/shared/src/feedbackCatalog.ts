@@ -144,7 +144,8 @@ export function trackFeedbackCategoryUsage(
       ),
     )
     .map(normalize);
-  return data.catalog.map((item) => {
+  let anyChanged = false;
+  const next = data.catalog.map((item) => {
     if (item.type !== "反馈分类" || item.usedInFeedback) return item;
     const path = feedbackCategoryPath(data.catalog, item)
       .map((node) => node.name.trim())
@@ -152,8 +153,11 @@ export function trackFeedbackCategoryUsage(
     const used =
       paths.some((value) => value === path || value.startsWith(path + "/")) ||
       historicalChanges.some((value) => value.includes(path));
-    return used ? { ...item, usedInFeedback: true } : item;
+    if (!used) return item;
+    anyChanged = true;
+    return { ...item, usedInFeedback: true };
   });
+  return anyChanged ? next : data.catalog;
 }
 
 export function feedbackCategoryDeletionError(

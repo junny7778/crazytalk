@@ -1,8 +1,12 @@
-import { database, lockBusiness } from "../store";
+import { database, lockBusiness, runBusinessTransaction } from "../store";
 import { applyClassInEvent } from "./webhook-events";
 
 export async function processMappedClassInEvents() {
-  await database.$transaction(async tx => {
+  const pendingCount = await database.classInWebhook.count({
+    where: { processedAt: null, error: { in: ["待关联外部课节", "待关联外部班级"] } },
+  });
+  if (!pendingCount) return;
+  await runBusinessTransaction(async tx => {
     await lockBusiness(tx);
     const pending = await tx.classInWebhook.findMany({ where: { processedAt: null, error: {in:["待关联外部课节","待关联外部班级"]} }, orderBy: { receivedAt: "asc" } });
     for (const row of pending) {

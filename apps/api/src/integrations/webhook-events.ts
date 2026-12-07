@@ -111,17 +111,25 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
   const event = eventSchema.parse(input);
   const mapping = await tx.classInLesson.findFirst({ where: { courseId: event.CourseID, classId: event.ClassID } });
   if (!mapping) return "待关联外部课节";
-  let state = await readState(tx);
-  let lesson = state.lessons.find(item => item.id === mapping.lessonId);
+  const before = await readState(tx);
+  let state = before;
+  let lesson = before.lessons.find(item => item.id === mapping.lessonId);
   if (!lesson) return "本地课节不存在";
   if (lesson.status === "已取消" && event.Cmd !== "Attendance") return null;
   const manualAttendance = !!lesson.incident || !!lesson.attendanceFinal?.老师 || !!lesson.attendanceFinal?.学员;
   if (!mapping.teacherUid || !mapping.studentUid) {
     if (event.Cmd === "Attendance" && lesson.status !== "已取消" && !manualAttendance && !hasFinalPayrollAttendance(lesson)) {
-      lesson.classInAttendanceReceived = true;
-      lesson.classInAttendanceIssue = "课节的 ClassIn 师生账号尚未关联，无法核对最终考勤";
-      if (lesson.status === "未开始") lesson.status = "待确认";
-      await writeState(tx, state);
+      const nextLesson: Lesson = {
+        ...lesson,
+        classInAttendanceReceived: true,
+        classInAttendanceIssue: "课节的 ClassIn 师生账号尚未关联，无法核对最终考勤",
+        ...(lesson.status === "未开始" ? { status: "待确认" as const } : {}),
+      };
+      const nextState = {
+        ...before,
+        lessons: before.lessons.map(item => item.id === nextLesson.id ? nextLesson : item),
+      };
+      await writeState(tx, nextState, before);
     }
     return "待关联外部课节";
   }
@@ -181,6 +189,15 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
     }
     const facts = [teacher, student];
     const issues = facts.map(fact => fact.issue).filter(Boolean);
+    lesson = {
+      ...lesson,
+      ...(lesson.attendanceUpdates ? { attendanceUpdates: { ...lesson.attendanceUpdates } } : {}),
+    };
+    state = {
+      ...before,
+      lessons: before.lessons.map(item => item.id === lesson!.id ? lesson! : item),
+      ...(before.lessonPayBasis ? { lessonPayBasis: { ...before.lessonPayBasis } } : {}),
+    };
     for (const fact of facts) {
       const isTeacher = fact.person === "老师";
       const inKey = isTeacher ? "teacherIn" : "studentIn";
@@ -228,10 +245,21 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
           at: new Date(summary.ClassEndTime * 1000).toISOString(), operator: "ClassIn 回调" }).data;
         lesson = state.lessons.find(item => item.id === mapping.lessonId)!;
       }
-      if (hasFinalPayrollAttendance(lesson)) rememberLessonPay(state, lesson, new Date().toISOString());
+      if (hasFinalPayrollAttendance(lesson)) {
+        if (!state.lessonPayBasis || state.lessonPayBasis === before.lessonPayBasis) {
+          state = { ...state, lessonPayBasis: state.lessonPayBasis ? { ...state.lessonPayBasis } : {} };
+        }
+        rememberLessonPay(state, lesson, new Date().toISOString());
+      }
     }
   } else if (event.Cmd === "End") {
-    if (lesson.status === "未开始") lesson.status = "待确认";
+    if (lesson.status === "未开始") {
+      const updatedLesson: Lesson = { ...lesson, status: "待确认" };
+      state = {
+        ...before,
+        lessons: before.lessons.map(item => item.id === updatedLesson.id ? updatedLesson : item),
+      };
+    }
   } else if (event.Cmd === "Rating") {
     const rating = z.object({ TUID: z.coerce.string(), Comments: z.record(z.object({ S2T: z.object({ Score: z.number().int().min(1).max(5), Comment: z.string() }).optional() })) }).parse(input);
     if (rating.TUID !== mapping.teacherUid) return "评价老师与课节不匹配";
@@ -243,20 +271,26 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
       rating: comment.Score === 5 ? "好评" : "差评", category: "",
       content: comment.Comment || ("ClassIn " + comment.Score + " 星评价"),
     }, operator: "ClassIn 回调" }).data;
-    const feedback = state.feedback[0];
-    feedback.grade = ["", "一星", "二星", "三星", "四星", "五星"][comment.Score];
+    const firstFeedback = { ...state.feedback[0], grade: ["", "一星", "二星", "三星", "四星", "五星"][comment.Score] };
+    state = { ...state, feedback: [firstFeedback, ...state.feedback.slice(1)] };
   } else if (event.Cmd === "Net") {
     const network = z.object({ UID: z.coerce.string(), ActionTime: z.number(), Data: z.record(z.unknown()) }).parse(input);
     if (network.UID !== mapping.teacherUid && network.UID !== mapping.studentUid) return "网络报告成员与课节不匹配";
-    state.events.unshift({
-      id: crypto.randomUUID(), studentId: lesson.studentId, teacherId: lesson.teacherId,
-      date: new Date(network.ActionTime * 1000).toISOString(), type: "网络报告待核实",
-      content: "ClassIn 已收到网络报告，需核实后判定责任。", operator: "ClassIn 回调",
-      relatedType: "lesson", relatedId: lesson.id,
-    });
+    state = {
+      ...before,
+      events: [
+        {
+          id: crypto.randomUUID(), studentId: lesson.studentId, teacherId: lesson.teacherId,
+          date: new Date(network.ActionTime * 1000).toISOString(), type: "网络报告待核实",
+          content: "ClassIn 已收到网络报告，需核实后判定责任。", operator: "ClassIn 回调",
+          relatedType: "lesson", relatedId: lesson.id,
+        },
+        ...before.events,
+      ],
+    };
   } else {
     return "事件已保存，待实现业务映射：" + event.Cmd;
   }
-  await writeState(tx, state);
+  await writeState(tx, state, before);
   return null;
 }

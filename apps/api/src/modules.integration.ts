@@ -109,8 +109,8 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   const own: DemoState = await (await fetch(origin + "/api/state", { headers: teacherHeaders })).json();
   const ownTeacher = own.teachers[0];
   const savedAvailability = await fetch(origin + "/api/commands", { method: "POST", headers: teacherHeaders, body: JSON.stringify({ requestId: randomUUID(), command: { type: "teacher.save", teacher: { ...ownTeacher, availabilityNote: "老师自助提交专项" } } }) });
-  assert.equal(savedAvailability.status, 201, await savedAvailability.text());
-  assert.equal((await read()).teachers.find(t => t.id === ownTeacher.id)!.availabilityNote, "老师自助提交专项");
+  assert.equal(savedAvailability.status, 400);
+  assert.ok((await savedAvailability.text()).includes("可上课时间由教务维护"));
   assert.ok(own.payroll.every(p => p.teacherId === ownTeacher.id && p.status !== "待确认"));
   assert.ok((own.settlements ?? []).every(p => p.teacherId === ownTeacher.id));
   assert.equal(own.payTerms?.length ?? 0, 0);

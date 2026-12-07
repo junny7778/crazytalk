@@ -11,29 +11,11 @@ import { scopeState } from "../../../../packages/shared/src/access";
 import { database, readStateReadOnly } from "../store";
 import { randomUUID } from "node:crypto";
 import { attachmentOss, newAttachmentBucket } from "./attachment-oss";
+import { extractFileIds } from "./file-access";
 
 const THUMB_PROCESS = "image/resize,w_480,m_lfit/quality,q_80/format,webp";
 const MAX_VISIBLE_FILES_CACHE = 200;
-const FILE_URL_RE = /\/api\/files\/([a-zA-Z0-9_-]+)/g;
 const visibleFilesCache = new Map<string, Set<string>>();
-
-function extractFileIds(value: unknown, ids: Set<string>): void {
-  if (typeof value === "string") {
-    if (!value.includes("/api/files/")) return;
-    FILE_URL_RE.lastIndex = 0;
-    for (const match of value.matchAll(FILE_URL_RE)) {
-      if (match[1]) ids.add(match[1]);
-    }
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) extractFileIds(item, ids);
-    return;
-  }
-  if (value && typeof value === "object") {
-    for (const item of Object.values(value)) extractFileIds(item, ids);
-  }
-}
 
 function cacheVisibleFiles(key: string, ids: Set<string>) {
   if (visibleFilesCache.size >= MAX_VISIBLE_FILES_CACHE) {

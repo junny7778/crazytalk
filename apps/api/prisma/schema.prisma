@@ -19,6 +19,8 @@ model Account {
   preferences  Json      @default("{}")
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
+
+  @@index([teacherId])
 }
 
 model Session {
@@ -27,6 +29,9 @@ model Session {
   account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
   csrfToken String
   expiresAt DateTime
+
+  @@index([accountId])
+  @@index([expiresAt])
 }
 
 model AppliedCommand {
@@ -36,6 +41,8 @@ model AppliedCommand {
   command   Json
   message   String
   createdAt DateTime @default(now())
+
+  @@index([accountId, createdAt])
 }
 
 model BusinessSettings {
@@ -53,6 +60,8 @@ model Student {
   id          String        @id
   position    Int
   data        Json
+
+  @@index([position])
 }
 
 model Teacher {
@@ -60,6 +69,8 @@ model Teacher {
   id       String   @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Lesson {
@@ -80,12 +91,15 @@ model Lesson {
 
   @@index([teacherId, date, time])
   @@index([studentId, date])
+  @@index([position])
 }
 
 model Feedback {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Credit {
@@ -98,24 +112,35 @@ model Credit {
   id        String  @id
   position  Int
   data      Json
+
+  @@index([position])
+  @@index([studentId])
+  @@index([orderId])
+  @@index([lessonId])
 }
 
 model Event {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model TeacherAction {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Payroll {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Report {
@@ -126,48 +151,63 @@ model Report {
   data     Json
 
   @@index([lessonId])
+  @@index([position])
 }
 
 model Role {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model TeamAccount {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Catalog {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Leave {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Referral {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Task {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model ClassInAccount {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Order {
@@ -177,24 +217,32 @@ model Order {
   id       String        @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model SlotLock {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model PayTerms {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Settlement {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Intake {
@@ -221,6 +269,9 @@ model ClassInJob {
   operationId String?
   retryAt DateTime?
   @@index([operationId])
+  @@index([status, retryAt, createdAt])
+  @@index([lessonId, status])
+  @@index([operation, createdAt])
   id        String   @id @default(uuid())
   lessonId  String?
   classLocalId String?
@@ -249,6 +300,9 @@ model ClassInWebhook {
   receivedAt  DateTime  @default(now())
   processedAt DateTime?
   error       String?
+
+  @@index([processedAt, error, receivedAt])
+  @@index([receivedAt])
 }
 
 model ClassInLesson {
@@ -261,6 +315,10 @@ model ClassInLesson {
   activityId String?
   externalUpdatedAt Int?
   externalFacts Json?
+
+  @@index([courseId, classId])
+  @@index([courseId])
+  @@index([activityId])
 }
 
 model ClassInClass {
@@ -283,34 +341,46 @@ model TeacherCheckIn {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model Announcement {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model TeacherMessage {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model TrainingCourse {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model TrainingAttempt {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }
 
 model StudentFeedback {
   id       String @id
   position Int
   data     Json
+
+  @@index([position])
 }

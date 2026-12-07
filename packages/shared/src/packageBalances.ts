@@ -38,10 +38,16 @@ export function refreshPackageBalances(data: DemoState) {
   for (const order of data.orders ?? [])
     for (const id of order.studentIds)
       balances.set(id, (balances.get(id) ?? 0) + order.balance);
-  for (const student of data.students) {
+  let copied = false;
+  for (let i = 0; i < data.students.length; i++) {
+    const student = data.students[i];
     const balance = balances.get(student.id);
-    if (balance !== undefined) {
-      student.balance = balance;
+    if (balance !== undefined && student.balance !== balance) {
+      if (!copied) {
+        data.students = [...data.students];
+        copied = true;
+      }
+      data.students[i] = { ...student, balance };
     }
   }
 }

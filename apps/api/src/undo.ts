@@ -14,10 +14,37 @@ export const undoSchema = z.object({
   capturedPayIds: z.array(z.string()).optional(),
 });
 export function undoConfirmation(
-  state: DemoState,
+  beforeState: DemoState,
   snapshot: z.infer<typeof undoSchema>,
   operator: string,
 ) {
+  const targetIds = new Set(snapshot.before.map((b) => b.id));
+  const studentIds = new Set<string>();
+  const teacherIds = new Set<string>();
+  const state: DemoState = {
+    ...beforeState,
+    lessons: beforeState.lessons.map((l) => {
+      if (!targetIds.has(l.id)) return l;
+      studentIds.add(l.studentId);
+      teacherIds.add(l.teacherId);
+      return structuredClone(l);
+    }),
+    credits: [...beforeState.credits],
+    events: [...beforeState.events],
+    lessonPayBasis: beforeState.lessonPayBasis
+      ? { ...beforeState.lessonPayBasis }
+      : undefined,
+  };
+  state.orders = beforeState.orders?.map((o) =>
+    o.studentIds.some((id) => studentIds.has(id)) ? structuredClone(o) : o,
+  );
+  state.payroll = beforeState.payroll.map((p) =>
+    teacherIds.has(p.teacherId) ? structuredClone(p) : p,
+  );
+  state.students = beforeState.students.map((s) =>
+    studentIds.has(s.id) ? structuredClone(s) : s,
+  );
+
   for (const before of snapshot.before) {
     const current = state.lessons.find((lesson) => lesson.id === before.id);
     const completed = snapshot.after.find((lesson) => lesson.id === before.id);

@@ -1,13 +1,26 @@
 import { assertCommandAccess } from "../../../../packages/shared/src/access";
 import { accountBalanceAlignmentIssue } from "../../../../packages/shared/src/packageBalances";
 import { finishStudentAccountChange } from "../../../../packages/shared/src/classInChanges";
-import { database, lockBusiness, readState, writeState } from "../store";
+import { lockBusiness, readState, writeState, runBusinessTransaction } from "../store";
 
 export async function advanceAccountChanges() {
-  await database.$transaction(async (tx) => {
+  await runBusinessTransaction(async (tx) => {
     await lockBusiness(tx);
-    const state = await readState(tx);
-    const before = structuredClone(state);
+    const before = await readState(tx);
+    if (!before.students.some((s) => s.classInChange && !s.classInChange.error)) {
+      return;
+    }
+    const state = {
+      ...before,
+      students: before.students.map((s) =>
+        s.classInChange ? structuredClone(s) : s,
+      ),
+      classInAccounts: structuredClone(before.classInAccounts),
+      orders: structuredClone(before.orders),
+      credits: [...before.credits],
+      lessons: before.lessons,
+      events: [...before.events],
+    };
     for (const student of state.students) {
       const change = student.classInChange;
       if (!change || change.error) continue;

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { requireIdentity } from "../auth";
 import { transition } from "../../../../packages/shared/src/domain";
 import { canBusiness, scopeState } from "../../../../packages/shared/src/access";
-import { database, readState, writeState, lockBusiness } from "../store";
+import { database, readState, writeState, lockBusiness, runBusinessTransaction } from "../store";
 import { matchingSurveyAnswers, studentSurveyPrefill } from "../../../../packages/shared/src/studentSurvey";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -56,7 +56,7 @@ export class IntakeController {
   @Post(":token/reopen")
   async reopen(@Req() request: IncomingMessage, @Param("token") token: string) {
     const identity = await requireIdentity(request, true);
-    await database.$transaction(async (tx) => {
+    await runBusinessTransaction(async (tx) => {
       await lockBusiness(tx);
       const state = await readState(tx);
       if (!canBusiness(state, identity, "student.edit") ||
@@ -83,7 +83,7 @@ export class IntakeController {
     await this.entry(token);
     const answers = matchingSurveyAnswers.parse(body);
     const input = z.object({ initialName: z.string().optional() }).parse(body);
-    await database.$transaction(async tx => {
+    await runBusinessTransaction(async tx => {
       await lockBusiness(tx);
       const state = await readState(tx);
       if (!state.students.some(student => student.surveyToken === token)) throw new NotFoundException("问卷未关联学员");
@@ -97,7 +97,7 @@ export class IntakeController {
       });
       if (result.count !== 1) throw new ConflictException("问卷已提交或作废");
       const next = transition(state, { type: "survey.submit", token, answers, nameEdited, submittedAt, revision: entry.revisionOpen, operator: "家长问卷" });
-      await writeState(tx, next.data);
+      await writeState(tx, next.data, state);
     });
     return {};
   }

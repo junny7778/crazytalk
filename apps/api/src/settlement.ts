@@ -1,4 +1,4 @@
-import { database, lockBusiness, readState, writeState } from "./store";
+import { lockBusiness, readState, runBusinessTransaction, writeState } from "./store";
 import { configureBusinessClock } from "../../../packages/shared/src/model";
 import { transition } from "../../../packages/shared/src/domain";
 import { autoSettleLessons } from "../../../packages/shared/src/autoLessonSettlement";
@@ -11,7 +11,7 @@ import { getStudentScheduleProgress } from "../../../packages/shared/src/schedul
 import { queueClassInChanges } from "./integrations/outbox";
 
 export async function settleCompletedLessons() {
-  return database.$transaction(
+  return runBusinessTransaction(
     async (tx) => {
       await lockBusiness(tx);
       configureBusinessClock();

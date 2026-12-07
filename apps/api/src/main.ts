@@ -55,6 +55,7 @@ class HealthController {
 
 let settlementTimer: NodeJS.Timeout;
 let workerTimer: NodeJS.Timeout;
+let cleanupTimer: NodeJS.Timeout;
 let settlementWork: Promise<void> | undefined;
 let workerWork: Promise<void> | undefined;
 
@@ -73,6 +74,7 @@ class AppModule {
   async onApplicationShutdown() {
     clearInterval(settlementTimer);
     clearInterval(workerTimer);
+    clearInterval(cleanupTimer);
     await Promise.allSettled([settlementWork, workerWork]);
     await database.$disconnect();
   }
@@ -113,8 +115,14 @@ async function start() {
         workerWork = undefined;
       });
   }, 5000);
+  cleanupTimer = setInterval(() => {
+    void database.session
+      .deleteMany({ where: { expiresAt: { lt: new Date() } } })
+      .catch(() => {});
+  }, 3600_000);
   settlementTimer.unref();
   workerTimer.unref();
+  cleanupTimer.unref();
 }
 
 start().catch(() => {

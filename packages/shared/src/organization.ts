@@ -138,14 +138,18 @@ export function organizationView(data: DemoState, params: URLSearchParams) {
 
 export function migrateStudentOwners(data: DemoState) {
   let changed = false;
-  for (const student of data.students) {
+  for (let i = 0; i < data.students.length; i++) {
+    const student = data.students[i];
     if (student.ownerAccountId || !student.owner) continue;
     const candidates = data.accounts.filter(a => isOpsRole(a.roleId) && a.name === student.owner &&
       (!student.roster?.fields["队别"] || a.team === student.roster.fields["队别"]) &&
       (!student.roster?.fields["组别"] || a.group === student.roster.fields["组别"]));
     if (candidates.length !== 1) continue;
-    student.ownerAccountId = candidates[0].id;
-    changed = true;
+    if (!changed) {
+      data.students = [...data.students];
+      changed = true;
+    }
+    data.students[i] = { ...student, ownerAccountId: candidates[0].id };
   }
   return changed;
 }

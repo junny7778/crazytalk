@@ -6,7 +6,7 @@ import { processMappedClassInEvents } from "./webhook-replay";
 import { createHash } from "node:crypto";
 import { loadClassInConfiguration } from "./credentials";
 import { z } from "zod";
-import { database, lockBusiness, readState, writeState, type Transaction } from "../store";
+import { database, lockBusiness, readState, writeState, runBusinessTransaction, type Transaction } from "../store";
 import { ClassInClient, ClassInUncertainError, ClassInTransportError } from "./classin";
 import { lessonSchema } from "../../../../packages/shared/src/model";
 
@@ -16,18 +16,25 @@ export async function processClassInJob(clientFactory = async () => new ClassInC
     if (!rows[0].acquired) return;
     const abandoned = await database.classInJob.findMany({ where: { status: "processing" } });
     for (const job of abandoned) {
-      await database.$transaction(async tx => {
+      await runBusinessTransaction(async tx => {
         await lockBusiness(tx);
         await tx.classInJob.update({ where: { id: job.id }, data: { status: "uncertain", error: "同步进程中断，外部执行结果待核实" } });
-        const state = await readState(tx);
-        const lesson = state.lessons.find(item => item.id === job.lessonId);
-        if (lesson) {
+        const before = await readState(tx);
+        const target = before.lessons.find(item => item.id === job.lessonId);
+        if (target) {
+          const lesson = structuredClone(target);
           lesson.sync = "未同步";
           lesson.syncReason = "同步进程中断，外部执行结果待核实";
           lesson.syncState = "uncertain"; lesson.syncRetryable = false;
-          refreshOffboardRebooking(state);
+          const hasRebooking = before.tasks.some(t => t.rebooking);
+          const state = {
+            ...before,
+            lessons: before.lessons.map(item => item.id === lesson.id ? lesson : item),
+            tasks: hasRebooking ? before.tasks.map(t => (t.rebooking ? structuredClone(t) : t)) : before.tasks,
+          };
+          if (hasRebooking) refreshOffboardRebooking(state);
           await refreshRefundSync(tx, state);
-          await writeState(tx, state);
+          await writeState(tx, state, before);
         }
       });
     }
@@ -43,15 +50,22 @@ async function runNextJob(clientFactory: () => Promise<ClassInClient>) {
   if (!job) return;
   const uncertainEarlier = await database.classInJob.count({ where: { ...(job.lessonId ? {lessonId:job.lessonId} : {classLocalId:job.classLocalId, payload:{path:["courseId"],equals:z.object({courseId:z.string()}).parse(job.payload).courseId}}), status: "uncertain" } });
   if (uncertainEarlier) {
-    await database.$transaction(async tx => {
+    await runBusinessTransaction(async tx => {
       await lockBusiness(tx);
       await tx.classInJob.update({ where: { id: job.id }, data: { status: "blocked", error: "同课节存在结果未知的同步任务" } });
-      const state = await readState(tx);
-      const lesson = state.lessons.find(item => item.id === job.lessonId);
+      const before = await readState(tx);
+      const target = before.lessons.find(item => item.id === job.lessonId);
+      const lesson = target ? structuredClone(target) : undefined;
       if (lesson) { lesson.sync = "未同步"; lesson.syncReason = "同课节存在结果未知的同步任务"; lesson.syncState = "blocked"; lesson.syncRetryable = false; }
-      refreshOffboardRebooking(state);
+      const hasRebooking = before.tasks.some(t => t.rebooking);
+      const state = {
+        ...before,
+        lessons: lesson ? before.lessons.map(item => item.id === lesson.id ? lesson : item) : before.lessons,
+        tasks: hasRebooking ? before.tasks.map(t => (t.rebooking ? structuredClone(t) : t)) : before.tasks,
+      };
+      if (hasRebooking) refreshOffboardRebooking(state);
       await refreshRefundSync(tx, state);
-      await writeState(tx, state);
+      await writeState(tx, state, before);
     });
     return;
   }
@@ -158,24 +172,33 @@ async function runNextJob(clientFactory: () => Promise<ClassInClient>) {
     }
     failure = error instanceof Error ? error.message : "ClassIn 同步失败";
   }
-  await database.$transaction(async tx => {
+  await runBusinessTransaction(async tx => {
     await lockBusiness(tx);
-    const state = await readState(tx);
-    const lesson = state.lessons.find(item => item.id === job.lessonId);
+    const before = await readState(tx);
+    const target = before.lessons.find(item => item.id === job.lessonId);
     const newer = await tx.classInJob.count({ where: { lessonId: job.lessonId, createdAt: { gt: job.createdAt } } });
     const snapshot = job.lessonId ? lessonSchema.parse(job.payload) : undefined;
-    const sameIntent = lesson && snapshot && ["studentId","teacherId","date","time","duration","status"].every(key => Reflect.get(lesson,key) === Reflect.get(snapshot,key));
-    if (lesson && !newer && sameIntent) {
+    const sameIntent = target && snapshot && ["studentId","teacherId","date","time","duration","status"].every(key => Reflect.get(target,key) === Reflect.get(snapshot,key));
+    let nextLessons = before.lessons;
+    if (target && !newer && sameIntent) {
+      const lesson = structuredClone(target);
       if (!failure) delete lesson.classInPreviousSlot;
       lesson.sync = retryAt ? "处理中" : failure ? "未同步" : "已同步";
       lesson.syncReason = retryAt ? "正在处理" : failure || "";
       lesson.syncState = retryAt ? "pending" : uncertain ? "uncertain" : failure ? "failed" : "completed";
       lesson.syncRetryable = !retryAt && !!failure && (!uncertain || currentStep === "course.create");
+      nextLessons = before.lessons.map(item => item.id === lesson.id ? lesson : item);
     }
+    const hasRebooking = before.tasks.some(t => t.rebooking);
+    const state = {
+      ...before,
+      lessons: nextLessons,
+      tasks: hasRebooking ? before.tasks.map(t => (t.rebooking ? structuredClone(t) : t)) : before.tasks,
+    };
     await tx.classInJob.update({ where: { id: job.id }, data: { status: retryAt ? "pending" : uncertain ? "uncertain" : failure ? "failed" : "completed", retryAt, error: failure } });
-    refreshOffboardRebooking(state);
+    if (hasRebooking) refreshOffboardRebooking(state);
     await refreshRefundSync(tx, state);
-    await writeState(tx, state);
+    await writeState(tx, state, before);
   });
 }
 

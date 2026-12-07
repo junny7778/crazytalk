@@ -278,15 +278,350 @@ function required<T>(value: T | undefined, message: string): T {
   if (value === undefined) throw new Error(message);
   return value;
 }
+const validatedImmutableRecords = new WeakSet<object>();
+
+export function markValidatedImmutableRecords(state: DemoState) {
+  for (const t of state.teachers) validatedImmutableRecords.add(t);
+  for (const s of state.students) validatedImmutableRecords.add(s);
+  for (const f of state.feedback) validatedImmutableRecords.add(f);
+}
+
+function cloneMatching<T>(list: T[], match: (item: T) => boolean): T[] {
+  let changed = false;
+  const next = list.map((item) => {
+    if (!match(item)) return item;
+    changed = true;
+    return structuredClone(item);
+  });
+  return changed ? next : [...list];
+}
+
+function cloneStateForCommand(current: DemoState, command: Command): DemoState {
+  if ((current.packageBalanceVersion ?? 0) < 2) {
+    return structuredClone(current);
+  }
+  const base: DemoState = {
+    ...current,
+  };
+
+  switch (command.type) {
+    case "service.add":
+    case "student.reminder.preview":
+    case "student.courseReminder.preview":
+    case "language.set":
+      return base;
+
+    case "task.add":
+      base.tasks = [...(current.tasks ?? [])];
+      return base;
+    case "task.complete":
+      base.tasks = cloneMatching(current.tasks ?? [], (t) => t.id === command.id);
+      return base;
+
+    case "referral.add":
+      base.referrals = [...(current.referrals ?? [])];
+      return base;
+
+    case "slot.lock":
+    case "slot.release":
+      base.slotLocks = structuredClone(current.slotLocks ?? []);
+      return base;
+
+    case "lesson.resolve":
+    case "lesson.correct":
+    case "lesson.incident":
+    case "lesson.attendance":
+    case "lesson.notice":
+    case "lesson.plannedUnits.update":
+    case "lesson.link":
+    case "lesson.retry": {
+      const lessonIds = new Set(
+        command.type === "lesson.resolve" ? command.ids : [command.id],
+      );
+      const studentIds = new Set<string>();
+      const teacherIds = new Set<string>();
+      if (command.type === "lesson.link") studentIds.add(command.studentId);
+      base.lessons = cloneMatching(current.lessons, (l) => {
+        if (!lessonIds.has(l.id)) return false;
+        studentIds.add(l.studentId);
+        teacherIds.add(l.teacherId);
+        return true;
+      });
+      base.students = cloneMatching(current.students, (s) => studentIds.has(s.id));
+      base.orders = current.orders
+        ? cloneMatching(current.orders, (o) => o.studentIds.some((id) => studentIds.has(id)))
+        : undefined;
+      base.credits = [...current.credits];
+      base.payroll = cloneMatching(current.payroll, (p) => teacherIds.has(p.teacherId));
+      base.lessonPayBasis = current.lessonPayBasis ? { ...current.lessonPayBasis } : undefined;
+      if (current.tasks?.some((t) => t.rebooking)) {
+        base.tasks = structuredClone(current.tasks);
+      }
+      return base;
+    }
+
+    case "lesson.schedule": {
+      base.lessons = [...current.lessons];
+      base.students = cloneMatching(current.students, (s) => s.id === command.studentId);
+      base.orders = current.orders
+        ? cloneMatching(current.orders, (o) => o.studentIds.includes(command.studentId))
+        : undefined;
+      base.slotLocks = structuredClone(current.slotLocks ?? []);
+      base.credits = [...current.credits];
+      if (current.tasks?.some((t) => t.rebooking)) {
+        base.tasks = structuredClone(current.tasks);
+      }
+      return base;
+    }
+
+    case "lesson.reschedule":
+    case "lesson.cancel":
+    case "lesson.changeTeacher": {
+      const targetId = "id" in command ? command.id : undefined;
+      const targetStudentId = "studentId" in command ? command.studentId : current.lessons.find((l) => l.id === targetId)?.studentId;
+      base.lessons = cloneMatching(current.lessons, (l) =>
+        (targetId && l.id === targetId) || (targetStudentId ? l.studentId === targetStudentId : false),
+      );
+      base.students = targetStudentId
+        ? cloneMatching(current.students, (s) => s.id === targetStudentId)
+        : structuredClone(current.students);
+      base.orders = current.orders
+        ? targetStudentId
+          ? cloneMatching(current.orders, (o) => o.studentIds.includes(targetStudentId))
+          : structuredClone(current.orders)
+        : undefined;
+      base.slotLocks = structuredClone(current.slotLocks ?? []);
+      base.credits = [...current.credits];
+      if (current.tasks?.some((t) => t.rebooking) || command.type === "lesson.changeTeacher") {
+        base.tasks = structuredClone(current.tasks ?? []);
+      }
+      return base;
+    }
+
+    case "credit.add":
+    case "credit.deduct":
+    case "order.buy":
+    case "order.join": {
+      const targetIds = new Set(
+        command.type === "order.buy" ? command.studentIds : [command.studentId],
+      );
+      const sourceOrderIds = new Set<string>();
+      base.orders = current.orders
+        ? cloneMatching(current.orders, (o) => {
+            const match =
+              ("orderId" in command && o.id === command.orderId) ||
+              o.studentIds.some((id) => targetIds.has(id));
+            if (match) {
+              sourceOrderIds.add(o.id);
+              for (const id of o.studentIds) targetIds.add(id);
+            }
+            return match;
+          })
+        : undefined;
+      for (const o of base.orders ?? []) {
+        if (o.studentIds.some((id) => targetIds.has(id))) {
+          sourceOrderIds.add(o.id);
+          for (const id of o.studentIds) targetIds.add(id);
+        }
+      }
+      base.students = cloneMatching(current.students, (s) => targetIds.has(s.id));
+      const needsMergeClone =
+        command.type === "order.buy" ||
+        command.type === "order.join" ||
+        command.type === "credit.add" ||
+        command.type === "credit.deduct";
+      base.credits = needsMergeClone
+        ? cloneMatching(
+            current.credits,
+            (c) =>
+              targetIds.has(c.studentId) ||
+              !c.orderId ||
+              sourceOrderIds.has(c.orderId),
+          )
+        : [...current.credits];
+      if (needsMergeClone) {
+        base.lessons = cloneMatching(
+          current.lessons,
+          (l) =>
+            targetIds.has(l.studentId) ||
+            !l.orderId ||
+            sourceOrderIds.has(l.orderId),
+        );
+      }
+      if (command.type === "order.join" || command.type === "order.buy") {
+        base.classInAccounts = structuredClone(current.classInAccounts);
+      }
+      return base;
+    }
+
+    case "student.create":
+    case "student.edit":
+    case "student.profile":
+    case "student.details.update":
+    case "student.history.update":
+    case "student.scheduleIntent.update":
+    case "student.bindClassIn":
+    case "survey.issue":
+    case "survey.submit": {
+      const targetStudentId =
+        command.type === "student.scheduleIntent.update"
+          ? command.studentId
+          : command.type === "survey.submit"
+            ? current.students.find((s) => s.surveyToken === command.token)?.id
+            : command.type === "student.create"
+              ? undefined
+              : command.id;
+      base.students = targetStudentId
+        ? cloneMatching(current.students, (s) => s.id === targetStudentId)
+        : [...current.students];
+      if (command.type === "student.bindClassIn") {
+        base.classInAccounts = structuredClone(current.classInAccounts);
+        base.orders = structuredClone(current.orders);
+        base.lessons = cloneMatching(current.lessons, (l) => l.studentId === command.id);
+        base.students = structuredClone(current.students);
+      } else if (targetStudentId) {
+        base.tasks = cloneMatching(current.tasks ?? [], (t) => t.studentId === targetStudentId);
+      }
+      return base;
+    }
+
+    case "feedback.create":
+    case "feedback.edit":
+    case "feedback.customer":
+    case "feedback.tm":
+    case "feedback.offset":
+    case "feedback.followUp":
+    case "feedback.measures":
+    case "feedback.process":
+    case "feedback.verdict": {
+      const fid = "id" in command ? command.id : undefined;
+      base.feedback = fid
+        ? cloneMatching(current.feedback, (f) => f.id === fid)
+        : [...current.feedback];
+      base.actions = [...current.actions];
+      base.catalog = structuredClone(current.catalog);
+      return base;
+    }
+
+    case "action.confirm":
+      base.actions = cloneMatching(current.actions, (a) => a.id === command.id);
+      return base;
+
+    case "studentFeedback.save":
+      base.studentFeedbacks = cloneMatching(
+        current.studentFeedbacks ?? [],
+        (sf) =>
+          sf.studentId === command.feedback.studentId &&
+          sf.teacherId === command.feedback.teacherId &&
+          sf.period === command.feedback.period,
+      );
+      return base;
+
+    case "report.save": {
+      base.reports = cloneMatching(current.reports, (r) => r.lessonId === command.report.lessonId);
+      base.lessons = cloneMatching(current.lessons, (l) => l.id === command.report.lessonId);
+      return base;
+    }
+
+    case "report.correct": {
+      const rep = current.reports.find((r) => r.id === command.id);
+      base.reports = cloneMatching(current.reports, (r) => r.id === command.id);
+      if (rep) {
+        base.lessons = cloneMatching(current.lessons, (l) => l.id === rep.lessonId);
+      }
+      return base;
+    }
+
+    case "teacher.save":
+      base.teachers = cloneMatching(current.teachers, (t) => t.id === command.teacher.id);
+      base.accounts = cloneMatching(current.accounts, (a) => a.teacherId === command.teacher.id);
+      return base;
+
+    case "teacher.account.create":
+    case "teacher.account.status":
+      base.teachers = cloneMatching(current.teachers, (t) => t.id === command.teacherId);
+      base.accounts = cloneMatching(current.accounts, (a) => a.teacherId === command.teacherId);
+      return base;
+
+    case "teacher.leave":
+    case "leave.request": {
+      const targetTeacherId =
+        command.type === "leave.request" ? command.leave.teacherId : command.teacherId;
+      base.teachers = cloneMatching(current.teachers, (t) => t.id === targetTeacherId);
+      base.leaves = [...current.leaves];
+      if (command.type === "teacher.leave" && command.cancelLessons) {
+        base.lessons = cloneMatching(current.lessons, (l) => l.teacherId === targetTeacherId);
+        base.students = structuredClone(current.students);
+      }
+      return base;
+    }
+
+    case "leave.review": {
+      const targetLeave = current.leaves.find((l) => l.id === command.id);
+      base.leaves = cloneMatching(current.leaves, (l) => l.id === command.id);
+      if (targetLeave) {
+        base.teachers = cloneMatching(current.teachers, (t) => t.id === targetLeave.teacherId);
+        base.lessons = cloneMatching(current.lessons, (l) => l.teacherId === targetLeave.teacherId);
+      }
+      return base;
+    }
+
+    case "checkin.submit":
+      base.teacherCheckIns = cloneMatching(
+        current.teacherCheckIns ?? [],
+        (c) => c.teacherId === command.teacherId && c.date === command.date,
+      );
+      return base;
+
+    case "announcement.save":
+    case "announcement.delete":
+      base.announcements = cloneMatching(current.announcements ?? [], (a) => a.id === ("id" in command ? command.id : command.announcement.id));
+      return base;
+
+    case "teacherMessage.send":
+      base.teacherMessages = [...(current.teacherMessages ?? [])];
+      return base;
+
+    case "teacherMessage.read":
+      base.teacherMessages = cloneMatching(current.teacherMessages ?? [], (m) => m.id === command.id);
+      return base;
+
+    case "teacherMessage.readAll":
+      base.teacherMessages = cloneMatching(current.teacherMessages ?? [], (m) => m.teacherId === command.teacherId);
+      return base;
+
+    case "trainingCourse.save":
+      base.trainingCourses = cloneMatching(current.trainingCourses ?? [], (c) => c.id === command.course.id);
+      return base;
+
+    case "training.attempt.submit":
+      base.trainingAttempts = [...(current.trainingAttempts ?? [])];
+      base.teachers = cloneMatching(current.teachers, (t) => t.id === command.teacherId);
+      return base;
+
+    default:
+      return structuredClone(current);
+  }
+}
+
 export function transition(
   current: DemoState,
   command: Command,
 ): { data: DemoState; message: string } {
-  const data = structuredClone(current);
-  data.teachers = data.teachers.map((record) => teacherSchema.parse(record));
-  data.students = data.students.map((record) => studentSchema.parse(record));
+  const data = cloneStateForCommand(current, command);
+  const parseIfNeeded = <T extends object>(list: T[], schema: { parse: (v: unknown) => T }) => {
+    let changed = false;
+    const mapped = list.map((record) => {
+      if (validatedImmutableRecords.has(record)) return record;
+      changed = true;
+      return schema.parse(record);
+    });
+    return changed ? mapped : list;
+  };
+  data.teachers = parseIfNeeded(data.teachers, teacherSchema);
+  data.students = parseIfNeeded(data.students, studentSchema);
   migrateStudentOwners(data);
-  data.feedback = data.feedback.map((record) => feedbackSchema.parse(record));
+  data.feedback = parseIfNeeded(data.feedback, feedbackSchema);
   data.catalog = trackFeedbackCategoryUsage(data);
   data.tasks ??= [];
   data.referrals ??= [];
@@ -331,6 +666,9 @@ export function transition(
     if (relatedId && data.teacherMessages.some((m) => m.relatedId === relatedId)) {
       return;
     }
+    if (data.teacherMessages === current.teacherMessages) {
+      data.teacherMessages = [...data.teacherMessages];
+    }
     data.teacherMessages.unshift({
       id: id(),
       teacherId,
@@ -370,6 +708,9 @@ export function transition(
             : command.type.startsWith("lesson.") && "id" in command
               ? { relatedType: "lesson" as const, relatedId: command.id }
               : undefined);
+    if (data.events === current.events) {
+      data.events = [...data.events];
+    }
     data.events.unshift({
       id: id(),
       type,
@@ -425,6 +766,9 @@ export function transition(
       lessonIds: input.lessonIds,
       rebooking: input.rebooking,
     };
+    if (data.tasks === current.tasks) {
+      data.tasks = [...data.tasks];
+    }
     data.tasks.unshift(task);
     return task;
   }
@@ -3681,7 +4025,10 @@ export function transition(
     }
   }
   data.catalog = trackFeedbackCategoryUsage(data);
-  initializeTeacherNumbers(data);
+  if (data.teachers.some((t) => !t.teacherNumber)) {
+    data.teachers = data.teachers.map((t) => (t.teacherNumber ? t : { ...t }));
+    initializeTeacherNumbers(data);
+  }
   refreshPackageBalances(data);
   data.revision++;
   if (["student.create", "student.profile", "student.details.update", "student.edit", "student.import"].includes(command.type)) {

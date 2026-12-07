@@ -10,13 +10,13 @@ import {
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
 import { requireIdentity } from "../auth";
-import { database, lockBusiness, readState, writeState } from "../store";
+import { database, lockBusiness, readState, runBusinessTransaction, writeState } from "../store";
 import {
   canBusiness,
   scopeState,
   type BusinessIdentity,
 } from "../../../../packages/shared/src/access";
-import type { DemoState } from "../../../../packages/shared/src/model";
+import type { DemoState, Lesson } from "../../../../packages/shared/src/model";
 
 function candidates(state: DemoState, identity: BusinessIdentity) {
   const actor = state.accounts.find((a) => a.id === identity.accountId)!;
@@ -186,7 +186,7 @@ export class ClassInClassesController {
       .safeParse(input);
     if (!parsed.success) throw new BadRequestException("操作参数无效");
     const body = parsed.data;
-    return database.$transaction(async (tx) => {
+    return runBusinessTransaction(async (tx) => {
       await lockBusiness(tx);
       const state = await readState(tx);
       if (
@@ -394,12 +394,12 @@ export class ClassInClassesController {
     if (!parsed.success)
       throw new BadRequestException("请填写核实结论、外部编号及依据");
     const body = parsed.data;
-    return database.$transaction(async (tx) => {
+    return runBusinessTransaction(async (tx) => {
       await lockBusiness(tx);
-      const state = await readState(tx);
-      if (!canBusiness(state, identity, "sync.retry"))
+      const before = await readState(tx);
+      if (!canBusiness(before, identity, "sync.retry"))
         throw new ForbiddenException();
-      const scoped = scopeState(state, identity);
+      const scoped = scopeState(before, identity);
       const job = await tx.classInJob.findUnique({ where: { id: body.jobId } });
       if (!job || !["uncertain", "failed", "blocked"].includes(job.status))
         throw new BadRequestException("同步状态已变化，请刷新后核实");
@@ -481,7 +481,7 @@ export class ClassInClassesController {
             data: {
               classId: body.classId,
               activityId: body.activityId,
-              teacherUid: state.teachers.find(
+              teacherUid: before.teachers.find(
                 (t) => t.id === payload.teacherId,
               )!.classInUid,
             },
@@ -503,7 +503,7 @@ export class ClassInClassesController {
             where: { id: group.id },
             data: {
               courseId: body.courseId,
-              mainTeacherUid: state.accounts.find(
+              mainTeacherUid: before.accounts.find(
                 (a) => a.id === group.ownerAccountId,
               )?.classInUid,
             },
@@ -511,7 +511,7 @@ export class ClassInClassesController {
         } else if (step === "lesson.edit" || step === "lesson.cancel")
           completed = true;
         else if (step === "owner.headteacher") {
-          const owner = state.accounts.find(
+          const owner = before.accounts.find(
             (a) => a.id === payload.ownerAccountId,
           )!;
           payload.ownerUid = owner.classInUid;
@@ -556,7 +556,7 @@ export class ClassInClassesController {
           where: { lessonId: job.lessonId, status: "blocked" },
           data: { status: "pending", error: null },
         });
-      const localLesson = state.lessons.find((l) => l.id === job.lessonId);
+      const localLesson = before.lessons.find((l) => l.id === job.lessonId);
       const newer = await tx.classInJob.count({
         where: {
           lessonId: job.lessonId,
@@ -569,26 +569,43 @@ export class ClassInClassesController {
         ["studentId", "teacherId", "date", "time", "duration", "status"].every(
           (key) => Reflect.get(localLesson, key) === payload[key],
         );
-      if (localLesson && !newer && sameIntent) {
-        localLesson.sync = completed ? "已同步" : "处理中";
-        localLesson.syncState = completed ? "completed" : "pending";
-        localLesson.syncReason = completed
-          ? "人工核实外部结果"
-          : "核实后继续同步";
-        localLesson.syncRetryable = false;
-      }
-      state.events.unshift({
-        id: crypto.randomUUID(),
-        studentId: payload.studentId,
-        teacherId: payload.teacherId ?? "",
-        date: new Date().toISOString(),
-        type: "核实 ClassIn 同步",
-        operator: identity.name,
-        content: `${job.operation} / ${step ?? "未发出请求"}：${body.outcome === "applied" ? "确认已执行" : body.outcome === "never-created" ? "确认原课堂从未创建" : "确认未执行"}；${body.evidence}`,
-        relatedType: job.lessonId ? "lesson" : "student",
-        relatedId: job.lessonId ?? payload.studentId,
-      });
-      await writeState(tx, state);
+      const nextLessons =
+        localLesson && !newer && sameIntent
+          ? before.lessons.map((l) =>
+              l.id === localLesson.id
+                ? {
+                    ...l,
+                    sync: (completed ? "已同步" : "处理中") as Lesson["sync"],
+                    syncState: (completed
+                      ? "completed"
+                      : "pending") as NonNullable<Lesson["syncState"]>,
+                    syncReason: completed
+                      ? "人工核实外部结果"
+                      : "核实后继续同步",
+                    syncRetryable: false,
+                  }
+                : l,
+            )
+          : before.lessons;
+      const nextState: DemoState = {
+        ...before,
+        lessons: nextLessons,
+        events: [
+          {
+            id: crypto.randomUUID(),
+            studentId: payload.studentId,
+            teacherId: payload.teacherId ?? "",
+            date: new Date().toISOString(),
+            type: "核实 ClassIn 同步",
+            operator: identity.name,
+            content: `${job.operation} / ${step ?? "未发出请求"}：${body.outcome === "applied" ? "确认已执行" : body.outcome === "never-created" ? "确认原课堂从未创建" : "确认未执行"}；${body.evidence}`,
+            relatedType: job.lessonId ? "lesson" : "student",
+            relatedId: job.lessonId ?? payload.studentId,
+          },
+          ...before.events,
+        ],
+      };
+      await writeState(tx, nextState, before);
       return {
         message: completed
           ? "核实结果已记录"

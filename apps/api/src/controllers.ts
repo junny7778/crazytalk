@@ -23,7 +23,8 @@ import { isDeepStrictEqual } from "node:util";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { database, readState, writeState, lockBusiness } from "./store";
+import { database, readState, writeState, lockBusiness, runBusinessTransaction } from "./store";
+import { extractFileIds } from "./integrations/file-access";
 import {
   optionalIdentity,
   requireIdentity,
@@ -293,12 +294,11 @@ export class BusinessController {
     const identity = await requireIdentity(req, true);
     const parsed = z.object({ next: accountPasswordSchema }).safeParse(input);
     if (!parsed.success) throw new BadRequestException(accountPasswordHint);
-    await database.$transaction(async (tx) => {
+    await runBusinessTransaction(async (tx) => {
       await lockBusiness(tx);
       configureBusinessClock();
-      const state = await readState(tx);
-      const before = structuredClone(state);
-      const operator = state.accounts.find(
+      const before = await readState(tx);
+      const operator = before.accounts.find(
         (item) =>
           item.id === identity.accountId &&
           item.enabled &&
@@ -307,17 +307,17 @@ export class BusinessController {
       if (
         !operator ||
         identity.teacherId ||
-        !canBusiness(state, identity, "teacher.account")
+        !canBusiness(before, identity, "teacher.account")
       )
         throw new ForbiddenException("无管理老师端账号权限");
-      const teacher = state.teachers.find((item) => item.id === teacherId);
+      const teacher = before.teachers.find((item) => item.id === teacherId);
       if (!teacher) throw new BadRequestException("老师不存在");
       if (identity.roleId === "tm" && teacher.tmAccountId !== identity.accountId)
         throw new ForbiddenException("只能操作本人负责的老师");
       if (teacher.status === "已离职")
         throw new BadRequestException("老师已离职，无法重置密码");
       const dbAccount = await tx.account.findFirst({ where: { teacherId } });
-      const stateAccount = state.accounts.find(
+      const stateAccount = before.accounts.find(
         (item) => item.teacherId === teacherId,
       );
       if (!dbAccount || !stateAccount)
@@ -328,16 +328,22 @@ export class BusinessController {
       });
       await tx.session.deleteMany({ where: { accountId: dbAccount.id } });
       const date = configureBusinessClock();
-      state.events.unshift({
-        id: randomUUID(),
-        type: "老师账号",
-        content: `重置老师端登录密码（${dbAccount.login}）`,
-        studentId: "",
-        teacherId,
-        date,
-        operator: identity.name,
-        recordedAt: new Date().toISOString(),
-      });
+      const state = {
+        ...before,
+        events: [
+          {
+            id: randomUUID(),
+            type: "老师账号",
+            content: `重置老师端登录密码（${dbAccount.login}）`,
+            studentId: "",
+            teacherId,
+            date,
+            operator: identity.name,
+            recordedAt: new Date().toISOString(),
+          },
+          ...before.events,
+        ],
+      };
       await writeState(tx, state, before);
     });
     return { message: "密码已重置，该老师所有登录态已失效" };
@@ -412,7 +418,7 @@ export class BusinessController {
     const identity = await requireIdentity(req, true);
     const parsed = z.object({ token: z.string().uuid() }).safeParse(input);
     if (!parsed.success) throw new BadRequestException("撤销标识无效");
-    return database.$transaction(
+    return runBusinessTransaction(
       async (tx) => {
         await lockBusiness(tx);
         const record = await tx.appliedCommand.findUnique({
@@ -435,7 +441,7 @@ export class BusinessController {
         });
         configureBusinessClock();
         const state = undoConfirmation(
-          structuredClone(before),
+          before,
           snapshot,
           identity.name,
         );
@@ -473,7 +479,7 @@ export class BusinessController {
 
   @Post("commands/:id/continue") async continueOperation(@Req() req: IncomingMessage, @Param("id") id: string) {
     const identity = await requireIdentity(req, true);
-    return database.$transaction(async tx=>{
+    return runBusinessTransaction(async tx=>{
       await lockBusiness(tx);
       const command=await tx.appliedCommand.findUnique({where:{id}});
       if (!command || command.accountId!==identity.accountId) throw new ForbiddenException();
@@ -508,7 +514,7 @@ export class BusinessController {
       throw new BadRequestException("操作参数无效");
     }
     try {
-      return await database.$transaction(
+      return await runBusinessTransaction(
         async (tx) => {
           await lockBusiness(tx);
           configureBusinessClock();
@@ -604,19 +610,22 @@ export class BusinessController {
             )
               throw new BadRequestException("问卷授权无效");
           }
-          const fileReferences =
-            JSON.stringify(command).match(/\/api\/files\/[a-f0-9-]{36}/g) || [];
-          const visible = JSON.stringify(scopeState(state, identity));
-          for (const reference of new Set(fileReferences)) {
-            const attachment = await tx.attachment.findUnique({
-              where: { id: reference.split("/").pop()! },
-            });
-            if (
-              !attachment ||
-              (attachment.ownerId !== identity.accountId &&
-                !visible.includes(reference))
-            )
-              throw new BadRequestException("附件不在授权范围内");
+          const fileIds = new Set<string>();
+          extractFileIds(command, fileIds);
+          if (fileIds.size > 0) {
+            const visibleIds = new Set<string>();
+            extractFileIds(scopeState(state, identity), visibleIds);
+            for (const fileId of fileIds) {
+              const attachment = await tx.attachment.findUnique({
+                where: { id: fileId },
+              });
+              if (
+                !attachment ||
+                (attachment.ownerId !== identity.accountId &&
+                  !visibleIds.has(fileId))
+              )
+                throw new BadRequestException("附件不在授权范围内");
+            }
           }
           if (command.type === "lesson.retry") {
             try { await retryClassInLesson(command.id, tx); }

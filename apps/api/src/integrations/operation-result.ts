@@ -115,21 +115,31 @@ export async function resumeCommandOperation(
   const unfinished = await tx.classInJob.findMany({
     where: { operationId: command.id, status: "failed" },
   });
-  for (const lesson of state.lessons.filter((l) =>
-    unfinished.some((j) => j.lessonId === l.id),
-  )) {
-    lesson.sync = "处理中";
-    lesson.syncState = "pending";
-    lesson.syncReason = "正在处理";
-    lesson.syncRetryable = false;
-  }
+  const unfinishedLessonIds = new Set(
+    unfinished.map((j) => j.lessonId).filter((id): id is string => !!id),
+  );
+  const nextState: DemoState = {
+    ...state,
+    lessons: state.lessons.map((l) => {
+      if (!unfinishedLessonIds.has(l.id)) return l;
+      return {
+        ...l,
+        sync: "处理中",
+        syncState: "pending",
+        syncReason: "正在处理",
+        syncRetryable: false,
+      };
+    }),
+    students: state.students.map((s) => {
+      if (s.classInChange?.operationId !== command.id) return s;
+      const copy = structuredClone(s);
+      if (copy.classInChange) delete copy.classInChange.error;
+      return copy;
+    }),
+  };
   await tx.classInJob.updateMany({
     where: { operationId: command.id, status: "failed" },
     data: { status: "pending", retryAt: null, error: null },
   });
-  const change = state.students.find(
-    (s) => s.classInChange?.operationId === command.id,
-  )?.classInChange;
-  if (change) delete change.error;
-  await writeState(tx, state);
+  await writeState(tx, nextState, state);
 }

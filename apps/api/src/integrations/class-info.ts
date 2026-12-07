@@ -134,9 +134,11 @@ export async function applyClassInfoEvent(tx: Transaction, input: unknown) {
     }
     return null;
   }
-  let state = await readState(tx);
-  let lesson = state.lessons.find((l) => l.id === mapping!.lessonId);
-  if (!lesson) return "本地课节不存在";
+  const before = await readState(tx);
+  let state = before;
+  const origLesson = before.lessons.find((l) => l.id === mapping!.lessonId);
+  let lesson = origLesson;
+  if (!lesson || !origLesson) return "本地课节不存在";
   if (lesson.status === "已取消" && values.classStatus !== 4) return null;
   if (
     values.classStatus !== 4 &&
@@ -151,8 +153,18 @@ export async function applyClassInfoEvent(tx: Transaction, input: unknown) {
     }))
   )
     return null;
-  const before = structuredClone(state);
-  const previous = JSON.stringify(lesson);
+  const previous = JSON.stringify(origLesson);
+  const ensureMutableLesson = () => {
+    if (lesson === origLesson || state === before) {
+      const copy = { ...lesson! };
+      lesson = copy;
+      state = {
+        ...state,
+        lessons: state.lessons.map((l) => (l.id === copy.id ? copy : l)),
+      };
+    }
+    return lesson!;
+  };
   let conflict = "";
   if (
     current.studentUids &&
@@ -187,17 +199,18 @@ export async function applyClassInfoEvent(tx: Transaction, input: unknown) {
       const end = values.endTime ?? start + lesson.duration * 60;
       if (end <= start) return "ClassIn 课节时间无效，请核实";
       const local = new Date(start * 1000 + 8 * 3600000).toISOString();
-      lesson.date = local.slice(0, 10);
-      lesson.time = local.slice(11, 16);
-      lesson.duration = (end - start) / 60;
+      const targetLesson = ensureMutableLesson();
+      targetLesson.date = local.slice(0, 10);
+      targetLesson.time = local.slice(11, 16);
+      targetLesson.duration = (end - start) / 60;
       const clashes = isAvailable(
         state,
-        lesson.teacherId,
-        lesson.date,
-        lesson.time,
-        lesson.duration,
-        lesson.studentId,
-        lesson.id,
+        targetLesson.teacherId,
+        targetLesson.date,
+        targetLesson.time,
+        targetLesson.duration,
+        targetLesson.studentId,
+        targetLesson.id,
         true,
         true,
       );
@@ -209,26 +222,30 @@ export async function applyClassInfoEvent(tx: Transaction, input: unknown) {
       values.classStatus === 3 &&
       lesson.status === "未开始"
     )
-      lesson.status = "待确认";
+      ensureMutableLesson().status = "待确认";
   }
   if (lesson.status === "已取消") {
     conflict = "";
-    state.slotLocks = state.slotLocks?.filter(
-      (lock) =>
-        !(
-          lock.studentId === lesson!.studentId &&
-          lock.teacherId === lesson!.teacherId &&
-          lock.date === lesson!.date &&
-          lock.time === lesson!.time
-        ),
-    );
+    state = {
+      ...state,
+      slotLocks: state.slotLocks?.filter(
+        (lock) =>
+          !(
+            lock.studentId === lesson!.studentId &&
+            lock.teacherId === lesson!.teacherId &&
+            lock.date === lesson!.date &&
+            lock.time === lesson!.time
+          ),
+      ),
+    };
   }
-  lesson.conflict = !!conflict;
-  lesson.sync = conflict ? "未同步" : "已同步";
-  lesson.syncState = conflict ? "blocked" : "completed";
-  if (!conflict) delete lesson.classInPreviousSlot;
-  lesson.syncRetryable = false;
-  lesson.syncReason = conflict;
+  const mutableLesson = ensureMutableLesson();
+  mutableLesson.conflict = !!conflict;
+  mutableLesson.sync = conflict ? "未同步" : "已同步";
+  mutableLesson.syncState = conflict ? "blocked" : "completed";
+  if (!conflict) delete mutableLesson.classInPreviousSlot;
+  mutableLesson.syncRetryable = false;
+  mutableLesson.syncReason = conflict;
   if (values.classStatus === 4 && event.Cmd === "eeoClassInfoChange") {
     // A deletion notification confirms cancellation even if our HTTP response was lost.
     await tx.classInJob.updateMany({
@@ -249,19 +266,25 @@ export async function applyClassInfoEvent(tx: Transaction, input: unknown) {
     });
   }
   if (JSON.stringify(lesson) !== previous) {
-    state.events.unshift({
-      id: crypto.randomUUID(),
-      date: new Date(event.opTime * 1000).toISOString(),
-      studentId: lesson.studentId,
-      teacherId: lesson.teacherId,
-      type: "ClassIn 课程变更",
-      operator: "ClassIn 同步",
-      content:
-        conflict ||
-        `已同步外部课程：${lesson.date} ${lesson.time} ${lesson.status}`,
-      relatedType: "lesson",
-      relatedId: lesson.id,
-    });
+    state = {
+      ...state,
+      events: [
+        {
+          id: crypto.randomUUID(),
+          date: new Date(event.opTime * 1000).toISOString(),
+          studentId: lesson.studentId,
+          teacherId: lesson.teacherId,
+          type: "ClassIn 课程变更",
+          operator: "ClassIn 同步",
+          content:
+            conflict ||
+            `已同步外部课程：${lesson.date} ${lesson.time} ${lesson.status}`,
+          relatedType: "lesson",
+          relatedId: lesson.id,
+        },
+        ...(state.events === before.events ? before.events : state.events),
+      ],
+    };
     // This is an inbound state change, so never enqueue a matching outbound edit.
     await tx.classInJob.updateMany({
       where: {

@@ -4,6 +4,7 @@ import { useDemo } from "@crazytalk/shared/react";
 import type { Student } from "@crazytalk/shared";
 import { Badge, Button, Drawer, EmptyState } from "@crazytalk/ui";
 import type { StudentRecordTarget } from "../lib/studentActivity";
+import { useStudentEvents } from "../lib/useStudentEvents";
 
 export function RecordFields({ values }: { values: [string, ReactNode][] }) {
   return (
@@ -52,6 +53,10 @@ export default function StudentRecordDrawer({
   onOpen: (target: StudentRecordTarget) => void;
 }) {
   const { data, can } = useDemo();
+  const { events: studentEvents } = useStudentEvents(student.id, {
+    enabled: !!target && target.kind === "event",
+    pageSize: 200,
+  });
   if (!target) return null;
   let title = "业务记录";
   let body: ReactNode = <EmptyState title="没有找到这条记录" />;
@@ -242,13 +247,13 @@ export default function StudentRecordDrawer({
       );
     }
   } else {
-    const item = data.events.find(
+    const item = studentEvents.find(
       (item) => item.id === target.id && item.studentId === student.id,
     );
     if (item) {
       title =
         item.type === "在读" ? "复课记录" : `${creditTypeLabel(item.type)}记录`;
-      const latestRefund = data.events.find(
+      const latestRefund = studentEvents.find(
         (event) => event.studentId === student.id && event.type === "退费",
       );
       const stopResults =

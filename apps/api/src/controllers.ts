@@ -1,22 +1,23 @@
 import { halfMonthStatement } from "../../../packages/shared/src/halfMonthPayroll";
 import { payPeriod } from "../../../packages/shared/src/halfMonthPayrollSchema";
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Header,
-  ForbiddenException,
-  Post,
-  Patch,
+  NotFoundException,
   Param,
+  Patch,
+  Post,
   Query,
   Req,
   Res,
-  BadRequestException,
-  UnauthorizedException,
-  ConflictException,
   ServiceUnavailableException,
+  UnauthorizedException,
 } from "@nestjs/common";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
@@ -25,6 +26,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import {
   database,
+  getSnapshotEventsByStudent,
   readAuthoritativeSnapshot,
   readState,
   readStateReadOnly,
@@ -69,9 +71,11 @@ import {
   assertCommandAccess,
   scopeState,
   canBusiness,
+  type BusinessIdentity,
 } from "../../../packages/shared/src/access";
+import { studentInScope } from "../../../packages/shared/src/organization";
 import { transition } from "../../../packages/shared/src/domain";
-import { configureBusinessClock, isTeacherAccount } from "../../../packages/shared/src/model";
+import { configureBusinessClock, isTeacherAccount, type DemoState } from "../../../packages/shared/src/model";
 async function readAccountLanguage(
   db: Pick<Prisma.TransactionClient, "account">,
   accountId: string,
@@ -104,6 +108,97 @@ function setCachedPayroll(
     if (oldest !== undefined) payrollResponseCache.delete(oldest);
   }
   payrollResponseCache.set(key, value);
+}
+
+type EventFilterInput = {
+  type?: string;
+  operator?: string;
+  studentId?: string;
+  teacherId?: string;
+  from?: string;
+  to?: string;
+  relatedType?: string;
+  relatedId?: string;
+  q?: string;
+};
+
+function filterEventsForQuery(
+  events: DemoState["events"],
+  filters: EventFilterInput,
+): DemoState["events"] {
+  const qLower = filters.q?.trim().toLowerCase() || "";
+  return events.filter((item) => {
+    if (filters.type && item.type !== filters.type) return false;
+    if (filters.operator && item.operator !== filters.operator) return false;
+    if (filters.studentId && item.studentId !== filters.studentId) return false;
+    if (filters.teacherId && item.teacherId !== filters.teacherId) return false;
+    if (filters.relatedType && item.relatedType !== filters.relatedType) return false;
+    if (filters.relatedId && item.relatedId !== filters.relatedId) return false;
+    if (filters.from && item.date < filters.from) return false;
+    if (filters.to && item.date > filters.to) return false;
+    if (qLower) {
+      const hay = `${item.operator} ${item.type} ${item.content}`.toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+    return true;
+  });
+}
+
+function visibleEventsForIdentity(
+  state: DemoState,
+  identity: BusinessIdentity,
+): DemoState["events"] {
+  const account = state.accounts.find(
+    (item) => item.id === identity.accountId && item.enabled,
+  );
+  if (!account || account.roleId !== identity.roleId) {
+    throw new UnauthorizedException("账号已停用或权限已变化");
+  }
+  const canAudit = canBusiness(state, identity, "audit.view");
+  if (identity.teacherId) {
+    return state.events.filter((e) => e.teacherId === identity.teacherId);
+  }
+  if (account.scope === "全部") {
+    return canAudit ? state.events : state.events.filter((e) => !!e.studentId);
+  }
+  const studentIds = new Set(
+    state.students
+      .filter((s) => studentInScope(state, s, account.scope, account))
+      .map((s) => s.id),
+  );
+  return state.events.filter((item) =>
+    item.studentId ? studentIds.has(item.studentId) : canAudit,
+  );
+}
+
+function canViewStudent(
+  state: DemoState,
+  identity: BusinessIdentity,
+  studentId: string,
+): boolean {
+  const student = state.students.find((s) => s.id === studentId);
+  if (!student) return false;
+  const account = state.accounts.find(
+    (item) => item.id === identity.accountId && item.enabled,
+  );
+  if (!account || account.roleId !== identity.roleId) return false;
+  if (identity.teacherId) {
+    return (
+      student.teacherId === identity.teacherId ||
+      state.lessons.some(
+        (l) => l.studentId === studentId && l.teacherId === identity.teacherId,
+      )
+    );
+  }
+  return studentInScope(state, student, account.scope, account);
+}
+
+function escapeCsvCell(value: unknown): string {
+  const text = String(value ?? "");
+  if (/[",\r\n]/.test(text)) {
+    return '"' + text.replaceAll('"', '""') + '"';
+  }
+  return text;
 }
 
 function storedCommand(command: ReturnType<typeof parseCommand>) {
@@ -460,6 +555,100 @@ export class BusinessController {
       return;
     }
     sendJsonOrPreGzipped(req, res, 200, sync.cacheEntry);
+  }
+  @Get("audit-logs") async auditLogs(
+    @Req() req: IncomingMessage,
+    @Query("page") pageRaw?: string,
+    @Query("pageSize") pageSizeRaw?: string,
+    @Query("type") type?: string,
+    @Query("operator") operator?: string,
+    @Query("studentId") studentId?: string,
+    @Query("teacherId") teacherId?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("q") q?: string,
+  ) {
+    const identity = await requireIdentity(req);
+    const state = await readStateReadOnly();
+    if (identity.teacherId || !canBusiness(state, identity, "audit.view")) {
+      throw new ForbiddenException("没有查看操作日志的权限");
+    }
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(pageSizeRaw) || 25));
+    const filtered = filterEventsForQuery(
+      visibleEventsForIdentity(state, identity),
+      { type, operator, studentId, teacherId, from, to, q },
+    );
+    const skip = (page - 1) * pageSize;
+    return {
+      page,
+      pageSize,
+      total: filtered.length,
+      items: filtered.slice(skip, skip + pageSize),
+    };
+  }
+  @Get("audit-logs/export") async exportAuditLogs(
+    @Req() req: IncomingMessage,
+    @Res() res: ServerResponse,
+    @Query("type") type?: string,
+    @Query("operator") operator?: string,
+    @Query("studentId") studentId?: string,
+    @Query("teacherId") teacherId?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+    @Query("q") q?: string,
+  ) {
+    const identity = await requireIdentity(req);
+    const state = await readStateReadOnly();
+    if (identity.teacherId || !canBusiness(state, identity, "audit.view")) {
+      throw new ForbiddenException("没有查看操作日志的权限");
+    }
+    const filtered = filterEventsForQuery(
+      visibleEventsForIdentity(state, identity),
+      { type, operator, studentId, teacherId, from, to, q },
+    );
+    const header = ["日期", "操作人", "动作", "内容"].map(escapeCsvCell).join(",");
+    const lines = filtered.map((e) =>
+      [e.date, e.operator, e.type, e.content].map(escapeCsvCell).join(","),
+    );
+    const csv = "\uFEFF" + [header, ...lines].join("\r\n");
+    res.statusCode = 200;
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="audit-logs.csv"');
+    res.end(csv);
+  }
+  @Get("students/:id/events") async studentEvents(
+    @Req() req: IncomingMessage,
+    @Param("id") studentId: string,
+    @Query("page") pageRaw?: string,
+    @Query("pageSize") pageSizeRaw?: string,
+    @Query("type") type?: string,
+    @Query("relatedType") relatedType?: string,
+    @Query("relatedId") relatedId?: string,
+    @Query("q") q?: string,
+  ) {
+    const identity = await requireIdentity(req);
+    const snapshot = await readAuthoritativeSnapshot();
+    const state = snapshot.state;
+    if (!state.students.some((s) => s.id === studentId)) {
+      throw new NotFoundException("找不到这位学员");
+    }
+    if (!canViewStudent(state, identity, studentId)) {
+      throw new ForbiddenException("学员不在当前数据范围内");
+    }
+    const page = Math.max(1, Number(pageRaw) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(pageSizeRaw) || 50));
+    const filtered = filterEventsForQuery(
+      getSnapshotEventsByStudent(snapshot, studentId),
+      { type, relatedType, relatedId, q },
+    );
+    const skip = (page - 1) * pageSize;
+    return {
+      page,
+      pageSize,
+      total: filtered.length,
+      items: filtered.slice(skip, skip + pageSize),
+    };
   }
   @Get("payroll/half-month") async halfMonthPayroll(
     @Req() req: IncomingMessage,

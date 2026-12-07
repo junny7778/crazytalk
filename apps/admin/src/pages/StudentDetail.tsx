@@ -38,6 +38,7 @@ import type {
   StudentActivity,
   StudentRecordTarget,
 } from "../lib/studentActivity";
+import { useStudentEvents } from "../lib/useStudentEvents";
 import "./student-detail.css";
 function CardNote({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -94,6 +95,7 @@ export default function StudentDetail() {
   >(null);
   const [showPhone, setShowPhone] = useState(false);
   const [operationsOpen, setOperationsOpen] = useState(false);
+  const [auditPageSize, setAuditPageSize] = useState(50);
   const [historyOpen, setHistoryOpen] = useState(false);
   const moreRef = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
@@ -134,6 +136,10 @@ export default function StudentDetail() {
   const student = data.students.find(
     (item) => item.id === (data.studentIdAliases?.[id || ""] ?? id),
   );
+  const { events, total: totalStudentEvents } = useStudentEvents(
+    student?.id ?? "",
+    { pageSize: auditPageSize },
+  );
   if (!student)
     return (
       <EmptyState
@@ -166,7 +172,6 @@ export default function StudentDetail() {
         item.date >= DEMO_TODAY,
     )
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
-  const events = data.events.filter((item) => item.studentId === student.id);
   const completedLessonCount = data.lessons.filter(
     (item) => item.studentId === student.id && item.status === "已完成",
   ).length;
@@ -571,6 +576,17 @@ export default function StudentDetail() {
                 ))
             ) : (
               <p className="muted">暂无操作记录</p>
+            )}
+            {events.length < totalStudentEvents && (
+              <div className="row center">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setAuditPageSize((n) => n + 50)}
+                >
+                  加载更多（已显示 {events.length} / {totalStudentEvents} 条）
+                </Button>
+              </div>
             )}
           </div>
         </Drawer>

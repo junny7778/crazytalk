@@ -60,6 +60,8 @@ import {
   Tabs,
 } from "@crazytalk/ui";
 import { exportCsv, useBusinessAction } from "./common";
+import ListPagination, { LIST_PAGE_SIZE } from "../../components/ListPagination";
+import type { DemoState } from "@crazytalk/shared";
 import "./operations.css";
 const classInConnectionSchema = z.object({
   status: z.enum(["正常", "配置不可用", "验证失败"]),
@@ -191,7 +193,8 @@ export default function Settings() {
     useState<CatalogEntry | null>(null);
   const [rules, setRules] = useState({ ...data.rules });
   const [ruleConfirm, setRuleConfirm] = useState(false);
-  const [logId, setLogId] = useState("");
+  const [selectedLog, setSelectedLog] = useState<DemoState["events"][number] | null>(null);
+  const [auditPage, setAuditPage] = useState(1);
   const [deleteRole, setDeleteRole] = useState(false);
   const [deleteName, setDeleteName] = useState("");
   const chosenRole = data.roles.find((r) => r.id === roleId && r.id !== "teacher");
@@ -201,13 +204,40 @@ export default function Settings() {
       tab === "roles" && current?.id === roleId ? current : null,
     );
   }, [tab, roleId]);
-  const log = data.events.find((e) => e.id === logId);
+  const auditQuery = useQuery({
+    queryKey: ["audit-logs", accountId, data.revision, auditPage, query],
+    enabled: isBusiness && tab === "audit" && can("audit.view"),
+    queryFn: async ({ signal }) =>
+      (await businessRequest(
+        `/audit-logs?page=${auditPage}&pageSize=${LIST_PAGE_SIZE}${
+          query.trim() ? `&q=${encodeURIComponent(query.trim())}` : ""
+        }`,
+        "GET",
+        undefined,
+        signal,
+      )) as { page: number; pageSize: number; total: number; items: DemoState["events"] },
+  });
+  const demoAuditFiltered = isBusiness
+    ? []
+    : data.events.filter((e) =>
+        `${e.operator} ${e.type} ${e.content}`.includes(query),
+      );
+  const auditItems = isBusiness
+    ? (auditQuery.data?.items ?? [])
+    : demoAuditFiltered.slice(
+        (auditPage - 1) * LIST_PAGE_SIZE,
+        auditPage * LIST_PAGE_SIZE,
+      );
+  const auditTotal = isBusiness
+    ? (auditQuery.data?.total ?? 0)
+    : demoAuditFiltered.length;
   const update = (value: string) => {
     const next = new URLSearchParams(params);
     next.set("tab", value);
     next.delete("role");
     setParams(next);
     setQuery("");
+    setAuditPage(1);
   };
   useEffect(() => {
     setRules({ ...data.rules });
@@ -1150,24 +1180,42 @@ export default function Settings() {
                 <DataTransferButton
                   direction="export"
                   size="sm"
-                  onClick={() =>
+                  onClick={async () => {
+                    if (isBusiness) {
+                      const response = await fetch(
+                        `/api/audit-logs/export${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`,
+                        { credentials: "same-origin" },
+                      );
+                      if (!response.ok) return;
+                      const blob = await response.blob();
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = "操作日志.csv";
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      return;
+                    }
                     exportCsv("操作日志", [
                       ["日期", "操作人", "动作", "内容"],
-                      ...data.events.map((e) => [
+                      ...demoAuditFiltered.map((e) => [
                         e.date,
                         e.operator,
                         e.type,
                         e.content,
                       ]),
-                    ])
-                  }
+                    ]);
+                  }}
                 />
               }
             >
               <div className="toolbar">
                 <SearchInput
                   value={query}
-                  onChange={setQuery}
+                  onChange={(value) => {
+                    setQuery(value);
+                    setAuditPage(1);
+                  }}
                   placeholder="搜索人员、动作或内容"
                 />
               </div>
@@ -1183,42 +1231,45 @@ export default function Settings() {
                     </tr>
                   </thead>
                   <tbody>
-                    {data.events
-                      .filter((e) =>
-                        `${e.operator} ${e.type} ${e.content}`.includes(query),
-                      )
-                      .map((e) => (
-                        <tr key={e.id}>
-                          <td>{e.date}</td>
-                          <td>{e.operator}</td>
-                          <td>{e.type}</td>
-                          <td
-                            style={{
-                              maxWidth: 400,
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                            }}
+                    {auditItems.map((e) => (
+                      <tr key={e.id}>
+                        <td>{e.date}</td>
+                        <td>{e.operator}</td>
+                        <td>{e.type}</td>
+                        <td
+                          style={{
+                            maxWidth: 400,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {e.content}
+                        </td>
+                        <td>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() => setSelectedLog(e)}
                           >
-                            {e.content}
-                          </td>
-                          <td>
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => setLogId(e.id)}
-                            >
-                              详情
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
+                            详情
+                          </Button>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
-              {!data.events.length && (
+              {!auditItems.length && !auditQuery.isLoading && (
                 <EmptyState
                   title="还没有操作记录"
                   description="关键业务操作会自动记录在这里。"
+                />
+              )}
+              {auditTotal > LIST_PAGE_SIZE && (
+                <ListPagination
+                  total={auditTotal}
+                  page={auditPage}
+                  onChange={setAuditPage}
                 />
               )}
             </Panel>
@@ -1865,21 +1916,21 @@ export default function Settings() {
         </p>
       </Modal>
       <Modal
-        open={!!log}
-        onClose={() => setLogId("")}
+        open={!!selectedLog}
+        onClose={() => setSelectedLog(null)}
         title="操作记录"
         width={560}
       >
-        {log && (
+        {selectedLog && (
           <dl className="detail-pairs">
             <dt>日期</dt>
-            <dd>{log.date}</dd>
+            <dd>{selectedLog.date}</dd>
             <dt>操作人</dt>
-            <dd>{log.operator}</dd>
+            <dd>{selectedLog.operator}</dd>
             <dt>动作</dt>
-            <dd>{log.type}</dd>
+            <dd>{selectedLog.type}</dd>
             <dt>内容</dt>
-            <dd>{log.content}</dd>
+            <dd>{selectedLog.content}</dd>
           </dl>
         )}
       </Modal>

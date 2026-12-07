@@ -6,6 +6,7 @@ import {
   studentActivities,
   type StudentActivity,
 } from "../lib/studentActivity";
+import { useStudentEvents } from "../lib/useStudentEvents";
 
 export default function StudentService({
   student,
@@ -19,11 +20,12 @@ export default function StudentService({
   onFeedback: () => void;
 }) {
   const { data, can } = useDemo();
+  const { events: studentEvents } = useStudentEvents(student.id, { pageSize: 200 });
   const [limit, setLimit] = useState(15);
   const [filter, setFilter] = useState("全部");
   const canViewFeedback = can("feedback.view");
   const records = useMemo(() => {
-    const activities = studentActivities(data, student.id).filter((item) => {
+    const activities = studentActivities(data, student.id, studentEvents).filter((item) => {
       if (item.type === "反馈") return canViewFeedback;
       if (["回访", "换老师", "服务状态"].includes(item.type)) return true;
       const target = item.target;
@@ -55,7 +57,7 @@ export default function StudentService({
         b.date.localeCompare(a.date) ||
         (b.recordedAt || "").localeCompare(a.recordedAt || ""),
     );
-  }, [data, student.id, canViewFeedback]);
+  }, [data, student.id, canViewFeedback, studentEvents]);
   function matches(item: StudentActivity, name: string) {
     if (name === "全部") return true;
     if (name === "服务状态") return item.type === "服务状态";

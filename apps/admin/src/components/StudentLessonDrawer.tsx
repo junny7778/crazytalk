@@ -30,6 +30,7 @@ import {
   scheduleUnits,
 } from "@crazytalk/shared";
 import { ImageLightbox } from "./ImageLightbox";
+import { useStudentEvents } from "../lib/useStudentEvents";
 import {
   Avatar,
   Badge,
@@ -258,6 +259,12 @@ export function StudentLessonDrawer({
     .map((id) => data.lessons.find((item) => item.id === id))
     .filter((item): item is Lesson => Boolean(item));
   const lesson = data.lessons.find((item) => item.id === pickedLessonId);
+  const { events: lessonEvents } = useStudentEvents(lesson?.studentId ?? "", {
+    relatedType: "lesson",
+    relatedId: lesson?.id,
+    enabled: !!lesson,
+    pageSize: 100,
+  });
   useEffect(() => {
     setEditing(cancelDirectly && pickedLessonId ? "cancel" : null);
     setCancelKind("学员请假");
@@ -372,7 +379,7 @@ export function StudentLessonDrawer({
   if (!lesson) return null;
   const student = data.students.find((item) => item.id === lesson.studentId);
   const report = data.reports.find((item) => item.lessonId === lesson.id);
-  const changes = data.events
+  const changes = lessonEvents
     .filter(
       (event) =>
         event.relatedType === "lesson" && event.relatedId === lesson.id,

@@ -144,11 +144,12 @@ export async function verifyTeacherAccounts(
     },
   );
   assert.equal(resetRes.status, 201);
-  const afterResetRaw = await (
-    await fetch(`${baseUrl}/api/state`, { headers: adminHeaders })
+  const auditRaw = await (
+    await fetch(`${baseUrl}/api/audit-logs?page=1&pageSize=50&teacherId=${targetTeacher.id}`, {
+      headers: adminHeaders,
+    })
   ).json();
-  const afterResetState = (afterResetRaw.data ?? afterResetRaw) as DemoState;
-  const resetEvent = afterResetState.events.find(
+  const resetEvent = (auditRaw.items as DemoState["events"]).find(
     (e) =>
       e.type === "老师账号" &&
       e.teacherId === targetTeacher.id &&

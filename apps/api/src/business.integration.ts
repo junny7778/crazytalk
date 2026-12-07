@@ -483,7 +483,9 @@ async function main() {
       { headers: teacherHeaders },
     );
     const teacherReloadJson = await teacherLanguageReload.json();
-    assert.equal((teacherReloadJson.data ?? teacherReloadJson).language, "en");
+    const teacherReloadState: DemoState = teacherReloadJson.data ?? teacherReloadJson;
+    assert.equal(teacherReloadState.language, "en");
+    assert.equal(teacherReloadState.events.length, 0);
     // Verify delta sync on POST /api/commands + GET /api/state?sinceRevision=
     const beforeDeltaRaw = await (
       await fetch("http://127.0.0.1:3191/api/state", { headers })
@@ -498,9 +500,10 @@ async function main() {
         clientRevision: beforeDeltaRev,
         scopeHash: beforeScopeHash,
         command: {
-          type: "service.add",
+          type: "task.add",
           studentId: childA.id,
-          content: "delta协议验收",
+          title: "delta协议任务",
+          owner: bookingOwner.name,
         },
       }),
     });
@@ -515,7 +518,19 @@ async function main() {
       )
     ).json();
     assert.equal(stateDeltaJson.mode, "delta");
-    assert.equal(stateDeltaJson.collections.events?.prepended?.length, 1);
+    assert.equal(stateDeltaJson.collections.tasks?.prepended?.length, 1);
+    assert.equal(stateDeltaJson.collections.events, undefined);
+    // Verify paginated audit logs, CSV export, and student events endpoints
+    const auditRes = await fetch("http://127.0.0.1:3191/api/audit-logs?page=1&pageSize=10", { headers });
+    assert.equal(auditRes.status, 200);
+    const auditBody = await auditRes.json();
+    assert.ok(auditBody.total > 0 && auditBody.items.length > 0 && auditBody.items.length <= 10);
+    const auditCsvRes = await fetch("http://127.0.0.1:3191/api/audit-logs/export", { headers });
+    assert.equal(auditCsvRes.status, 200);
+    assert.ok((await auditCsvRes.text()).includes("日期,操作人,动作,内容"));
+    const studentEventsRes = await fetch(`http://127.0.0.1:3191/api/students/${childA.id}/events?page=1&pageSize=10`, { headers });
+    assert.equal(studentEventsRes.status, 200);
+    assert.ok((await studentEventsRes.json()).items.length > 0);
     const forbiddenTeacher = await fetch("http://127.0.0.1:3191/api/commands", {
       method: "POST",
       headers: teacherHeaders,

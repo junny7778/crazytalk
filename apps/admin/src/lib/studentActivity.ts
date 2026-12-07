@@ -36,6 +36,7 @@ function businessDate(value: string) {
 export function studentActivities(
   data: DemoState,
   studentId: string,
+  eventsOverride?: DemoState["events"],
 ): StudentActivity[] {
   const student = data.students.find((item) => item.id === studentId);
   if (!student) return [];
@@ -100,7 +101,7 @@ export function studentActivities(
       person: item.completedBy || "",
       target: { kind: "task", id: item.id },
     });
-  const events = data.events.filter((item) => item.studentId === studentId);
+  const events = (eventsOverride ?? data.events).filter((item) => item.studentId === studentId);
   student.teacherChanges.forEach((item, index) =>
     items.push({
       id: `teacher-${index}`,

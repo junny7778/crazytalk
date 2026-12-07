@@ -14,6 +14,12 @@ export async function verifyModules(origin: string, headers: Record<string, stri
     const body = await response.json();
     assert.equal(response.status, status, JSON.stringify({command,body}));
   };
+  const readStudentEvents = async (studentId: string): Promise<DemoState["events"]> => {
+    const raw = await (
+      await fetch(`${origin}/api/students/${studentId}/events?page=1&pageSize=100`, { headers })
+    ).json();
+    return raw.items ?? [];
+  };
   await send({ type: "student.create", student: { ...emptyStudentProfile(), name: "模块专项", chineseName: "模块专项" } });
   let state = await read();
   const student = state.students.find(s => s.chineseName === "模块专项")!;
@@ -27,7 +33,7 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   await send({ type: "task.complete", id: task.id, result: "已联系" });
   assert.equal((await read()).tasks.find(t => t.id === task.id)!.result, "已联系");
   await send({ type: "service.add", studentId: student.id, content: "家长回访完成", stars: 5 });
-  assert.ok((await read()).events.some(e => e.studentId === student.id && JSON.stringify(e).includes("家长回访完成")));
+  assert.ok((await readStudentEvents(student.id)).some(e => e.studentId === student.id && JSON.stringify(e).includes("家长回访完成")));
   state = await read();
   await send({ type: "credit.deduct", studentId: student.id, units: 1, reason: "余额不足回滚" }, 400);
   const after = await read();
@@ -96,7 +102,7 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   await send({ type: "student.history.update", id: student.id, history: { ...history, legacyComplaints: "历史投诉已核对" }, reason: "导入历史更正" });
   state = await read();
   assert.equal(state.students.find(s => s.id === student.id)!.legacyComplaints, "历史投诉已核对");
-  assert.ok(state.events.some(e => e.studentId === student.id && JSON.stringify(e).includes("导入历史更正")));
+  assert.ok((await readStudentEvents(student.id)).some(e => e.studentId === student.id && JSON.stringify(e).includes("导入历史更正")));
   const lock = { type: "slot.lock", studentId: opening.id, slots: [{ teacherId: teacherB.id, date: "2026-12-28", time: "10:00" }], duration: 25, expiresAt: new Date(Date.now() + 1200).toISOString() };
   await send(lock);
   await send({ ...lock, studentId: student.id }, 400);

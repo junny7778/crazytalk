@@ -107,6 +107,7 @@ export function getOrBuildScopedFullCache(
 
   const scoped = scopeState(snapshot.state, identity);
   scoped.language = language;
+  scoped.events = [];
   const envelope = {
     mode: "full" as const,
     scopeHash,
@@ -234,6 +235,7 @@ export function tryBuildScopedDelta(
     }
     for (const [k, diff] of Object.entries(entry.collections)) {
       if (!diff) continue;
+      if (k === "events") continue;
       if (diff.reordered) return null;
       const ck = k as CollectionKey;
       if (!isAdminFullAccess && RESTRICTED_FALLBACK_COLLECTIONS.has(ck)) {
@@ -509,6 +511,7 @@ export function buildSyncPayloadFromSnapshot(
   }
   const scoped = scopeState(snapshot.state, identity);
   scoped.language = language;
+  scoped.events = [];
   return {
     mode: "full" as const,
     scopeHash,

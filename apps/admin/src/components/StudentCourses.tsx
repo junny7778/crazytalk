@@ -40,6 +40,7 @@ function timeMinutes(time: string) {
 }
 const statuses = ["未开始", "待确认", "已完成", "缺席", "已取消"];
 const PROGRESS_PAGE_SIZE = 8;
+const LESSONS_PAGE_SIZE = 25;
 const FEEDBACK_INITIAL_COUNT = 2;
 const FEEDBACK_LOAD_STEP = 4;
 
@@ -93,12 +94,14 @@ export default function StudentCourses({
   );
   const monthlyDetailsId = useId();
   const [showAllMonthly, setShowAllMonthly] = useState(false);
+  const [visibleLessonsCount, setVisibleLessonsCount] = useState(LESSONS_PAGE_SIZE);
   const [visibleProgressCount, setVisibleProgressCount] = useState(PROGRESS_PAGE_SIZE);
   const [visibleFeedbackCount, setVisibleFeedbackCount] = useState(FEEDBACK_INITIAL_COUNT);
   const [copiedFeedbackId, setCopiedFeedbackId] = useState<string | null>(null);
   const copyFeedbackTimerRef = useRef<number | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   useEffect(() => {
+    setVisibleLessonsCount(LESSONS_PAGE_SIZE);
     setVisibleProgressCount(PROGRESS_PAGE_SIZE);
     setVisibleFeedbackCount(FEEDBACK_INITIAL_COUNT);
     setCopiedFeedbackId(null);
@@ -439,7 +442,7 @@ export default function StudentCourses({
                     </tr>
                   </thead>
                   <tbody>
-                    {filtered.map((lesson) => (
+                    {filtered.slice(0, visibleLessonsCount).map((lesson) => (
                       <tr key={lesson.id}>
                         <td>{lesson.date} {lesson.time}</td>
                         <td>{lesson.duration} 分钟</td>
@@ -508,6 +511,19 @@ export default function StudentCourses({
                     ))}
                   </tbody>
                 </table>
+                {filtered.length > visibleLessonsCount && (
+                  <div className="row center" style={{ marginTop: 12 }}>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        setVisibleLessonsCount((n) => n + LESSONS_PAGE_SIZE)
+                      }
+                    >
+                      显示更多课程（剩余 {filtered.length - visibleLessonsCount} 节）
+                    </Button>
+                  </div>
+                )}
               </div>
             ) : (
               <EmptyState

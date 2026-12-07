@@ -13,7 +13,7 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { useDemo } from "@crazytalk/shared/react";
+import { useDemo, useStateIndexes } from "@crazytalk/shared/react";
 import {
   type Student,
   type Lesson,
@@ -99,6 +99,7 @@ function matchesBalanceRange(balance: number, range: string) {
 }
 export default function Students() {
   const { data, can } = useDemo();
+  const indexes = useStateIndexes();
   const toast = useToast();
   const [exporting, setExporting] = useState(false);
   const [params, setParams] = useSearchParams();
@@ -174,10 +175,10 @@ export default function Students() {
       new Map(
         data.students.map((student) => [
           student.id,
-          getStudentSummary(data, student.id),
+          getStudentSummary(data, student.id, undefined, indexes),
         ]),
       ),
-    [data],
+    [data, indexes],
   );
   const teacherFor = (s: Student) => summaries.get(s.id)?.teacher.name || "";
   function currentFieldValue(
@@ -227,8 +228,8 @@ export default function Students() {
     if (view === "consecutive") return consecutiveIds.includes(s.id);
     if (view === "pending")
       return (
-        !data.lessons.some(
-          (l) => l.studentId === s.id && l.status === "未开始",
+        !(indexes.lessonsByStudentId.get(s.id) ?? []).some(
+          (l) => l.status === "未开始",
         ) && !["停课", "结课", "退款"].includes(s.orderStatus)
       );
     if (view === "paused") return s.orderStatus === "停课";

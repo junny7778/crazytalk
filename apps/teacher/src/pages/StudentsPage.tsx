@@ -18,6 +18,7 @@ export function StudentsPage() {
     useTeacherPortal();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<"all" | "pending">("all");
+  const [limit, setLimit] = useState(30);
 
   const currentPeriod = feedbackPeriodForDate(DEMO_TODAY);
   const currentPeriodLabel = formatCutoffOption(currentPeriod, language);
@@ -39,6 +40,17 @@ export function StudentsPage() {
       .toLowerCase()
       .includes(q);
   });
+  const completedStatsByStudent = new Map<string, { count: number; lastDate: string }>();
+  for (const l of lessons) {
+    if (l.status !== "已完成") continue;
+    const prev = completedStatsByStudent.get(l.studentId);
+    if (!prev) {
+      completedStatsByStudent.set(l.studentId, { count: 1, lastDate: l.date });
+    } else {
+      prev.count += 1;
+      if (l.date > prev.lastDate) prev.lastDate = l.date;
+    }
+  }
 
   return (
     <TabShell title={t("studentsTitle")}>
@@ -102,54 +114,64 @@ export function StudentsPage() {
 
       <div className="th5-stack th5-spaced">
         {visible.length ? (
-          visible.map((student, idx) => {
-            const completedLessons = lessons
-              .filter(
-                (l) => l.studentId === student.id && l.status === "已完成",
-              )
-              .sort((a, b) => b.date.localeCompare(a.date));
-            const lastLessonDate = completedLessons[0]?.date;
-            const lastDateText = lastLessonDate
-              ? language === "zh"
-                ? formatDate(lastLessonDate)
-                : lastLessonDate
-              : "";
-            const hasSubmittedCurrent = submittedIds.has(student.id);
+          <>
+            {visible.slice(0, limit).map((student, idx) => {
+              const stats = completedStatsByStudent.get(student.id);
+              const completedCount = stats?.count ?? 0;
+              const lastLessonDate = stats?.lastDate ?? "";
+              const lastDateText = lastLessonDate
+                ? language === "zh"
+                  ? formatDate(lastLessonDate)
+                  : lastLessonDate
+                : "";
+              const hasSubmittedCurrent = submittedIds.has(student.id);
 
-            return (
-              <button
-                key={student.id}
-                type="button"
-                className={`th5-studentrow ${rowTones[idx % rowTones.length]}`}
-                onClick={() => go(`/students/${student.id}`)}
-              >
-                <Avatar name={student.name} size={47} />
-                <div className="th5-grow">
-                  <div className="th5-spread">
-                    <h3>{student.name}</h3>
-                    <span
-                      className={`th5-tag ${
-                        hasSubmittedCurrent ? "good" : "warn"
-                      }`}
-                    >
-                      {hasSubmittedCurrent
-                        ? t("studentFeedbackCardSubmitted")
-                        : t("studentFeedbackCardPending")}
-                    </span>
+              return (
+                <button
+                  key={student.id}
+                  type="button"
+                  className={`th5-studentrow ${rowTones[idx % rowTones.length]}`}
+                  onClick={() => go(`/students/${student.id}`)}
+                >
+                  <Avatar name={student.name} size={47} />
+                  <div className="th5-grow">
+                    <div className="th5-spread">
+                      <h3>{student.name}</h3>
+                      <span
+                        className={`th5-tag ${
+                          hasSubmittedCurrent ? "good" : "warn"
+                        }`}
+                      >
+                        {hasSubmittedCurrent
+                          ? t("studentFeedbackCardSubmitted")
+                          : t("studentFeedbackCardPending")}
+                      </span>
+                    </div>
+                    <p className="th5-sub">{student.material}</p>
+                    <p className="th5-caption">
+                      {completedCount}
+                      {t("lessonsCompletedCount")}
+                      {lastDateText
+                        ? ` · ${t("lastLessonPrefix")}${lastDateText}`
+                        : ""}
+                    </p>
                   </div>
-                  <p className="th5-sub">{student.material}</p>
-                  <p className="th5-caption">
-                    {completedLessons.length}
-                    {t("lessonsCompletedCount")}
-                    {lastDateText
-                      ? ` · ${t("lastLessonPrefix")}${lastDateText}`
-                      : ""}
-                  </p>
-                </div>
-                <ChevronRight size={16} />
+                  <ChevronRight size={16} />
+                </button>
+              );
+            })}
+            {visible.length > limit && (
+              <button
+                type="button"
+                className="th5-chip"
+                onClick={() => setLimit((n) => n + 30)}
+              >
+                {language === "zh"
+                  ? `显示更多（剩余 ${visible.length - limit}）`
+                  : `Show more (${visible.length - limit} remaining)`}
               </button>
-            );
-          })
+            )}
+          </>
         ) : (
           <div className="th5-empty">
             <Search size={28} />

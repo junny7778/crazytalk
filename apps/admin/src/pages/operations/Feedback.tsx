@@ -1,4 +1,4 @@
-import {organizationView} from "@crazytalk/shared";
+import { getStateIndexes, organizationView } from "@crazytalk/shared";
 import ListPagination, { useListPage } from "../../components/ListPagination";
 import FeedbackContentPreview from "../../components/FeedbackContentPreview";
 import FeedbackHistory from "../../components/FeedbackHistory";
@@ -242,15 +242,15 @@ export function Processing({
   onDirtyChange?: (dirty: boolean) => void;
 }) {
   const { data, can } = useDemo();
+  const indexes = getStateIndexes(data);
   const run = useBusinessAction();
   const [action, setAction] = useState<ProcessingAction | undefined>(initialAction);
   const [offsetOpen, setOffsetOpen] = useState(false);
   const [offsetMethod, setOffsetMethod] = useState<"学员好评抵消" | "优质上课片段抵消">("学员好评抵消");
   const [offsetRefId, setOffsetRefId] = useState("");
   const [offsetNote, setOffsetNote] = useState("");
-  const verifiedPraises = data.feedback.filter(
+  const verifiedPraises = (indexes.feedbackByTeacherId.get(feedback.teacherId) ?? []).filter(
     (item) =>
-      item.teacherId === feedback.teacherId &&
       item.rating === "好评" &&
       item.tmResult === "处理成功",
   );
@@ -722,26 +722,18 @@ const columnOptions = [
 ];
 function FeedbackContext({ feedback }: { feedback: FeedbackRecord }) {
   const { data, can } = useDemo();
+  const indexes = getStateIndexes(data);
   const run = useBusinessAction();
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState(feedback.lessonId);
   const [viewing, setViewing] = useState(false);
   const [history, setHistory] = useState(false);
-  const lesson = data.lessons.find((item) => item.id === feedback.lessonId);
-  const lessons = data.lessons
-    .filter(
-      (item) =>
-        item.studentId === feedback.studentId &&
-        item.teacherId === feedback.teacherId,
-    )
+  const lesson = feedback.lessonId ? indexes.lessonsById.get(feedback.lessonId) : undefined;
+  const lessons = (indexes.lessonsByStudentId.get(feedback.studentId) ?? [])
+    .filter((item) => item.teacherId === feedback.teacherId)
     .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-  const related = data.feedback
-    .filter(
-      (item) =>
-        !!feedback.teacherId &&
-        item.teacherId === feedback.teacherId &&
-        item.id !== feedback.id,
-    )
+  const related = (feedback.teacherId ? (indexes.feedbackByTeacherId.get(feedback.teacherId) ?? []) : [])
+    .filter((item) => item.id !== feedback.id)
     .sort((a, b) => b.date.localeCompare(a.date));
   return (
     <div className="feedback-context-inline">
@@ -836,8 +828,7 @@ function FeedbackContext({ feedback }: { feedback: FeedbackRecord }) {
               onClick={() => setHistory(false)}
             >
               <strong>
-                {data.students.find((student) => student.id === item.studentId)
-                  ?.name || "学员"}{" "}
+                {indexes.studentsById.get(item.studentId)?.name || "学员"}{" "}
                 · {item.rating}
               </strong>
               <small>{item.date}</small>
@@ -886,6 +877,7 @@ export default function Feedback() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const data=organizationView(allData,params);
+  const indexes = getStateIndexes(data);
   const run = useBusinessAction();
   const [editor, setEditor] = useState<"new" | "edit" | null>(
     params.get("new") === "1" ? "new" : null,
@@ -908,10 +900,8 @@ export default function Feedback() {
   const view = requestedView === "等我处理" ? "待处理" : requestedView || "全部";
   const query = params.get("q") || "";
   const feedback = data.feedback.find((item) => item.id === id);
-  const student = (studentId: string) =>
-    data.students.find((item) => item.id === studentId);
-  const teacher = (teacherId: string) =>
-    data.teachers.find((item) => item.id === teacherId);
+  const student = (studentId: string) => indexes.studentsById.get(studentId);
+  const teacher = (teacherId: string) => indexes.teachersById.get(teacherId);
   const source = (item: FeedbackRecord) => item.source;
   const teacherLabel = (item: FeedbackRecord) => item.teacherName;
   const so = (item: FeedbackRecord) => item.so;

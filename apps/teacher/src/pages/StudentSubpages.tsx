@@ -138,9 +138,15 @@ function MissingStudentFallback({ title }: { title: string }) {
   );
 }
 
+function thumbnailUrl(url: string): string {
+  if (!url.startsWith("/api/files/")) return url;
+  return url.includes("?") ? `${url}&thumb=1` : `${url}?thumb=1`;
+}
+
 export function StudentFeedbackHistoryPage() {
   const { id } = useParams<{ id: string }>();
   const { students, studentFeedbacks, language, go, t } = useTeacherPortal();
+  const [limit, setLimit] = useState(20);
   const student = students.find((item) => item.id === id);
 
   if (!student) {
@@ -156,7 +162,7 @@ export function StudentFeedbackHistoryPage() {
     >
       {list.length > 0 ? (
         <div className="th5-stack">
-          {list.map((sf) => (
+          {list.slice(0, limit).map((sf) => (
             <button
               key={sf.id}
               type="button"
@@ -179,6 +185,17 @@ export function StudentFeedbackHistoryPage() {
               </p>
             </button>
           ))}
+          {list.length > limit && (
+            <button
+              type="button"
+              className="th5-chip"
+              onClick={() => setLimit((n) => n + 20)}
+            >
+              {language === "zh"
+                ? `显示更多（剩余 ${list.length - limit}）`
+                : `Show more (${list.length - limit} remaining)`}
+            </button>
+          )}
         </div>
       ) : (
         <div className="th5-empty">
@@ -205,6 +222,7 @@ export function StudentLessonsPage() {
     t,
   } = useTeacherPortal();
   const [filter, setFilter] = useState<LessonFilter>("all");
+  const [limit, setLimit] = useState(20);
 
   const student = students.find((item) => item.id === id);
   if (!student) {
@@ -251,20 +269,33 @@ export function StudentLessonsPage() {
       </div>
 
       {visible.length > 0 ? (
-        <div className="th5-profile-list-card th5-spaced">
-          {visible.map((lesson) => (
-            <StudentLessonRow
-              key={lesson.id}
-              lesson={lesson}
-              language={language}
-              reports={reports}
-              studentCancelMinutes={studentCancelMinutes}
-              lessonEndClock={lessonEndClock}
-              t={t}
-              onSelect={() => go(`/lessons/${lesson.id}`)}
-            />
-          ))}
-        </div>
+        <>
+          <div className="th5-profile-list-card th5-spaced">
+            {visible.slice(0, limit).map((lesson) => (
+              <StudentLessonRow
+                key={lesson.id}
+                lesson={lesson}
+                language={language}
+                reports={reports}
+                studentCancelMinutes={studentCancelMinutes}
+                lessonEndClock={lessonEndClock}
+                t={t}
+                onSelect={() => go(`/lessons/${lesson.id}`)}
+              />
+            ))}
+          </div>
+          {visible.length > limit && (
+            <button
+              type="button"
+              className="th5-chip th5-spaced"
+              onClick={() => setLimit((n) => n + 20)}
+            >
+              {language === "zh"
+                ? `显示更多（剩余 ${visible.length - limit}）`
+                : `Show more (${visible.length - limit} remaining)`}
+            </button>
+          )}
+        </>
       ) : (
         <div className="th5-empty th5-spaced">
           <CalendarDays size={28} />
@@ -280,18 +311,20 @@ export function StudentProgressPage() {
   const { students, lessons, reports, lessonEndClock, language, go, t } =
     useTeacherPortal();
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [limit, setLimit] = useState(20);
 
   const student = students.find((item) => item.id === id);
   if (!student) {
     return <MissingStudentFallback title={t("profileAllProgressTitle")} />;
   }
 
+  const lessonsById = new Map(lessons.map((l) => [l.id, l]));
   const photoReports = reports
     .filter((item) => item.studentId === student.id && Boolean(item.screenshot))
     .slice()
     .sort((a, b) => {
-      const aLesson = lessons.find((l) => l.id === a.lessonId);
-      const bLesson = lessons.find((l) => l.id === b.lessonId);
+      const aLesson = lessonsById.get(a.lessonId);
+      const bLesson = lessonsById.get(b.lessonId);
       return `${bLesson?.date || b.date} ${bLesson?.time || ""}`.localeCompare(
         `${aLesson?.date || a.date} ${aLesson?.time || ""}`,
       );
@@ -306,8 +339,8 @@ export function StudentProgressPage() {
     >
       {photoReports.length > 0 ? (
         <div className="th5-stack">
-          {photoReports.map((report, index) => {
-            const lesson = lessons.find((item) => item.id === report.lessonId);
+          {photoReports.slice(0, limit).map((report, index) => {
+            const lesson = lessonsById.get(report.lessonId);
             return (
               <article
                 key={report.id}
@@ -337,13 +370,25 @@ export function StudentProgressPage() {
                   onClick={() => setLightboxIndex(index)}
                 >
                   <img
-                    src={report.screenshot}
+                    src={thumbnailUrl(report.screenshot!)}
                     alt={t("textbookProgressPhoto")}
+                    loading="lazy"
                   />
                 </button>
               </article>
             );
           })}
+          {photoReports.length > limit && (
+            <button
+              type="button"
+              className="th5-chip"
+              onClick={() => setLimit((n) => n + 20)}
+            >
+              {language === "zh"
+                ? `显示更多（剩余 ${photoReports.length - limit}）`
+                : `Show more (${photoReports.length - limit} remaining)`}
+            </button>
+          )}
         </div>
       ) : (
         <div className="th5-empty">

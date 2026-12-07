@@ -49,5 +49,6 @@ export * from "./checkIn";
 export * from "./studentFeedback";
 export * from "./autoLessonSettlement";
 export * from "./stateDelta";
+export * from "./stateIndexes";
 
 export { schedulingBookingIssue, teacherSchedulingAccountIssue } from "./schedulingAccounts";

@@ -58,15 +58,19 @@ export function matchedTags(s:Student,t:Teacher) {
   const p=studentMatchProfile(s);
   return [...p.primary,...p.secondary].filter(id=>t.tags.includes(id)).map(id=>teacherTagName(standardTeacherTags,id));
 }
+import { getStateIndexes } from "./stateIndexes";
+
 export function teacherFit(data:DemoState,s:Student,t:Teacher) {
+  const idx = getStateIndexes(data);
   const p=studentMatchProfile(s), tags=new Set(t.tags), blocked:string[]=[],warnings:string[]=[];
-  const existing=s.teacherId===t.id || data.lessons.some(l=>l.studentId===s.id && l.teacherId===t.id && l.status!=="已取消");
+  const teacherLessons = idx.lessonsByTeacherId.get(t.id) ?? [];
+  const existing=s.teacherId===t.id || teacherLessons.some(l=>l.studentId===s.id && l.status!=="已取消");
   if(tags.has("tt-63")&&!existing)blocked.push("暂停接新：尚无授课关系");
   if(t.status==="待离职"||t.offboarding){blocked.push("待离职：已发起离职，不可参与排课");}
   if(tags.has("tt-62")){if(!existing)blocked.push("待离职：不匹配新学员");else warnings.push("待离职：请尽快更换老师");}
   for(const id of ["tt-61","tt-64","tt-65","tt-66"])if(tags.has(id))blocked.push(teacherTagName(data.catalog,id)+"：暂停自动排课，问题解决后恢复");
   if(tags.has("tt-42") && normalizeStudentLevel(s.level) === "L1")blocked.push("不适合教0基础：与L1适配规则冲突");
-  for(const id of ["tt-60","tt-67","tt-53","tt-54","tt-55","tt-59","tt-20","tt-57"])if(tags.has(id))warnings.push(teacherTagName(data.catalog,id)+"："+(data.catalog.find(c=>c.id===id)?.tagAdvice||"请教务关注"));
+  for(const id of ["tt-60","tt-67","tt-53","tt-54","tt-55","tt-59","tt-20","tt-57"])if(tags.has(id))warnings.push(teacherTagName(data.catalog,id)+"："+(idx.catalogById.get(id)?.tagAdvice||"请教务关注"));
   const names=(ids:string[])=>ids.map(id=>teacherTagName(data.catalog,id));
   return {primary:names(p.primary),secondary:names(p.secondary),matchedPrimary:names(p.primary.filter(id=>tags.has(id))),matchedSecondary:names(p.secondary.filter(id=>tags.has(id))),missing:names([...p.primary,...p.secondary].filter(id=>!tags.has(id))),warnings,blocked};
 }

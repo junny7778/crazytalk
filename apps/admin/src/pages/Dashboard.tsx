@@ -7,7 +7,7 @@ import { purchasedDelivery, channelProjectSettlement } from "@crazytalk/shared";
 import { formatStudentProgress } from "@crazytalk/shared";
 import { syncManagementPath, hasSyncIssue } from "../lib/lessonSync";
 import DataTransferButton from "../components/DataTransferButton";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ComposedChart,
@@ -24,6 +24,7 @@ import {
   DEMO_TODAY,
   addDays,
   availableSlotsOnDate,
+  getStateIndexes,
   isRegularTime,
 } from "@crazytalk/shared";
 import {
@@ -52,6 +53,7 @@ export default function Dashboard() {
   const go = useNavigate();
   const [params, setParams] = useSearchParams();
   const data = organizationView(allData, params);
+  const indexes = getStateIndexes(data);
   function changeTab(tab:string) {const next=new URLSearchParams(params);next.set("tab",tab);setParams(next);}
   function navigate(path:string) {
     const url=new URL(path,window.location.origin);
@@ -140,12 +142,16 @@ export default function Dashboard() {
       studentIds.has(f.studentId) && f.date >= since && f.date <= DEMO_TODAY,
   );
   const attendance = attendanceSummary(inPeriod);
-  const scopedTeachers = data.teachers.filter(
-    (t) =>
-      project === "全部项目" ||
-      students.some((s) => s.teacherId === t.id) ||
-      lessons.some((l) => l.teacherId === t.id),
-  );
+  const scopedTeacherIds = useMemo(() => {
+    if (project === "全部项目") return null;
+    const ids = new Set<string>();
+    for (const s of students) if (s.teacherId) ids.add(s.teacherId);
+    for (const l of lessons) if (l.teacherId) ids.add(l.teacherId);
+    return ids;
+  }, [project, students, lessons]);
+  const scopedTeachers = scopedTeacherIds
+    ? data.teachers.filter((t) => scopedTeacherIds.has(t.id))
+    : data.teachers;
   const availableTeachers = scopedTeachers.filter(
     (t) => t.status === "在职" && (!data.rules.trainingRequired || t.trained),
   );
@@ -165,39 +171,47 @@ export default function Dashboard() {
   const unsynced = data.lessons.filter(hasSyncIssue).length;
   const closed = inPeriod.filter((l) => l.status === "已完成").length;
   const bad = feedback.filter((f) => f.rating === "差评").length;
-  const trend = Array.from(
-    {
-      length:
-        Math.round((Date.parse(DEMO_TODAY) - Date.parse(since)) / 86400000) + 1,
-    },
-    (_, i) => {
+  const trend = useMemo(() => {
+    if (tab !== "overview") return [];
+    const byDate = new Map<string, typeof inPeriod>();
+    for (const l of inPeriod) {
+      let bucket = byDate.get(l.date);
+      if (!bucket) {
+        bucket = [];
+        byDate.set(l.date, bucket);
+      }
+      bucket.push(l);
+    }
+    const totalDays =
+      Math.round((Date.parse(DEMO_TODAY) - Date.parse(since)) / 86400000) + 1;
+    return Array.from({ length: totalDays }, (_, i) => {
       const start = addDays(since, i);
-      const end = start;
-      const items = lessons.filter(
-        (l) => l.date >= start && l.date <= end && occurred(l),
-      );
+      const items = byDate.get(start) ?? [];
       const summary = attendanceSummary(items);
+      const projectCounts: Record<string, number> = Object.fromEntries(
+        trendProjects.map((name) => [name, 0]),
+      );
+      let planned = 0;
+      let completed = 0;
+      for (const l of items) {
+        if (l.status !== "已取消") planned += 1;
+        if (l.status === "已完成") {
+          completed += 1;
+          const proj = indexes.studentsById.get(l.studentId)?.project;
+          if (proj && proj in projectCounts) projectCounts[proj] += 1;
+        }
+      }
       return {
         label: `${start.slice(5).replace("-", "/")}`,
         start,
-        end,
-        planned: items.filter((l) => l.status !== "已取消").length,
-        completed: items.filter((l) => l.status === "已完成").length,
+        end: start,
+        planned,
+        completed,
         attendance: summary.rate,
-        ...Object.fromEntries(
-          trendProjects.map((name) => [
-            name,
-            items.filter(
-              (l) =>
-                l.status === "已完成" &&
-                data.students.find((s) => s.id === l.studentId)?.project ===
-                  name,
-            ).length,
-          ]),
-        ),
+        ...projectCounts,
       };
-    },
-  );
+    });
+  }, [tab, inPeriod, since, trendProjects, indexes.studentsById]);
   const categories = [
     ...new Set(
       feedback
@@ -215,43 +229,66 @@ export default function Dashboard() {
     }))
     .sort((a, b) => b.count - a.count);
   const { anomalies, pending: anomalyPending } = courseAnomalies(inPeriod);
-  const teacherUtil = scopedTeachers
-    .filter((t) => t.status === "在职")
-    .map((t) => {
-      const booked = lessons
-        .filter(
-          (l) =>
-            l.teacherId === t.id &&
-            l.date >= since &&
-            l.date <= periodEnd &&
-            l.status !== "已取消",
-        )
-        .reduce((a, l) => a + Math.ceil(l.duration / 30), 0);
-      const dates = Array.from(
-        {
-          length:
-            Math.round((Date.parse(periodEnd) - Date.parse(since)) / 86400000) +
-            1,
-        },
-        (_, i) => addDays(since, i),
-      );
-      const open = dates.reduce(
-        (total, date) => total + availableSlotsOnDate(t, date),
-        0,
-      );
-      const evening = dates.reduce(
-        (total, date) => total + availableSlotsOnDate(t, date, 18 * 60),
-        0,
-      );
-      const eveningBooked = lessons
-        .filter(
-          (l) =>
-            l.teacherId === t.id &&
-            l.date >= since &&
-            l.date <= periodEnd &&
-            l.status !== "已取消",
-        )
-        .reduce((sum, l) => {
+  const {
+    teacherUtil,
+    teacherProjectsMap,
+    heatOpenMap,
+    heatBookedMap,
+  } = useMemo(() => {
+    if (tab !== "utilization") {
+      return {
+        teacherUtil: [],
+        teacherProjectsMap: new Map<string, Set<string>>(),
+        heatOpenMap: new Map<string, number>(),
+        heatBookedMap: new Map<string, number>(),
+      };
+    }
+    const lessonsByTeacher = new Map<string, typeof lessons>();
+    const projectMap = new Map<string, Set<string>>();
+    for (const l of lessons) {
+      const proj = indexes.studentsById.get(l.studentId)?.project;
+      if (proj) {
+        let projSet = projectMap.get(l.teacherId);
+        if (!projSet) {
+          projSet = new Set<string>();
+          projectMap.set(l.teacherId, projSet);
+        }
+        projSet.add(proj);
+      }
+      if (l.date >= since && l.date <= periodEnd && l.status !== "已取消") {
+        let list = lessonsByTeacher.get(l.teacherId);
+        if (!list) {
+          list = [];
+          lessonsByTeacher.set(l.teacherId, list);
+        }
+        list.push(l);
+      }
+    }
+    const dates = Array.from(
+      {
+        length:
+          Math.round((Date.parse(periodEnd) - Date.parse(since)) / 86400000) +
+          1,
+      },
+      (_, i) => addDays(since, i),
+    );
+    const util = scopedTeachers
+      .filter((t) => t.status === "在职")
+      .map((t) => {
+        const teacherLessons = lessonsByTeacher.get(t.id) ?? [];
+        const bookedCount = teacherLessons.reduce(
+          (a, l) => a + Math.ceil(l.duration / 30),
+          0,
+        );
+        const open = dates.reduce(
+          (total, date) => total + availableSlotsOnDate(t, date),
+          0,
+        );
+        const evening = dates.reduce(
+          (total, date) => total + availableSlotsOnDate(t, date, 18 * 60),
+          0,
+        );
+        const eveningBookedCount = teacherLessons.reduce((sum, l) => {
           const [hour, minute] = l.time.split(":").map(Number);
           const start = hour * 60 + minute;
           return (
@@ -261,15 +298,49 @@ export default function Dashboard() {
             )
           );
         }, 0);
-      return {
-        ...t,
-        eveningBooked,
-        booked,
-        open,
-        evening,
-        ratio: open ? Math.round((booked / open) * 100) : 0,
-      };
-    });
+        return {
+          ...t,
+          eveningBooked: eveningBookedCount,
+          booked: bookedCount,
+          open,
+          evening,
+          ratio: open ? Math.round((bookedCount / open) * 100) : 0,
+        };
+      });
+
+    const weekStart = businessMode()
+      ? addDays(DEMO_TODAY, -((new Date(DEMO_TODAY + "T12:00:00Z").getUTCDay() + 6) % 7))
+      : "2026-10-26";
+    const weekDates = Array.from({ length: 7 }, (_, d) => addDays(weekStart, d));
+    const weekDateSet = new Set(weekDates);
+    const openMap = new Map<string, number>();
+    const bookedMap = new Map<string, number>();
+    for (const l of data.lessons) {
+      if (weekDateSet.has(l.date) && l.status !== "已取消") {
+        const hour = Number(l.time.split(":")[0]);
+        const key = `${l.date}|${hour}`;
+        bookedMap.set(key, (bookedMap.get(key) ?? 0) + 1);
+      }
+    }
+    for (const t of data.teachers) {
+      if (t.status === "已离职") continue;
+      for (const date of weekDates) {
+        for (let hour = 10; hour < 22; hour++) {
+          const timeStr = `${String(hour).padStart(2, "0")}:00`;
+          if (isRegularTime(t, date, timeStr, 25)) {
+            const key = `${date}|${hour}`;
+            openMap.set(key, (openMap.get(key) ?? 0) + 1);
+          }
+        }
+      }
+    }
+    return {
+      teacherUtil: util,
+      teacherProjectsMap: projectMap,
+      heatOpenMap: openMap,
+      heatBookedMap: bookedMap,
+    };
+  }, [tab, lessons, scopedTeachers, since, periodEnd, data.lessons, data.teachers, indexes.studentsById]);
   const opened = teacherUtil.reduce((a, t) => a + t.open, 0),
     booked = teacherUtil.reduce((a, t) => a + t.booked, 0);
   const rate = opened ? Math.round((booked / opened) * 100) : 0;
@@ -1223,12 +1294,7 @@ export default function Dashboard() {
                               g === "未分配 SO" ? !t.so : t.so === g,
                             )
                           : teacherUtil.filter((t) =>
-                              lessons.some(
-                                (l) =>
-                                  l.teacherId === t.id &&
-                                  data.students.find((s) => s.id === l.studentId)
-                                    ?.project === g,
-                              ),
+                              teacherProjectsMap.get(t.id)?.has(g),
                             );
                       return (
                         <GroupRows
@@ -1281,7 +1347,8 @@ export default function Dashboard() {
                 <HeatRow
                   key={i}
                   hour={i + 10}
-                  data={data}
+                  heatOpenMap={heatOpenMap}
+                  heatBookedMap={heatBookedMap}
                   onClick={(day, time) =>
                     navigate(
                       `/schedule?view=day&date=${addDays(businessMode() ? addDays(DEMO_TODAY, -((new Date(DEMO_TODAY + "T12:00:00Z").getUTCDay() + 6) % 7)) : "2026-10-26", day)}&time=${time}`,
@@ -1413,29 +1480,26 @@ function GroupRows({
 }
 function HeatRow({
   hour,
-  data,
+  heatOpenMap,
+  heatBookedMap,
   onClick,
 }: {
   hour: number;
-  data: ReturnType<typeof useDemo>["data"];
+  heatOpenMap: Map<string, number>;
+  heatBookedMap: Map<string, number>;
   onClick: (day: number, time: string) => void;
 }) {
+  const weekStart = businessMode()
+    ? addDays(DEMO_TODAY, -((new Date(DEMO_TODAY + "T12:00:00Z").getUTCDay() + 6) % 7))
+    : "2026-10-26";
   return (
     <>
       <small>{hour}:00</small>
       {Array.from({ length: 7 }, (_, d) => {
-        const date = addDays(businessMode() ? addDays(DEMO_TODAY, -((new Date(DEMO_TODAY + "T12:00:00Z").getUTCDay() + 6) % 7)) : "2026-10-26", d);
-        const open = data.teachers.filter(
-          (t) =>
-            t.status !== "已离职" &&
-            isRegularTime(t, date, `${String(hour).padStart(2, "0")}:00`, 25),
-        ).length;
-        const booked = data.lessons.filter(
-          (l) =>
-            l.date === date &&
-            Number(l.time.split(":")[0]) === hour &&
-            l.status !== "已取消",
-        ).length;
+        const date = addDays(weekStart, d);
+        const key = `${date}|${hour}`;
+        const open = heatOpenMap.get(key) ?? 0;
+        const booked = heatBookedMap.get(key) ?? 0;
         const value = open
           ? Math.min(100, Math.round((booked / open) * 100))
           : 0;

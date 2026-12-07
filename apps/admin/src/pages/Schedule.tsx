@@ -1,4 +1,4 @@
-import { schedulingBookingIssue } from "@crazytalk/shared";
+import { getStateIndexes, schedulingBookingIssue } from "@crazytalk/shared";
 import { TimePicker } from "@crazytalk/ui";
 import {
 addDays,
@@ -150,10 +150,14 @@ export default function Schedule() {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [hasDraft, workflowBusy]);
-  const student = data.students.find((s) => s.id === studentId);
+  const indexes = getStateIndexes(data);
+  const [studentLimit, setStudentLimit] = useState(50);
+  const [teacherLimit, setTeacherLimit] = useState(50);
+  const student = studentId ? indexes.studentsById.get(studentId) : undefined;
   const teacher =
-    data.teachers.find((t) => t.id === selectedTeacher) || data.teachers[0];
-  const lesson = data.lessons.find((l) => l.id === lessonId);
+    (selectedTeacher ? indexes.teachersById.get(selectedTeacher) : undefined) ||
+    data.teachers[0];
+  const lesson = lessonId ? indexes.lessonsById.get(lessonId) : undefined;
   function navigateView(
     next: string,
     date = base,
@@ -216,6 +220,38 @@ export default function Schedule() {
       `${s.name} ${s.id}`.toLowerCase().includes(studentQuery.toLowerCase()) &&
       (studentFilter === "all" || studentFilter === String(studentRank(s))),
   );
+  const weekDates = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)),
+    [weekStart],
+  );
+  const weekDateSet = useMemo(() => new Set(weekDates), [weekDates]);
+  const weeklyUsageByTeacher = useMemo(() => {
+    const bookedByTeacher = new Map<string, number>();
+    for (const l of data.lessons) {
+      if (weekDateSet.has(l.date) && active(l)) {
+        bookedByTeacher.set(
+          l.teacherId,
+          (bookedByTeacher.get(l.teacherId) ?? 0) + l.duration,
+        );
+      }
+    }
+    const map = new Map<string, number>();
+    for (const t of data.teachers) {
+      const open = weekDates.reduce(
+        (sum, d) =>
+          sum +
+          (t.availabilityFrom && d < t.availabilityFrom
+            ? 0
+            : t.availability
+                .filter((r) => r.day === dayOf(d))
+                .reduce((n, r) => n + minute(r.end) - minute(r.start), 0)),
+        0,
+      );
+      const booked = bookedByTeacher.get(t.id) ?? 0;
+      map.set(t.id, open ? Math.min(100, Math.round((booked / open) * 100)) : 0);
+    }
+    return map;
+  }, [data.lessons, data.teachers, weekDates, weekDateSet]);
   const visibleTeachers = data.teachers
     .filter(
       (t) =>
@@ -227,7 +263,8 @@ export default function Schedule() {
       (a, b) =>
         Number(a.status === "已离职") - Number(b.status === "已离职") ||
         Number(!a.availability.length) - Number(!b.availability.length) ||
-        usage(a) - usage(b) ||
+        (weeklyUsageByTeacher.get(a.id) ?? 0) -
+          (weeklyUsageByTeacher.get(b.id) ?? 0) ||
         a.name.localeCompare(b.name),
     );
   const filtered = visibleTeachers;
@@ -256,10 +293,8 @@ export default function Schedule() {
               .reduce((n, r) => n + minute(r.end) - minute(r.start), 0)),
       0,
     );
-    const booked = data.lessons
-      .filter(
-        (l) => l.teacherId === t.id && dates.includes(l.date) && active(l),
-      )
+    const booked = (indexes.lessonsByTeacherId.get(t.id) ?? [])
+      .filter((l) => dates.includes(l.date) && active(l))
       .reduce((sum, l) => sum + l.duration, 0);
     return open ? Math.min(100, Math.round((booked / open) * 100)) : 0;
   }
@@ -281,7 +316,9 @@ export default function Schedule() {
     setError("");
     setModal("schedule");
   }
-  const moveTeacher = data.teachers.find((t) => t.id === rescheduleTeacher);
+  const moveTeacher = rescheduleTeacher
+    ? indexes.teachersById.get(rescheduleTeacher)
+    : undefined;
   const moveOutside = Boolean(
     lesson &&
       moveTeacher &&
@@ -428,7 +465,7 @@ export default function Schedule() {
                 <option value="3">课时不足</option>
               </Select>
               <div className="roster-list" aria-label="学员列表">
-                {pending.map((s) => (
+                {pending.slice(0, studentLimit).map((s) => (
                   <button
                     key={s.id}
                     className={`roster-person ${studentId === s.id ? "selected" : ""}`}
@@ -452,6 +489,15 @@ export default function Schedule() {
                   </button>
                 ))}
               </div>
+              {pending.length > studentLimit && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setStudentLimit((n) => n + 50)}
+                >
+                  显示更多学员（剩余 {pending.length - studentLimit} 名）
+                </Button>
+              )}
               {!pending.length && (
                 <EmptyState
                   title="没有符合条件的学员"
@@ -480,7 +526,7 @@ export default function Schedule() {
                 ))}
               </Select>
               <div className="roster-list" aria-label="老师列表">
-                {filtered.map((t) => (
+                {filtered.slice(0, teacherLimit).map((t) => (
                   <button
                     key={t.id}
                     className={`roster-person ${selectedTeacher === t.id ? "selected" : ""}`}
@@ -495,6 +541,15 @@ export default function Schedule() {
                   </button>
                 ))}
               </div>
+              {filtered.length > teacherLimit && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setTeacherLimit((n) => n + 50)}
+                >
+                  显示更多老师（剩余 {filtered.length - teacherLimit} 名）
+                </Button>
+              )}
               {!filtered.length && (
                 <EmptyState
                   title="没有符合条件的老师"
@@ -596,7 +651,7 @@ export default function Schedule() {
                 }
               }}
               onReschedule={(id) => {
-                const selectedLesson = data.lessons.find((l) => l.id === id)!;
+                const selectedLesson = indexes.lessonsById.get(id)!;
                 setLessonId(id);
                 setRescheduleDate(selectedLesson.date);
                 setRescheduleTime(selectedLesson.time);

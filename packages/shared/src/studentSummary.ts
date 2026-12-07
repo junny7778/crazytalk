@@ -1,14 +1,16 @@
 import { isUnstartedBooking } from "./classInChanges";
-import { DEMO_TODAY, type DemoState } from "./model";
+import { DEMO_TODAY, type CreditEntry, type DemoState } from "./model";
+import { getStateIndexes, type StateIndexes } from "./stateIndexes";
 
 export function getStudentSummary(
   data: DemoState,
   studentId: string,
   month = DEMO_TODAY.slice(0, 7),
+  indexes: StateIndexes = getStateIndexes(data),
 ) {
-  const student = data.students.find((item) => item.id === studentId);
+  const student = indexes.studentsById.get(studentId);
   if (!student) throw new Error("找不到这位学员");
-  const lessons = data.lessons.filter((item) => item.studentId === studentId);
+  const lessons = indexes.lessonsByStudentId.get(studentId) ?? [];
   const monthlyLessons = lessons.filter(
     (item) => item.date.startsWith(`${month}-`) && item.status !== "已取消",
   );
@@ -30,22 +32,18 @@ export function getStudentSummary(
       records,
     };
   }
+  const studentFeedback = indexes.feedbackByStudentId.get(studentId) ?? [];
   const complaints = count(
     student.legacyComplaints,
-    data.feedback.filter(
-      (item) =>
-        item.studentId === studentId &&
-        item.rating === "差评" &&
-        afterStart(item.date),
+    studentFeedback.filter(
+      (item) => item.rating === "差评" && afterStart(item.date),
     ),
   );
+  const studentCredits = indexes.creditsByStudentId.get(studentId) ?? [];
   const compensations = count(
     student.legacyCompensations,
-    data.credits.filter(
-      (item) =>
-        item.studentId === studentId &&
-        item.type === "补偿" &&
-        afterStart(item.date),
+    studentCredits.filter(
+      (item) => item.type === "补偿" && afterStart(item.date),
     ),
   );
   const teacherAbsences = count(
@@ -57,15 +55,16 @@ export function getStudentSummary(
         afterStart(item.date),
     ),
   );
-  const reports = data.reports
-    .filter((item) => item.studentId === studentId)
-    .sort((a, b) => {
-      const aLesson = lessons.find((item) => item.id === a.lessonId),
-        bLesson = lessons.find((item) => item.id === b.lessonId);
+  const lessonById = indexes.lessonsById;
+  const reports = [...(indexes.reportsByStudentId.get(studentId) ?? [])].sort(
+    (a, b) => {
+      const aLesson = lessonById.get(a.lessonId);
+      const bLesson = lessonById.get(b.lessonId);
       return `${bLesson?.date || b.date}${bLesson?.time || ""}`.localeCompare(
         `${aLesson?.date || a.date}${aLesson?.time || ""}`,
       );
-    });
+    },
+  );
   const report = reports[0];
   const fixed = lessons
     .filter(
@@ -75,7 +74,7 @@ export function getStudentSummary(
         item.date >= DEMO_TODAY,
     )
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-  const teacher = data.teachers.find((item) => item.id === student.teacherId);
+  const teacher = indexes.teachersById.get(student.teacherId);
   const changes = [...student.teacherChanges].sort((a, b) =>
     a.date.localeCompare(b.date),
   );
@@ -86,21 +85,31 @@ export function getStudentSummary(
   const currentTeacherName =
     futureChange?.fromTeacher ||
     (effectiveChange?.toTeacher === "待重新排课"
-      ? teacher?.name || data.teachers.find(t => t.id === lessons.find(isUnstartedBooking)?.teacherId)?.name || "待重新排课"
+      ? teacher?.name ||
+        indexes.teachersById.get(lessons.find(isUnstartedBooking)?.teacherId ?? "")
+          ?.name ||
+        "待重新排课"
       : effectiveChange?.toTeacher) ||
     teacher?.name ||
     student.teacherName;
-  const currentTeacher = data.teachers.find(
-    (item) => item.name === currentTeacherName,
+  const currentTeacher = indexes.teachersByName.get(currentTeacherName);
+  const studentOrders = indexes.ordersByStudentId.get(studentId) ?? [];
+  const purchaseMap = new Map<string, CreditEntry>();
+  for (const item of studentCredits) {
+    if (["充值", "购课", "新购", "续费"].includes(item.type)) {
+      purchaseMap.set(item.id, item);
+    }
+  }
+  for (const pack of studentOrders) {
+    for (const item of indexes.creditsByOrderId.get(pack.id) ?? []) {
+      if (["充值", "购课", "新购", "续费"].includes(item.type)) {
+        purchaseMap.set(item.id, item);
+      }
+    }
+  }
+  const purchase = [...purchaseMap.values()].sort((a, b) =>
+    b.date.localeCompare(a.date),
   );
-  const packageIds = new Set(data.orders?.filter(pack => pack.studentIds.includes(studentId)).map(pack => pack.id));
-  const purchase = data.credits
-    .filter(
-      (item) =>
-        (item.studentId === studentId || (item.orderId && packageIds.has(item.orderId))) &&
-        ["充值", "购课", "新购", "续费"].includes(item.type),
-    )
-    .sort((a, b) => b.date.localeCompare(a.date));
   const actual = lessons
     .filter(
       (item) =>

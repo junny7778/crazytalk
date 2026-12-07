@@ -7,13 +7,8 @@ import { sharedBalanceGroup } from "./packageBalances";
 import { withScopedReservations } from "./scheduleCredits";
 import { studentInScope, scopeLabel } from "./organization";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
-import {
-  createContext,
-  useContext,
-  useState,
-  useEffect,
-  type ReactNode,
-} from "react";
+import { useMemo, createContext, useContext, useState, useEffect, type ReactNode } from "react";
+import { getStateIndexes, type StateIndexes } from "./stateIndexes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { demoRepository, DEMO_STORAGE_KEY } from "./repository";
 import type { Command } from "./model";
@@ -71,6 +66,23 @@ function useBusinessDemo() {
   return { data: business.data, act: business.act, can: (permission: string) => business.identity.roleId === "admin" || !!business.data.roles.find(r => r.id === business.identity.roleId)?.permissions.includes(permission), roleId: business.identity.roleId, accountId: business.identity.accountId, teacherId: business.identity.teacherId, payrollRevision: business.payrollRevision, preview: false, scope: "已授权", setRole: () => {}, reset: () => {} };
  }
 export const useDemo = businessMode() ? useBusinessDemo : useLocalDemo;
+
+export function useStateIndexes(): StateIndexes {
+  const { data } = useDemo();
+  return useMemo(
+    () => getStateIndexes(data),
+    [
+      data.students,
+      data.teachers,
+      data.lessons,
+      data.orders,
+      data.credits,
+      data.reports,
+      data.feedback,
+      data.catalog,
+    ],
+  );
+}
 function useLocalDemo() {
   const access = useContext(AccessContext);
   const queryClient = useQueryClient();

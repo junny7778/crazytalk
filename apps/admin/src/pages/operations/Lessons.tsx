@@ -2,6 +2,7 @@ import { isDemoClockEnabled, operationsNow } from "@crazytalk/shared";
 import {
   purchasedDelivery,
   organizationView,
+  getStateIndexes,
   cancellationParty,
   cancellationCharge,
   lessonAttendanceBlocker,
@@ -81,6 +82,7 @@ export default function Lessons() {
   const data = delivery
     ? { ...allData, lessons: delivery.lessons }
     : organization;
+  const indexes = getStateIndexes(data);
   const tab = params.get("tab") || "all";
   const view = params.get("view") === "unsynced" ? "all" : params.get("view") || "all";
   const syncCategory = params.get("syncCategory") || "";
@@ -119,13 +121,12 @@ export default function Lessons() {
     next.set(key, value);
     setParams(next);
   };
-  const student = (id: string) => data.students.find((s) => s.id === id);
-  const teacher = (id: string) => data.teachers.find((t) => t.id === id);
-  const scopedLessons = data.lessons.filter(
-    (lesson) =>
-      !params.get("student") || lesson.studentId === filteredStudentId,
-  );
-  const detail = data.lessons.find((l) => l.id === detailId);
+  const student = (id: string) => indexes.studentsById.get(id);
+  const teacher = (id: string) => indexes.teachersById.get(id);
+  const scopedLessons = params.get("student")
+    ? (indexes.lessonsByStudentId.get(filteredStudentId || "") ?? [])
+    : data.lessons;
+  const detail = detailId ? indexes.lessonsById.get(detailId) : undefined;
   const matching = scopedLessons
     .filter(
       (l) =>

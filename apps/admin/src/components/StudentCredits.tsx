@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   getScheduleCredits,
+  getStateIndexes,
   getStudentCancelEntitlement,
   getStudentSummary,
   type Student,
@@ -23,6 +24,8 @@ export default function StudentCredits({
   onOpen: (target: StudentRecordTarget) => void;
 }) {
   const { data, can, act } = useDemo();
+  const indexes = getStateIndexes(data);
+  const [visibleCredits, setVisibleCredits] = useState(25);
   const toast = useToast();
   const summary = getStudentSummary(data, student.id);
   const cancelEntitlement = getStudentCancelEntitlement(data, student.id);
@@ -62,7 +65,7 @@ export default function StudentCredits({
           <tbody>{memberOrders.map(order => <tr key={order.id}>
             <td>{order.balance} 课时</td>
             <td>{(order.memberCount ?? order.studentIds.length) > 1 && <span>共享课时 · {order.memberCount ?? order.studentIds.length} 人共用　</span>}
-              {order.studentIds.map((id, index) => <span key={id}>{index > 0 && "、"}<Link to={`/students/${id}`}>{data.students.find(s => s.id === id)?.name ?? id}</Link></span>)}
+              {order.studentIds.map((id, index) => <span key={id}>{index > 0 && "、"}<Link to={`/students/${id}`}>{indexes.studentsById.get(id)?.name ?? id}</Link></span>)}
             </td></tr>)}</tbody>
         </table></div> : <p>{student.balance} 课时</p>}
       </Panel>
@@ -73,7 +76,7 @@ export default function StudentCredits({
           {student.status === "退费" && <p role="alert">退费学员的课包已冻结，请先办理复课。</p>}
           {memberOrders.length > 1 && <p>请先在「加课时 → 共享已有课时」核对并合并历史余额。</p>}
           {memberOrders.length === 1 && (memberOrders[0].memberCount ?? memberOrders[0].studentIds.length) > 1 &&
-            <p>共享余额 · {memberOrders[0].studentIds.map(id => data.students.find(s => s.id === id)?.name).join("、")}</p>}
+            <p>共享余额 · {memberOrders[0].studentIds.map(id => indexes.studentsById.get(id)?.name).join("、")}</p>}
           <Field label="扣减课时" required>
             <input aria-label="扣减课时" type="number" min="0" max={available} step="any" value={deductUnits} onChange={(e) => setDeductUnits(e.target.value)} />
           </Field>
@@ -148,7 +151,7 @@ export default function StudentCredits({
                 </tr>
               </thead>
               <tbody>
-                {credits.map((item) => (
+                {credits.slice(0, visibleCredits).map((item) => (
                   <tr key={item.id}>
                     <td>{item.date}</td>
                     <td>
@@ -160,7 +163,7 @@ export default function StudentCredits({
                       </button>
                     </td>
                     <td>
-                      {data.students.find(s => s.id === item.studentId)?.name ?? item.studentId}
+                      {indexes.studentsById.get(item.studentId)?.name ?? item.studentId}
                     </td>
                     <td>
                       {item.units > 0 ? "+" : ""}
@@ -174,6 +177,17 @@ export default function StudentCredits({
                 ))}
               </tbody>
             </table>
+            {credits.length > visibleCredits && (
+              <div className="row center" style={{ marginTop: 12 }}>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setVisibleCredits((n) => n + 25)}
+                >
+                  显示更多明细（剩余 {credits.length - visibleCredits} 条）
+                </Button>
+              </div>
+            )}
           </div>
         ) : (
           <EmptyState

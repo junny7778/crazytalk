@@ -133,6 +133,7 @@ export function isAvailable(
   ignoreId?: string,
   allowOutsideRegular = false,
   timeOnly = false,
+  dayLessonsOverride?: Lesson[],
 ): string[] {
   const teacher = data.teachers.find((t) => t.id === teacherId);
   if (!teacher) return ["请选择老师"];
@@ -167,7 +168,7 @@ export function isAvailable(
     (lock.teacherId===teacherId || lock.studentId===studentId) &&
     !(lock.studentId===studentId && lock.teacherId===teacherId && lock.time===time && lock.duration===duration) &&
     start<minutes(lock.time)+lock.duration && minutes(lock.time)<start+duration)) reasons.push("时段已锁定");
-  for (const l of data.lessons) {
+  for (const l of dayLessonsOverride ?? data.lessons) {
     if (l.id === ignoreId || (l.status === "已取消" && (!l.syncState || l.syncState === "completed"))) continue;
     for (const slot of [l, ...(l.classInPreviousSlot ? [l.classInPreviousSlot] : [])]) {
       if (slot.date !== date) continue;
@@ -4029,7 +4030,7 @@ export function transition(
     data.teachers = data.teachers.map((t) => (t.teacherNumber ? t : { ...t }));
     initializeTeacherNumbers(data);
   }
-  refreshPackageBalances(data);
+  refreshPackageBalances(data, true);
   data.revision++;
   if (["student.create", "student.profile", "student.details.update", "student.edit", "student.import"].includes(command.type)) {
     for (const next of data.students) {

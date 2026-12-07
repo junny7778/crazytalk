@@ -1,4 +1,4 @@
-import { formatBeijingDateTime, isTeacherAccount, operationsNow } from "@crazytalk/shared";
+import { formatBeijingDateTime, getStateIndexes, isTeacherAccount, operationsNow } from "@crazytalk/shared";
 import { lessonRecordStatus } from "./lib/lessonStatus";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
 import { useSurveyPrefill } from "./lib/surveyPrefill";
@@ -126,6 +126,7 @@ export default function App() {
   const [passwordOpen, setPasswordOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const [notifications, setNotifications] = useState(false);
+  const [visibleNotifCount, setVisibleNotifCount] = useState(20);
   const [resetOpen, setResetOpen] = useState(false);
   const toast = useToast();
   useEffect(() => {
@@ -172,6 +173,7 @@ export default function App() {
         <TeacherApp />
       </Suspense>
     );
+  const indexes = getStateIndexes(data);
   const now = operationsNow();
   const pending = data.lessons.filter((l) => lessonRecordStatus(l, now) === "待确认").length;
   const feedbackCount = data.feedback.filter(
@@ -555,8 +557,13 @@ export default function App() {
           >
             {searchStudent.length > 0 && (
               <>
-                <small>学员</small>
-                {searchStudent.map((s) => (
+                <small>
+                  学员
+                  {searchStudent.length > 20
+                    ? `（显示前 20 / 共 ${searchStudent.length} 条）`
+                    : ""}
+                </small>
+                {searchStudent.slice(0, 20).map((s) => (
                   <button
                     className="search-result"
                     key={s.id}
@@ -584,8 +591,13 @@ export default function App() {
             )}
             {searchTeacher.length > 0 && (
               <>
-                <small>老师</small>
-                {searchTeacher.map((t) => (
+                <small>
+                  老师
+                  {searchTeacher.length > 20
+                    ? `（显示前 20 / 共 ${searchTeacher.length} 条）`
+                    : ""}
+                </small>
+                {searchTeacher.slice(0, 20).map((t) => (
                   <button
                     className="search-result"
                     key={t.id}
@@ -629,10 +641,10 @@ export default function App() {
       >
         <div className="stack">
           {missedCheckIns.map((chk) => {
-            const teacher = data.teachers.find((t) => t.id === chk.teacherId);
-            const firstLesson = data.lessons.find((l) => l.id === chk.firstLessonId);
+            const teacher = indexes.teachersById.get(chk.teacherId);
+            const firstLesson = indexes.lessonsById.get(chk.firstLessonId);
             const student = firstLesson
-              ? data.students.find((s) => s.id === firstLesson.studentId)
+              ? indexes.studentsById.get(firstLesson.studentId)
               : undefined;
             return (
               <div className="inset" key={chk.id}>
@@ -673,16 +685,61 @@ export default function App() {
               </div>
             );
           })}
-          {can("lesson.view") && data.lessons.flatMap(l => (["学员","老师"] as const).flatMap(person => {
-            const at = l.attendanceMessages?.[person];
-            if (!at || !(roleId === "admin" || roleId === (person === "老师" ? "tm" : "ops"))) return [];
-            return [{l, person, at}];
-          })).sort((a,b)=>Date.parse(b.at)-Date.parse(a.at)).map(({l,person}) => <div className="inset" key={l.id+person}>
-            <strong>{person === "老师" ? "提醒 TM 老师没来" : "提醒学员上课"}</strong>
-            <p>{l.date} {l.time} · {person === "老师" ? data.teachers.find(t=>t.id===l.teacherId)?.name : data.students.find(s=>s.id===l.studentId)?.name}</p>
-            <Button size="sm" onClick={()=>{navigate("/lessons?lesson="+encodeURIComponent(l.id));setNotifications(false);}}>查看上课记录</Button>
-          </div>)}
-          {teacherTasks.map((t) => {
+          {can("lesson.view") &&
+            (() => {
+              const items = data.lessons
+                .flatMap((l) =>
+                  (["学员", "老师"] as const).flatMap((person) => {
+                    const at = l.attendanceMessages?.[person];
+                    if (
+                      !at ||
+                      !(
+                        roleId === "admin" ||
+                        roleId === (person === "老师" ? "tm" : "ops")
+                      )
+                    )
+                      return [];
+                    return [{ l, person, at }];
+                  }),
+                )
+                .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+              return (
+                <>
+                  {items.slice(0, visibleNotifCount).map(({ l, person }) => (
+                    <div className="inset" key={l.id + person}>
+                      <strong>
+                        {person === "老师" ? "提醒 TM 老师没来" : "提醒学员上课"}
+                      </strong>
+                      <p>
+                        {l.date} {l.time} ·{" "}
+                        {person === "老师"
+                          ? indexes.teachersById.get(l.teacherId)?.name
+                          : indexes.studentsById.get(l.studentId)?.name}
+                      </p>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          navigate("/lessons?lesson=" + encodeURIComponent(l.id));
+                          setNotifications(false);
+                        }}
+                      >
+                        查看上课记录
+                      </Button>
+                    </div>
+                  ))}
+                  {items.length > visibleNotifCount && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setVisibleNotifCount((n) => n + 20)}
+                    >
+                      显示更多（剩余 {items.length - visibleNotifCount} 条）
+                    </Button>
+                  )}
+                </>
+              );
+            })()}
+          {teacherTasks.slice(0, visibleNotifCount).map((t) => {
             const isOffboardNotice = t.sourceId?.startsWith("offboard-notice:");
             const noticeTeacherId =
               t.teacherId ||

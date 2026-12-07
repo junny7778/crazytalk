@@ -15,9 +15,11 @@ import { TabShell } from "../layouts/H5Layouts";
 type FilterKey = "all" | "unread" | "system" | "academic";
 
 export function MessagesPage() {
-  const { teacher, messages, unreadCount, act, go, t } = useTeacherPortal();
+  const { teacher, messages, unreadCount, language, act, go, t } =
+    useTeacherPortal();
   const toast = useToast();
   const [filter, setFilter] = useState<FilterKey>("all");
+  const [limit, setLimit] = useState(25);
 
   const filtered = messages.filter((item) => {
     if (filter === "unread") return !item.readAt;
@@ -156,34 +158,47 @@ export function MessagesPage() {
 
       <div className="th5-stack th5-spaced">
         {filtered.length ? (
-          filtered.map((msg) => {
-            const unread = !msg.readAt;
-            return (
-              <button
-                key={msg.id}
-                type="button"
-                className={`th5-message th5-card ${unread ? "th5-peach" : ""}`}
-                onClick={() => openMessage(msg.id, msg.readAt, msg.targetPath)}
-              >
-                <span className={`th5-sheeticon ${unread ? "" : "lav"}`}>
-                  {categoryIcon(msg.category, msg.targetPath, msg.relatedId)}
-                </span>
-                <div>
-                  <div className="th5-spread">
-                    <h3>
-                      {unread ? <i className="th5-unread" /> : null}
-                      {msg.title}
-                    </h3>
-                    <small>{msg.createdAt.slice(5, 10).replace("-", "/")}</small>
+          <>
+            {filtered.slice(0, limit).map((msg) => {
+              const unread = !msg.readAt;
+              return (
+                <button
+                  key={msg.id}
+                  type="button"
+                  className={`th5-message th5-card ${unread ? "th5-peach" : ""}`}
+                  onClick={() => openMessage(msg.id, msg.readAt, msg.targetPath)}
+                >
+                  <span className={`th5-sheeticon ${unread ? "" : "lav"}`}>
+                    {categoryIcon(msg.category, msg.targetPath, msg.relatedId)}
+                  </span>
+                  <div>
+                    <div className="th5-spread">
+                      <h3>
+                        {unread ? <i className="th5-unread" /> : null}
+                        {msg.title}
+                      </h3>
+                      <small>{msg.createdAt.slice(5, 10).replace("-", "/")}</small>
+                    </div>
+                    <p>{msg.body}</p>
+                    {msg.targetPath ? (
+                      <span className="th5-jump">{t("openActionLink")}</span>
+                    ) : null}
                   </div>
-                  <p>{msg.body}</p>
-                  {msg.targetPath ? (
-                    <span className="th5-jump">{t("openActionLink")}</span>
-                  ) : null}
-                </div>
+                </button>
+              );
+            })}
+            {filtered.length > limit && (
+              <button
+                type="button"
+                className="th5-chip"
+                onClick={() => setLimit((n) => n + 25)}
+              >
+                {language === "zh"
+                  ? `显示更多（剩余 ${filtered.length - limit}）`
+                  : `Show more (${filtered.length - limit} remaining)`}
               </button>
-            );
-          })
+            )}
+          </>
         ) : (
           <div className="th5-empty">
             <Inbox size={28} />

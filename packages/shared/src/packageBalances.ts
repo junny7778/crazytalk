@@ -33,7 +33,7 @@ export function createOpeningPackage(
   return order;
 }
 
-export function refreshPackageBalances(data: DemoState) {
+export function refreshPackageBalances(data: DemoState, copyOnWrite = false) {
   const balances = new Map<string, number>();
   for (const order of data.orders ?? [])
     for (const id of order.studentIds)
@@ -43,11 +43,15 @@ export function refreshPackageBalances(data: DemoState) {
     const student = data.students[i];
     const balance = balances.get(student.id);
     if (balance !== undefined && student.balance !== balance) {
-      if (!copied) {
-        data.students = [...data.students];
-        copied = true;
+      if (copyOnWrite) {
+        if (!copied) {
+          data.students = [...data.students];
+          copied = true;
+        }
+        data.students[i] = { ...student, balance };
+      } else {
+        student.balance = balance;
       }
-      data.students[i] = { ...student, balance };
     }
   }
 }

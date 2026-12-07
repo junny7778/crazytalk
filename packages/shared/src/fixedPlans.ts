@@ -9,6 +9,7 @@ import {
   type ScheduleIntent,
 } from "./model";
 import { isAvailable, minutes } from "./domain";
+import { getStateIndexes } from "./stateIndexes";
 import { scheduleIntentSchema } from "./model";
 
 export type FixedPlanSlot = {
@@ -36,7 +37,8 @@ export function getFixedSchedulePlans(
   studentId: string,
   intent: ScheduleIntent,
 ): FixedPlan[] {
-  const student = data.students.find((s) => s.id === studentId);
+  const indexes = getStateIndexes(data);
+  const student = indexes.studentsById.get(studentId);
   if (
     !student ||
     !!schedulingBookingIssue(data, studentId) ||
@@ -64,18 +66,18 @@ export function getFixedSchedulePlans(
       (!data.rules.trainingRequired || t.trained),
   );
   const end = addDays(intent.startDate, intent.weeks * 7);
+  const studentLessons = indexes.lessonsByStudentId.get(studentId) ?? [];
   const confirmedByDate = new Map<string, number>();
   if (intent.planId) {
-    for (const l of data.lessons) {
-      if (l.studentId === studentId && l.schedulePlanId === intent.planId && l.status !== "已取消")
+    for (const l of studentLessons) {
+      if (l.schedulePlanId === intent.planId && l.status !== "已取消")
         confirmedByDate.set(l.date, (confirmedByDate.get(l.date) ?? 0) + 1);
     }
   }
-  const booked = data.lessons
+  const booked = studentLessons
     .filter(
       (l) =>
         (intent.unlimited ? !!intent.planId && l.schedulePlanId === intent.planId : !l.scheduleExtra) &&
-        l.studentId === studentId &&
         l.status !== "已取消" &&
         l.duration === intent.duration,
     )
@@ -120,6 +122,7 @@ export function getFixedSchedulePlans(
           const lesson = !intent.dailyLimit && booked.find(
             (l) => l.date === occurrence && l.time === time,
           );
+          const dayLessons = indexes.lessonsByDate.get(occurrence) ?? [];
           return {
             date: occurrence,
             time,
@@ -137,6 +140,10 @@ export function getFixedSchedulePlans(
                           time,
                           intent.duration,
                           studentId,
+                          undefined,
+                          false,
+                          false,
+                          dayLessons,
                         ).length,
                     )
                     .map((t) => t.id),

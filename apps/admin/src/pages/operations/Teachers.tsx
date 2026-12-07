@@ -46,11 +46,17 @@ import {
   storeDemoTeacherMedia,
   useTeacherMediaSource,
 } from "../../lib/demoTeacherMedia";
-import { businessMode, businessRequest, useDemo } from "@crazytalk/shared/react";
+import {
+  businessHeaders,
+  businessMode,
+  businessRequest,
+  useDemo,
+} from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
   configureBusinessClock,
   addDays,
+  getStateIndexes,
   isRegularTime,
   availabilitySummary,
   type Teacher,
@@ -86,13 +92,35 @@ const defaultPhotos = [1, 2, 3, 4].map(
 const teacherMedia = {
   photos: {
     types: ["image/png", "image/jpeg", "image/webp"],
+    maxBytes: 10 * 1024 * 1024,
     error: "请选择 PNG、JPG 或 WebP 图片",
+    sizeError: "请选择 10 MB 以内的 PNG、JPG 或 WebP 图片",
   },
   introVideo: {
     types: ["video/mp4", "video/webm"],
+    maxBytes: 200 * 1024 * 1024,
     error: "请选择 MP4 或 WebM 视频",
+    sizeError: "请选择 200 MB 以内的 MP4 或 WebM 视频",
   },
 };
+async function uploadRawFile(file: File): Promise<string> {
+  const res = await fetch("/api/files/raw", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: {
+      ...businessHeaders(),
+      "Content-Type": file.type || "application/octet-stream",
+    },
+    body: file,
+  });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(text || "文件上传失败");
+  }
+  const body = (await res.json()) as { url?: string };
+  if (!body?.url) throw new Error("文件上传未返回地址");
+  return body.url;
+}
 const teacherMediaSources = (teacher?: Teacher | null) => [
   ...(teacher?.photos ?? []),
   teacher?.introVideo ?? "",
@@ -198,6 +226,7 @@ export default function Teachers() {
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
   const data = organizationView(allData, params);
+  const indexes = getStateIndexes(data);
   const legacyView = params.get("view") || "";
   const status =
     params.get("status") ??
@@ -221,7 +250,7 @@ export default function Teachers() {
     ].find((value) => value === requestedTab) || "availability";
   const q = params.get("q") || "";
   const [listTab, setListTab] = useState<"list" | "comms" | "training">("list");
-  const teacher = data.teachers.find((t) => t.id === id);
+  const teacher = id ? indexes.teachersById.get(id) : undefined;
   const photoInputRef = useRef<HTMLInputElement>(null);
   const displayPhotosInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
@@ -284,26 +313,20 @@ export default function Teachers() {
     const files = Array.from(event.currentTarget.files ?? []);
     event.currentTarget.value = "";
     if (!files.length) return;
-    const { types, error } = teacherMedia[kind];
+    const { types, maxBytes, error, sizeError } = teacherMedia[kind];
     if (files.some((file) => !types.includes(file.type))) {
       setMediaError(error);
+      return;
+    }
+    if (businessMode() && files.some((file) => file.size > maxBytes)) {
+      setMediaError(sizeError);
       return;
     }
     setMediaError("");
     setMediaLoading(true);
     try {
       const media = businessMode()
-        ? await Promise.all(
-            files.map(
-              (file) =>
-                new Promise<string>((resolve, reject) => {
-                  const reader = new FileReader();
-                  reader.onload = () => resolve(String(reader.result));
-                  reader.onerror = reject;
-                  reader.readAsDataURL(file);
-                }),
-            ),
-          )
+        ? await Promise.all(files.map((file) => uploadRawFile(file)))
         : files.map((file) => {
             const url = URL.createObjectURL(file);
             draftMedia.current.set(url, file);
@@ -527,14 +550,14 @@ export default function Teachers() {
       label: "近7天差评",
       defaultVisible: false,
       render: (t: Teacher) =>
-        `${data.feedback.filter((f) => f.teacherId === t.id && f.rating === "差评" && f.date >= addDays(DEMO_TODAY, -6) && f.date <= DEMO_TODAY).length} 条`,
+        `${(indexes.feedbackByTeacherId.get(t.id) ?? []).filter((f) => f.rating === "差评" && f.date >= addDays(DEMO_TODAY, -6) && f.date <= DEMO_TODAY).length} 条`,
     },
     {
       key: "portalAccount",
       label: "老师端账号",
       defaultVisible: false,
       render: (t: Teacher) => {
-        const portalAccount = allData.accounts.find((a) => a.teacherId === t.id);
+        const portalAccount = portalAccountByTeacherId.get(t.id);
         return (
           <Badge
             tone={
@@ -547,6 +570,10 @@ export default function Teachers() {
       },
     },
   ];
+  const portalAccountByTeacherId = new Map<string, (typeof allData.accounts)[number]>();
+  for (const account of allData.accounts) {
+    if (account.teacherId) portalAccountByTeacherId.set(account.teacherId, account);
+  }
   const visibleColumns = columns.filter(
     (column) => columnVisibility[column.key] ?? column.defaultVisible,
   );
@@ -562,10 +589,10 @@ export default function Teachers() {
     p.set(key, value);
     setParams(p);
   };
-  const teacherFeedback = data.feedback.filter((f) => f.teacherId === id);
+  const teacherFeedback = id ? (indexes.feedbackByTeacherId.get(id) ?? []) : [];
   const unstartedByStudent = new Map<string, number>();
-  for (const lesson of data.lessons) {
-    if (lesson.teacherId === id && isUnstartedBooking(lesson)) {
+  for (const lesson of id ? (indexes.lessonsByTeacherId.get(id) ?? []) : []) {
+    if (isUnstartedBooking(lesson)) {
       unstartedByStudent.set(
         lesson.studentId,
         (unstartedByStudent.get(lesson.studentId) ?? 0) + 1,
@@ -606,8 +633,8 @@ export default function Teachers() {
     }
     return roleId === "admin" && !accountId;
   };
-  const upcoming = data.lessons.filter(
-    (l) => l.teacherId === id && l.date >= DEMO_TODAY && l.status === "未开始",
+  const upcoming = (id ? (indexes.lessonsByTeacherId.get(id) ?? []) : []).filter(
+    (l) => l.date >= DEMO_TODAY && l.status === "未开始",
   );
   const localOffboardPreview = teacherOffboardPreview(allData, id || "");
   const offboardPreview =
@@ -637,18 +664,21 @@ export default function Teachers() {
     };
   }, [offboard, id]);
   const affected = upcoming.filter((l) => l.date >= start && l.date <= end);
+  const projectFilter = params.get("project") || "";
+  const projectTeacherIds = projectFilter ? new Set<string>() : null;
+  if (projectTeacherIds) {
+    for (const s of data.students) {
+      if (s.teacherId && s.project === projectFilter) projectTeacherIds.add(s.teacherId);
+    }
+    for (const l of data.lessons) {
+      if (l.teacherId && indexes.studentsById.get(l.studentId)?.project === projectFilter) {
+        projectTeacherIds.add(l.teacherId);
+      }
+    }
+  }
   const filtered = data.teachers.filter(
     (t) =>
-      (!params.get("project") ||
-        data.students.some(
-          (s) => s.teacherId === t.id && s.project === params.get("project"),
-        ) ||
-        data.lessons.some(
-          (l) =>
-            l.teacherId === t.id &&
-            data.students.find((s) => s.id === l.studentId)?.project ===
-              params.get("project"),
-        )) &&
+      (!projectTeacherIds || projectTeacherIds.has(t.id)) &&
       (!status || t.status === status) &&
       (!training || (training === "completed" ? t.trained : !t.trained)) &&
       (so === "全部 SO" || t.so === so) &&
@@ -685,7 +715,7 @@ export default function Teachers() {
   const availabilityValue: AvailabilityValue = availabilityDraft ||
     teacher || { availability: [], availabilityFrom: "", availabilityNote: "" };
   function affectedLessons(candidate: Teacher, effectiveDate?: string) {
-    const current = data.teachers.find((item) => item.id === candidate.id);
+    const current = indexes.teachersById.get(candidate.id);
     if (!current) return [];
     const availabilityChanged =
       JSON.stringify(current.availability) !==
@@ -700,9 +730,8 @@ export default function Teachers() {
             pendingSchedule: { effectiveDate, slots: candidate.availability },
           }
         : candidate;
-    return data.lessons.filter(
+    return (indexes.lessonsByTeacherId.get(candidate.id) ?? []).filter(
       (lesson) =>
-        lesson.teacherId === candidate.id &&
         lesson.date >= DEMO_TODAY &&
         lesson.status === "未开始" &&
         isRegularTime(current, lesson.date, lesson.time, lesson.duration) &&
@@ -1831,8 +1860,24 @@ export default function Teachers() {
                             return;
                           }
                           const teacherId = edit.id;
-                          const reader = new FileReader();
                           setPhotoLoading(true);
+                          if (businessMode()) {
+                            void uploadRawFile(file)
+                              .then((photo) => {
+                                setEdit((current) =>
+                                  current?.id === teacherId
+                                    ? { ...current, photo }
+                                    : current,
+                                );
+                                setPhotoLoading(false);
+                              })
+                              .catch(() => {
+                                setPhotoLoading(false);
+                                setPhotoError("头像上传失败，请重新选择");
+                              });
+                            return;
+                          }
+                          const reader = new FileReader();
                           reader.onload = () => {
                             const photo = reader.result;
                             if (typeof photo === "string")
@@ -2423,7 +2468,7 @@ export default function Teachers() {
                   {l.date} {l.time}
                 </span>
                 <span>
-                  {data.students.find((s) => s.id === l.studentId)?.name}
+                  {indexes.studentsById.get(l.studentId)?.name}
                 </span>
               </div>
             ))}

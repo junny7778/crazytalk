@@ -1,17 +1,19 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { getStateIndexes } from "@crazytalk/shared";
 import { useDemo } from "@crazytalk/shared/react";
-import { Badge, DatePicker, Select } from "@crazytalk/ui";
+import { Badge, Button, DatePicker, Select } from "@crazytalk/ui";
 export default function TeacherFeedback({ teacherId }: { teacherId: string }) {
   const { data } = useDemo();
+  const indexes = getStateIndexes(data);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [rating, setRating] = useState("");
   const [status, setStatus] = useState("");
-  const rows = data.feedback
+  const [visibleCount, setVisibleCount] = useState(25);
+  const rows = (indexes.feedbackByTeacherId.get(teacherId) ?? [])
     .filter(
       (f) =>
-        f.teacherId === teacherId &&
         (!from || f.date >= from) &&
         (!to || f.date <= to) &&
         (!rating || f.rating === rating) &&
@@ -74,11 +76,11 @@ export default function TeacherFeedback({ teacherId }: { teacherId: string }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((f) => (
+            {rows.slice(0, visibleCount).map((f) => (
               <tr key={f.id}>
                 <td>{f.date}</td>
                 <td>
-                  {data.students.find((s) => s.id === f.studentId)?.name || "—"}
+                  {indexes.studentsById.get(f.studentId)?.name || "—"}
                 </td>
                 <td>
                   <Badge tone={f.rating === "好评" ? "success" : "danger"}>
@@ -115,6 +117,17 @@ export default function TeacherFeedback({ teacherId }: { teacherId: string }) {
           </tbody>
         </table>
       </div>
+      {rows.length > visibleCount && (
+        <div className="row center">
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setVisibleCount((n) => n + 25)}
+          >
+            显示更多（剩余 {rows.length - visibleCount} 条）
+          </Button>
+        </div>
+      )}
       {!rows.length && <p className="muted">没有符合条件的反馈记录</p>}
     </div>
   );

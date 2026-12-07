@@ -1,4 +1,4 @@
-import { Body, Controller, Get, NotFoundException, Param, Post, Query, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, NotFoundException, Param, PayloadTooLargeException, Post, Query, Req, Res } from "@nestjs/common";
 import { createWriteStream, createReadStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
@@ -25,6 +25,12 @@ function cacheVisibleFiles(key: string, ids: Set<string>) {
   visibleFilesCache.set(key, ids);
 }
 
+const MAX_IMAGE_OR_DOC_BYTES = 10 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+function maxBytesForMime(mime: string) {
+  return mime.startsWith("video/") ? MAX_VIDEO_BYTES : MAX_IMAGE_OR_DOC_BYTES;
+}
+
 const uploadSchema = z.object({ data: z.string().regex(/^data:((image\/(png|jpeg|webp|gif)|video\/(mp4|webm)|application\/pdf));base64,[A-Za-z0-9+/]+=*$/) });
 @Controller("files")
 export class FilesController {
@@ -35,6 +41,11 @@ export class FilesController {
     const comma = input.data.indexOf(",");
     const mime = input.data.slice(5, input.data.indexOf(";"));
     const bytes = Buffer.from(input.data.slice(comma + 1), "base64");
+    if (bytes.length > maxBytesForMime(mime)) {
+      throw new PayloadTooLargeException(
+        mime.startsWith("video/") ? "视频大小不能超过 200 MB" : "图片大小不能超过 10 MB",
+      );
+    }
     return this.save(identity.accountId, mime, Readable.from([bytes]));
   }
 
@@ -55,9 +66,20 @@ export class FilesController {
     const path = bucket ? "oss://" + bucket + "/" + key : localPath;
     const handle = await open(localPath, "wx", 0o600);
     let size = 0;
+    const limitBytes = maxBytesForMime(mime);
     const count = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         size += chunk.length;
+        if (size > limitBytes) {
+          callback(
+            new PayloadTooLargeException(
+              mime.startsWith("video/")
+                ? "视频大小不能超过 200 MB"
+                : "文件大小不能超过 10 MB",
+            ),
+          );
+          return;
+        }
         callback(null, chunk);
       },
     });

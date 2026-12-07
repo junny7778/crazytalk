@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BusinessProvider, type BusinessLoginProps } from "@crazytalk/shared/react";
 import { LoadingFailureScreen, LoadingScreen } from "@crazytalk/ui";
 import "@crazytalk/ui/styles.css";
+import "./styles.css";
 
 const App = React.lazy(() => import("./App"));
 const TeacherLoginPage = React.lazy(() =>

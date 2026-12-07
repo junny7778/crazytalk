@@ -11,13 +11,13 @@ export default function BusinessLogin({
   return (
     <main className="business-login">
       <header className="business-login__brand">
-        <img src="/brand/login-logo.png" width="188" height="188" alt="Crazy Talk" />
+        <img src="/brand/login-logo.webp" width="188" height="188" alt="Crazy Talk" />
       </header>
       <section className="business-login__intro" aria-labelledby="business-login-intro">
         <div>
           <h2 id="business-login-intro">让教学管理更有条理</h2>
           <p>连接教务、老师与每一位学员</p>
-          <img src="/brand/login-illustration.png" width="620" height="387" alt="" />
+          <img src="/brand/login-illustration.webp" width="620" height="387" alt="" />
         </div>
       </section>
       <section className="business-login__panel" aria-labelledby="business-login-title">

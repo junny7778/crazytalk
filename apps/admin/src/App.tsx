@@ -46,8 +46,8 @@ import {
   Check,
 } from "lucide-react";
 import Students, { StudentDetail } from "./pages/Students";
-import Dashboard from "./pages/Dashboard";
 import { StudentQuickView } from "./components/StudentActions";
+const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Schedule = lazy(() => import("./pages/Schedule"));
 const Lessons = lazy(() => import("./pages/operations/Lessons"));
 const Feedback = lazy(() => import("./pages/operations/Feedback"));

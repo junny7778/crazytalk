@@ -14,7 +14,7 @@ async function loadImage(source:string) {
 export async function renderTeacherCard(fields:TeacherCardFields,photoSource:string | undefined) {
   await Promise.all([document.fonts.load(`400 14px ${font}`),document.fonts.load(`500 16px ${font}`),document.fonts.load(`600 24px ${font}`)]);
   await document.fonts.ready;
-  const [banner,logo,photo]=await Promise.all([loadImage("/brand/teacher-card-mountains.png"),loadImage("/brand/logo.webp"),loadImage(photoSource || defaultAvatarSource(fields.name))]);
+  const [banner,logo,photo]=await Promise.all([loadImage("/brand/teacher-card-mountains.webp"),loadImage("/brand/logo.webp"),loadImage(photoSource || defaultAvatarSource(fields.name))]);
   const canvas=document.createElement("canvas");
   const ctx=canvas.getContext("2d")!;
   function wrap(text:string,width:number,size:number,weight:number) {

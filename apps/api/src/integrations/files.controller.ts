@@ -10,7 +10,7 @@ import { requireIdentity } from "../auth";
 import { scopeState } from "../../../../packages/shared/src/access";
 import { database, readStateReadOnly } from "../store";
 import { randomUUID } from "node:crypto";
-import { attachmentOss, newAttachmentBucket } from "./attachment-oss";
+import { attachmentOss, attachmentPublicOss, newAttachmentBucket } from "./attachment-oss";
 import { extractFileIds } from "./file-access";
 
 const THUMB_PROCESS = "image/resize,w_480,m_lfit/quality,q_80/format,webp";
@@ -160,6 +160,27 @@ export class FilesController {
         cacheVisibleFiles(cacheKey, visibleIds);
       }
       if (!visibleIds.has(id)) throw new NotFoundException();
+    }
+    if (process.env.OSS_DIRECT_REDIRECT === "1" && file.path.startsWith("oss://")) {
+      const locator = new URL(file.path);
+      const key = locator.pathname.slice(1);
+      const useThumb =
+        thumb === "1" &&
+        file.mime.startsWith("image/") &&
+        file.mime !== "image/gif";
+      const publicClient = await attachmentPublicOss(locator.hostname);
+      const signedUrl = await publicClient.signatureUrlV4(
+        "GET",
+        300,
+        useThumb ? { queries: { "x-oss-process": THUMB_PROCESS } } : undefined,
+        key,
+      );
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Cache-Control", "private, max-age=240");
+      response.setHeader("Vary", "Cookie");
+      response.writeHead(302, { Location: signedUrl });
+      response.end();
+      return;
     }
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Cache-Control", "private, max-age=600, immutable");

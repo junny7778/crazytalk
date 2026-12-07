@@ -7,6 +7,7 @@ import { transition } from "../../../../packages/shared/src/domain";
 import { canBusiness, scopeState } from "../../../../packages/shared/src/access";
 import { database, findStudentBySurveyToken, readAuthoritativeSnapshot, readState, readStateReadOnly, writeState, lockBusiness, runBusinessTransaction } from "../store";
 import { matchingSurveyAnswers, studentSurveyPrefill } from "../../../../packages/shared/src/studentSurvey";
+import { checkRateLimit, clientIp } from "../rate-limit";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const nameSchema = z.object({ chineseName: z.string().trim().default("") });
@@ -35,6 +36,7 @@ export class IntakeController {
 
   @Get(":token")
   async read(@Req() request: IncomingMessage, @Param("token") token: string) {
+    checkRateLimit(`intake-read:${clientIp(request)}`, 60, 60_000);
     const entry = await this.entry(token);
     if (this.authorized(request, entry.secretHash))
       return { submitted: !!entry.submittedAt, revisionOpen: entry.revisionOpen, answers: entry.answers, nameEdited: entry.nameEdited, submittedAt: entry.submittedAt?.toISOString() };
@@ -80,7 +82,8 @@ export class IntakeController {
   }
 
   @Post(":token")
-  async submit(@Param("token") token: string, @Body() body: unknown) {
+  async submit(@Req() request: IncomingMessage, @Param("token") token: string, @Body() body: unknown) {
+    checkRateLimit(`intake-submit:${clientIp(request)}`, 20, 60_000);
     await this.entry(token);
     const answers = matchingSurveyAnswers.parse(body);
     const input = z.object({ initialName: z.string().optional() }).parse(body);

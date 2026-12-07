@@ -197,4 +197,128 @@ describe("FilesController", () => {
     expect(fallbackRes.body().toString()).toBe("orig");
     stderrSpy.mockRestore();
   });
+
+  it("OSS_DIRECT_REDIRECT=1 返回 302 临时签名 URL（含 thumb 缩放参数），且保留权限校验、不触发 getStream", async () => {
+    const prevRedirect = process.env.OSS_DIRECT_REDIRECT;
+    process.env.OSS_DIRECT_REDIRECT = "1";
+    try {
+      const base = demoRepository.read();
+      const state = {
+        ...base,
+        revision: (base.revision ?? 0) + 100,
+        reports: [
+          ...base.reports,
+          {
+            id: "rep-redirect",
+            studentId: base.students[0].id,
+            teacherId: base.teachers[0].id,
+            lessonId: base.lessons[0].id,
+            date: base.lessons[0].date,
+            material: "Power Up 1",
+            from: "1",
+            to: "2",
+            rating: 5,
+            comment: "",
+            suggestedLevel: "",
+            screenshot: "/api/files/file-oss-302",
+          },
+        ],
+      };
+      const adminAccount =
+        state.accounts.find((a) => a.roleId === "admin" && a.enabled) ??
+        state.accounts[0];
+      vi.spyOn(auth, "requireIdentity").mockResolvedValue({
+        accountId: adminAccount.id,
+        roleId: adminAccount.roleId,
+        teacherId: adminAccount.teacherId,
+        name: adminAccount.name,
+        csrfToken: "csrf",
+      });
+      const findUnique = vi.fn().mockImplementation(
+        async ({ where }: { where: { id: string } }) => ({
+          id: where.id,
+          ownerId: "other-owner",
+          mime: "image/jpeg",
+          size: 4096,
+          path: `oss://bucket-1/attachments/${where.id}`,
+        }),
+      );
+      vi.spyOn(store.database.attachment, "findUnique").mockImplementation(findUnique);
+      vi.spyOn(store, "readStateReadOnly").mockResolvedValue(state);
+      const getStreamSpy = vi.fn();
+      vi.spyOn(ossModule, "attachmentOss").mockResolvedValue({
+        getStream: getStreamSpy,
+      } as unknown as Awaited<ReturnType<typeof ossModule.attachmentOss>>);
+      const signatureUrlV4 = vi
+        .fn()
+        .mockImplementation(
+          async (
+            _method: string,
+            _expires: number,
+            req?: { queries?: Record<string, string> },
+            key?: string,
+          ) => {
+            const proc = req?.queries?.["x-oss-process"];
+            return `https://bucket-1.oss-cn-hangzhou.aliyuncs.com/${key}?sig=ok${proc ? `&x-oss-process=${encodeURIComponent(proc)}` : ""}`;
+          },
+        );
+      vi.spyOn(ossModule, "attachmentPublicOss").mockResolvedValue({
+        signatureUrlV4,
+      } as unknown as Awaited<ReturnType<typeof ossModule.attachmentPublicOss>>);
+
+      const controller = new FilesController();
+
+      const resPlain = createMockResponse();
+      await controller.read(
+        { headers: {} } as IncomingMessage,
+        "file-oss-302",
+        undefined,
+        resPlain.response,
+      );
+      expect(resPlain.response.statusCode).toBe(302);
+      expect(resPlain.headers.get("location")).toBe(
+        "https://bucket-1.oss-cn-hangzhou.aliyuncs.com/attachments/file-oss-302?sig=ok",
+      );
+      expect(resPlain.headers.get("cache-control")).toBe("private, max-age=240");
+      expect(resPlain.headers.get("vary")).toBe("Cookie");
+      expect(signatureUrlV4).toHaveBeenNthCalledWith(
+        1,
+        "GET",
+        300,
+        undefined,
+        "attachments/file-oss-302",
+      );
+
+      const resThumb = createMockResponse();
+      await controller.read(
+        { headers: {} } as IncomingMessage,
+        "file-oss-302",
+        "1",
+        resThumb.response,
+      );
+      expect(resThumb.response.statusCode).toBe(302);
+      expect(signatureUrlV4).toHaveBeenNthCalledWith(
+        2,
+        "GET",
+        300,
+        { queries: { "x-oss-process": "image/resize,w_480,m_lfit/quality,q_80/format,webp" } },
+        "attachments/file-oss-302",
+      );
+      expect(getStreamSpy).not.toHaveBeenCalled();
+
+      // Unauthorized file still throws NotFoundException before signing
+      const resHidden = createMockResponse();
+      await expect(
+        controller.read(
+          { headers: {} } as IncomingMessage,
+          "file-not-visible",
+          undefined,
+          resHidden.response,
+        ),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    } finally {
+      if (prevRedirect === undefined) delete process.env.OSS_DIRECT_REDIRECT;
+      else process.env.OSS_DIRECT_REDIRECT = prevRedirect;
+    }
+  });
 });

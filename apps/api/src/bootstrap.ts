@@ -13,11 +13,12 @@ async function main() {
     await lockBusiness(tx);
     if (await tx.account.count())
       throw new Error("Initial account already exists");
+    const hashed = await passwordHash(password);
     const account = await tx.account.create({
       data: {
         login,
         name: process.env.BOOTSTRAP_NAME || "管理员",
-        passwordHash: passwordHash(password),
+        passwordHash: hashed,
         roleId: "admin",
       },
     });

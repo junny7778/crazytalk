@@ -16,13 +16,14 @@ async function main() {
     if (!teacher) throw new Error("Teacher does not exist");
     if (await tx.account.findFirst({ where: { teacherId } }))
       throw new Error("Teacher already has a login account");
+    const hashed = await passwordHash(password);
     const account = await tx.account.create({
       data: {
         login,
         name: teacher.name,
         teacherId,
         roleId: "teacher",
-        passwordHash: passwordHash(password),
+        passwordHash: hashed,
       },
     });
     state.accounts.push({

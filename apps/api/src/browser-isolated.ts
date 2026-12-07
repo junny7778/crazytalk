@@ -19,12 +19,13 @@ async function main() {
       stdio: "pipe",
     });
     const password = randomUUID();
+    const hashed = await passwordHash(password);
     const account = await db.account.create({
       data: {
         login: "browser",
         name: "浏览器验收",
         roleId: "admin",
-        passwordHash: passwordHash(password),
+        passwordHash: hashed,
       },
     });
     const state = createSeed();
@@ -37,7 +38,7 @@ async function main() {
         name: teacher.name,
         roleId: "teacher",
         teacherId: teacher.id,
-        passwordHash: passwordHash(password),
+        passwordHash: hashed,
       },
     });
     state.accounts.push({

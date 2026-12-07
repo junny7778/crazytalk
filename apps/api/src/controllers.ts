@@ -50,6 +50,7 @@ import {
   tokenHash,
   sessionToken,
 } from "./auth";
+import { checkRateLimit, clientIp } from "./rate-limit";
 import { applyBusinessEffects } from "../../../packages/shared/src/businessEffects";
 import { loadClassInConfiguration } from "./integrations/credentials";
 import { ClassInClient } from "./integrations/classin";
@@ -201,18 +202,21 @@ function escapeCsvCell(value: unknown): string {
   return text;
 }
 
-function storedCommand(command: ReturnType<typeof parseCommand>) {
+async function storedCommand(command: ReturnType<typeof parseCommand>) {
   return JSON.parse(
     JSON.stringify(
       (command.type === "account.save" ||
         command.type === "teacher.account.create") &&
         command.initialPassword
-        ? { ...command, initialPassword: passwordHash(command.initialPassword) }
+        ? {
+            ...command,
+            initialPassword: await passwordHash(command.initialPassword),
+          }
         : command,
     ),
   );
 }
-function matchesStoredCommand(
+async function matchesStoredCommand(
   stored: unknown,
   command: ReturnType<typeof parseCommand>,
 ) {
@@ -229,7 +233,7 @@ function matchesStoredCommand(
   const { initialPassword, ...rest } = record;
   const { initialPassword: submitted, ...input } = command;
   return (
-    passwordMatches(submitted, initialPassword) &&
+    (await passwordMatches(submitted, initialPassword)) &&
     isDeepStrictEqual(rest, JSON.parse(JSON.stringify(input)))
   );
 }
@@ -249,12 +253,17 @@ export class BusinessController {
     assertOrigin(req);
     const parsed = loginSchema.safeParse(input);
     if (!parsed.success) throw new BadRequestException("请填写账号和密码");
+    checkRateLimit(
+      `session:${clientIp(req)}:${parsed.data.login.trim().toLowerCase()}`,
+      20,
+      60_000,
+    );
     const account = await database.account.findUnique({
       where: { login: parsed.data.login },
     });
     if (
       !account?.enabled ||
-      !passwordMatches(parsed.data.password, account.passwordHash)
+      !(await passwordMatches(parsed.data.password, account.passwordHash))
     )
       throw new UnauthorizedException("账号或密码错误");
     const isTeacher = account.roleId === "teacher" || Boolean(account.teacherId);
@@ -326,12 +335,13 @@ export class BusinessController {
       });
       if (
         !account.enabled ||
-        !passwordMatches(parsed.data.current, account.passwordHash)
+        !(await passwordMatches(parsed.data.current, account.passwordHash))
       )
         throw new BadRequestException("当前密码错误");
+      const nextHash = await passwordHash(parsed.data.next);
       await tx.account.update({
         where: { id: account.id },
-        data: { passwordHash: passwordHash(parsed.data.next) },
+        data: { passwordHash: nextHash },
       });
       await tx.session.deleteMany({
         where: {
@@ -402,6 +412,7 @@ export class BusinessController {
       if (!account) throw new BadRequestException("账号不存在");
       if (isTeacherAccount(account))
         throw new BadRequestException("老师端账号请在老师详情页重置密码");
+      const nextHash = await passwordHash(parsed.data.next);
       await tx.account.upsert({
         where: { id },
         create: {
@@ -410,9 +421,9 @@ export class BusinessController {
           name: account.name,
           enabled: account.enabled,
           roleId: account.roleId,
-          passwordHash: passwordHash(parsed.data.next),
+          passwordHash: nextHash,
         },
-        update: { passwordHash: passwordHash(parsed.data.next) },
+        update: { passwordHash: nextHash },
       });
       await tx.session.deleteMany({ where: { accountId: id } });
     });
@@ -457,7 +468,7 @@ export class BusinessController {
         throw new BadRequestException("该老师尚未开通老师端登录账号");
       await tx.account.update({
         where: { id: dbAccount.id },
-        data: { passwordHash: passwordHash(parsed.data.next) },
+        data: { passwordHash: await passwordHash(parsed.data.next) },
       });
       await tx.session.deleteMany({ where: { accountId: dbAccount.id } });
       const date = configureBusinessClock();
@@ -889,7 +900,7 @@ export class BusinessController {
           if (previous) {
             if (
               previous.accountId !== identity.accountId ||
-              !matchesStoredCommand(previous.command, command)
+              !(await matchesStoredCommand(previous.command, command))
             )
               throw new ConflictException("请求标识已被其他操作使用");
             await resumeCommandOperation(tx, previous, state, identity);
@@ -1118,7 +1129,7 @@ export class BusinessController {
                   enabled: true,
                   roleId: "teacher",
                   teacherId: command.teacherId,
-                  passwordHash: passwordHash(command.initialPassword!),
+                  passwordHash: await passwordHash(command.initialPassword!),
                 },
               });
             }
@@ -1204,7 +1215,7 @@ export class BusinessController {
                     login: account.phone,
                     enabled: account.enabled,
                     roleId: account.roleId,
-                    passwordHash: passwordHash(command.initialPassword!),
+                    passwordHash: await passwordHash(command.initialPassword!),
                   },
                 });
             }
@@ -1213,7 +1224,7 @@ export class BusinessController {
             data: {
               id: parsed.data.requestId,
               accountId: identity.accountId,
-              command: storedCommand(command),
+              command: await storedCommand(command),
               message: result.message,
               undo:
                 command.type === "lesson.resolve"

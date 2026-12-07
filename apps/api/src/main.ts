@@ -20,6 +20,7 @@ import { database, ensureStaffRoles } from "./store";
 import { FilesController } from "./integrations/files.controller";
 import { IntakeController } from "./integrations/intake.controller";
 import { BusinessController } from "./controllers";
+import { gzipCompressionMiddleware } from "./compression";
 import { z } from "zod";
 
 const configuration = z
@@ -84,6 +85,7 @@ async function start() {
   await database.$connect();
   await ensureStaffRoles();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.use(gzipCompressionMiddleware());
   app.useBodyParser("json", { limit: "15mb" });
   app.setGlobalPrefix("api");
   app.enableShutdownHooks();

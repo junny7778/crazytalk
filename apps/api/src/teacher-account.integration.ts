@@ -292,7 +292,7 @@ export async function verifyTeacherAccounts(
       name: legacyTeacher.name,
       roleId: "teacher",
       teacherId: legacyTeacher.id,
-      passwordHash: passwordHash(resetPassword),
+      passwordHash: await passwordHash(resetPassword),
     },
   });
   await verification.$transaction(async (tx) => {

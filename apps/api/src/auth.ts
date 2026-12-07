@@ -1,19 +1,29 @@
 import {
   randomBytes,
-  scryptSync,
+  scrypt,
   timingSafeEqual,
   createHash,
 } from "node:crypto";
+import { promisify } from "node:util";
 import type { IncomingMessage } from "node:http";
 import { ForbiddenException, UnauthorizedException } from "@nestjs/common";
 import { database } from "./store";
-export function passwordHash(password: string) {
+
+const scryptAsync = promisify(scrypt);
+
+export async function passwordHash(password: string): Promise<string> {
   const salt = randomBytes(16).toString("hex");
-  return salt + ":" + scryptSync(password, salt, 64).toString("hex");
+  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
+  return salt + ":" + derived.toString("hex");
 }
-export function passwordMatches(password: string, stored: string) {
+
+export async function passwordMatches(
+  password: string,
+  stored: string,
+): Promise<boolean> {
   const [salt, hash] = stored.split(":");
-  const actual = scryptSync(password, salt, 64);
+  if (!salt || !hash) return false;
+  const actual = (await scryptAsync(password, salt, 64)) as Buffer;
   const expected = Buffer.from(hash, "hex");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }

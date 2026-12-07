@@ -39,7 +39,7 @@ async function main() {
       login: "verification",
       name: "验收管理员",
       roleId: "admin",
-      passwordHash: passwordHash(password),
+      passwordHash: await passwordHash(password),
     },
   });
   const state = createSeed();
@@ -410,7 +410,7 @@ async function main() {
         login: "observer",
         name: "只读验收",
         roleId: "observer",
-        passwordHash: passwordHash(password),
+        passwordHash: await passwordHash(password),
       },
     });
     const observerLogin = await fetch("http://127.0.0.1:3191/api/session", {

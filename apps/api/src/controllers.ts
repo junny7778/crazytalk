@@ -815,10 +815,18 @@ export class BusinessController {
         ]),
       ];
       if (!students.length || students.some((id) => !scopedStudentIds.has(id))) continue;
+      const lessonIds = [
+        ...new Set(
+          opJobs
+            .map((j) => j.lessonId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ];
       results.push({
         id: command.id,
         type: z.object({ type: z.string() }).parse(command.command).type,
         studentIds: students,
+        lessonIds,
         ...commandOperationResultFromJobs(command, state, opJobs),
       });
     }

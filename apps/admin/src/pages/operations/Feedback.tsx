@@ -70,6 +70,7 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
   const [note, setNote] = useState("");
   const [amount, setAmount] = useState(50);
   const [separate, setSeparate] = useState(false);
+  const isComplaint = feedback.rating === "差评";
   const actions = data.actions.filter(
     (action) => action.feedbackId === feedback.id,
   );
@@ -99,6 +100,13 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
                 <Badge tone={tone(action.status)}>{action.status}</Badge>
               </div>
               <p>{action.reason}</p>
+              {action.type === "扣款" &&
+                isComplaint &&
+                feedback.tmResult === "处理成功" && (
+                  <small className="muted">
+                    差评扣款以薪资单按涉事课酬 100% 核算为准，不重复计入此处金额。
+                  </small>
+                )}
               <small>{action.date}</small>
             </div>
           ))}
@@ -155,7 +163,9 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
                 "鼓励",
                 "表扬",
                 ...(can("teacher_action.deduct") || can("teacher_action.create")
-                  ? ["扣款"]
+                  ? isComplaint
+                    ? []
+                    : ["扣款"]
                   : []),
               ].map((item) => (
                 <label className="select-row" key={item}>
@@ -175,6 +185,11 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
               ))}
             </div>
           </Field>
+          {isComplaint && (
+            <div className="notice">
+              差评经 TM 判定「处理成功」后，薪资系统将按规则自动扣除涉事课酬的 100%（缺席课为 ₱0），无需在此录入固定扣款金额。
+            </div>
+          )}
           {measures.includes("扣款") && (
             <>
               <Field label="扣款金额（菲律宾比索）">
@@ -1157,10 +1172,7 @@ export default function Feedback() {
               {
                 value: "actions",
                 label: "处理记录",
-                count: data.actions.filter(
-                  (action) =>
-                    action.type === "扣款" && action.status === "待确认",
-                ).length,
+                count: data.actions.length,
               },
             ]}
           />

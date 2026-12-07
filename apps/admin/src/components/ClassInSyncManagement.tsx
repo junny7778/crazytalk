@@ -15,6 +15,7 @@ const schema = z.object({
   pageSize: z.number().int().optional(),
   totalJobs: z.number().int().optional(),
   totalNotices: z.number().int().optional(),
+  unmatchedNoticeCount: z.number().int().optional(),
   jobs: z.array(
     z.object({
       id: z.string(),
@@ -35,6 +36,7 @@ const schema = z.object({
       command: z.string(),
       error: z.string(),
       receivedAt: z.string(),
+      processedAt: z.string().nullable().optional(),
       courseId: z.string(),
       classId: z.string(),
     }),
@@ -103,7 +105,13 @@ export default function ClassInSyncManagement({
         time: n.receivedAt,
         object: n.courseId ? `班级 ${n.courseId}` : "外部通知",
         action: "接收通知",
-        result: n.error ? "已记录" : "已接收",
+        result: n.error.includes("超过 24 小时")
+          ? "未匹配已超时"
+          : n.error.includes("待关联")
+            ? "待关联"
+            : n.error
+              ? "异常"
+              : "已接收",
         reason: n.error,
         detail: `${n.command} · 课堂 ${n.classId || "—"}`,
       }));
@@ -140,6 +148,11 @@ export default function ClassInSyncManagement({
           {!connected && <p role="status">ClassIn 尚未连接。</p>}
           {query.error && (
             <p role="alert">日志读取失败：{query.error.message}</p>
+          )}
+          {(query.data?.unmatchedNoticeCount ?? 0) > 0 && (
+            <p role="alert">
+              存在 {query.data?.unmatchedNoticeCount} 条未关联到本系统课节/班级的 ClassIn 回调（超过 24 小时将自动停止重试），请核对机构回调地址或课节映射。
+            </p>
           )}
           {target && (
             <Button

@@ -15,6 +15,7 @@ const schema = z.array(
     id: z.string(),
     type: z.string(),
     studentIds: z.array(z.string()),
+    lessonIds: z.array(z.string()).optional(),
     status: z.enum(["processing", "completed", "failed"]),
     message: z.string(),
     retryable: z.boolean().optional(),
@@ -34,8 +35,10 @@ const labels: Record<string, string> = {
 };
 export default function ClassInOperationFeedback({
   studentId,
+  lessonId,
 }: {
   studentId?: string;
+  lessonId?: string;
 }) {
   const business = useBusiness();
   const query = useQuery({
@@ -65,12 +68,28 @@ export default function ClassInOperationFeedback({
       void query.refetch();
     }
   }
+  const visibleOperations = (() => {
+    const filtered = (query.data ?? []).filter(
+      (o) =>
+        (!studentId || o.studentIds.includes(studentId)) &&
+        (!lessonId || !o.lessonIds?.length || o.lessonIds.includes(lessonId)),
+    );
+    const seenKeys = new Set<string>();
+    const deduped: typeof filtered = [];
+    for (const item of filtered) {
+      if (item.status === "failed") {
+        const key = `${item.type}::${item.message}::${item.studentIds.join(",")}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+      }
+      deduped.push(item);
+    }
+    return deduped;
+  })();
   return (
     <>
       {query.error && <p role="alert">暂时无法获取处理结果，请稍后查看。</p>}
-      {(query.data ?? [])
-        .filter((o) => !studentId || o.studentIds.includes(studentId))
-        .map((o) => (
+      {visibleOperations.map((o) => (
           <div
             key={o.id}
             role={o.status === "failed" ? "alert" : "status"}

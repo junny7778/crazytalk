@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import { ClassInClient, ClassInUncertainError } from "./classin";
+import { ClassInApiError, ClassInClient, ClassInUncertainError } from "./classin";
 const config = { CLASSIN_API_BASE: "https://api.eeo.cn", CLASSIN_SID: "test", CLASSIN_SECRET: "secret" };
 describe("ClassIn boundary", () => {
   it.each([1, 106])("accepts cloud credential response %s", async errno => {
@@ -99,5 +99,14 @@ describe("ClassIn boundary", () => {
   it("AC-19 rejects a failed member even when the outer response succeeds",async()=>{
     const request:typeof fetch=async()=>new Response(JSON.stringify({code:1,data:[{teacherUid:42,code:387}]}));
     await expect(new ClassInClient(config,request).addCourseTeacher("7","42")).rejects.toThrow("387");
+  });
+  it("S1: callV2 throws ClassInApiError for definite business rejection codes like 767", async () => {
+    const request: typeof fetch = async () => new Response(JSON.stringify({ code: 767 }));
+    const err = await new ClassInClient(config, request)
+      .callV2("/lms/activity/createClass", { courseId: 1, teacherUid: 2 })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ClassInApiError);
+    expect(err).not.toBeInstanceOf(ClassInUncertainError);
+    expect((err as Error).message).toBe("ClassIn v2 code 767");
   });
 });

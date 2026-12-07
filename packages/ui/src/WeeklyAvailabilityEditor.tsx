@@ -68,8 +68,11 @@ export function WeeklyAvailabilityEditor({
   const gridRange = (range: AvailabilityValue["availability"][number]) =>
     range.start < range.end &&
     /^(?:[01]\d|2[0-3]):(?:00|30)$/.test(range.start) && (/^(?:[01]\d|2[0-3]):(?:00|30)$/.test(range.end) || range.end === "23:59");
-  const copyHasExactTime = value.availability.some(range =>
-    range.day === copyDay && [range.start, range.end].some(time => !/:(00|30)$/.test(time))
+  const copyHasExactTime = value.availability.some(
+    (range) =>
+      range.day === copyDay &&
+      (!/:(00|30)$/.test(range.start) ||
+        (!/:(00|30)$/.test(range.end) && range.end !== "23:59")),
   );
   const exactRanges = value.availability.filter(range => !gridRange(range));
   const grid = useRef<HTMLDivElement>(null);
@@ -369,6 +372,7 @@ export function WeeklyAvailabilityEditor({
                         value={range.end}
                         disabled={disabled}
                         halfHourOnly
+                        allowEndOfDay
                         english={english}
                         onChange={(time) =>
                           updateRange(range.index, { end: time })

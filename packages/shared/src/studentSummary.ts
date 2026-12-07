@@ -66,6 +66,23 @@ export function getStudentSummary(
     },
   );
   const report = reports[0];
+  const boundBookId = student.materialIds?.[0] ?? "";
+  const boundBookName = boundBookId
+    ? data.catalog.find((c) => c.id === boundBookId && c.type === "教材")?.name || ""
+    : "";
+  const latestReportDate = report
+    ? lessonById.get(report.lessonId)?.date || report.date
+    : "";
+  const latestMaterialChange = data.events
+    .filter((e) => e.studentId === studentId && e.type === "更换教材")
+    .sort((a, b) => b.date.localeCompare(a.date))[0];
+  const currentBoundMaterial = student.material || boundBookName;
+  const switchedAfterReport = Boolean(
+    latestMaterialChange &&
+      latestReportDate &&
+      latestMaterialChange.date.slice(0, 10) >= latestReportDate &&
+      currentBoundMaterial,
+  );
   const fixed = lessons
     .filter(
       (item) =>
@@ -129,7 +146,9 @@ export function getStudentSummary(
     compensations,
     teacherAbsences,
     progress: {
-      material: report?.material || student.material,
+      material: switchedAfterReport
+        ? currentBoundMaterial
+        : report?.material || student.material || boundBookName,
       unit: report?.to || student.unit,
       report,
     },

@@ -2,7 +2,7 @@
 import {useState} from "react";
 import {afterEach,expect,it} from "vitest";
 import {cleanup,fireEvent,render,screen} from "@testing-library/react";
-import {WeeklyAvailabilityEditor,type AvailabilityValue} from "./WeeklyAvailabilityEditor";
+import {WeeklyAvailabilityEditor, availabilityInputError, type AvailabilityValue} from "./WeeklyAvailabilityEditor";
 afterEach(cleanup);
 function Form({initial,disabled=false,language="zh"}:{initial:AvailabilityValue;disabled?:boolean;language?:"zh"|"en"}) {
  const [value,setValue]=useState(initial);
@@ -82,4 +82,31 @@ it("keeps saved exact times but uses half hours for new weekday ranges and copie
   const ranges = JSON.parse(screen.getByLabelText("saved value").textContent!).availability;
   expect(ranges).toContainEqual(initial.availability[0]);
   expect(ranges).toContainEqual({day: 1, start: "11:30", end: "22:00"});
+});
+
+it("G9: 按星期填写支持结束时间选择 23:59 且 23:59 可整天复制，切离 23 时重置分钟", () => {
+  render(<Form initial={{ availability: [{ day: 1, start: "22:00", end: "23:00" }], availabilityFrom: "", availabilityNote: "" }} />);
+  fireEvent.click(screen.getByRole("button", { name: "按星期填写" }));
+  fireEvent.click(screen.getByRole("button", { name: "周一 结束时间 1 选择时间" }));
+  fireEvent.click(screen.getByRole("button", { name: "23 时" }));
+  fireEvent.click(screen.getByRole("button", { name: "59 分" }));
+
+  const afterPick = JSON.parse(screen.getByLabelText("saved value").textContent!) as AvailabilityValue;
+  expect(afterPick.availability).toEqual([{ day: 1, start: "22:00", end: "23:59" }]);
+  expect(availabilityInputError(afterPick)).toBe("");
+
+  fireEvent.click(screen.getByRole("button", { name: "周一 结束时间 1 选择时间" }));
+  fireEvent.click(screen.getByRole("button", { name: "22 时" }));
+  const afterHourSwitch = JSON.parse(screen.getByLabelText("saved value").textContent!) as AvailabilityValue;
+  expect(afterHourSwitch.availability).toEqual([{ day: 1, start: "22:00", end: "22:00" }]);
+
+  fireEvent.click(screen.getByRole("button", { name: "23 时" }));
+  fireEvent.click(screen.getByRole("button", { name: "59 分" }));
+  fireEvent.click(screen.getByRole("button", { name: "周一 复制时段" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "周二" }));
+  fireEvent.click(screen.getByRole("button", { name: "确认复制" }));
+
+  const copied = JSON.parse(screen.getByLabelText("saved value").textContent!) as AvailabilityValue;
+  expect(copied.availability).toContainEqual({ day: 2, start: "22:00", end: "23:59" });
 });

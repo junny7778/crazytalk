@@ -1,7 +1,9 @@
 import { database, lockBusiness, runBusinessTransaction } from "../store";
 import { applyClassInEvent } from "./webhook-events";
 
-export async function processMappedClassInEvents() {
+export const UNMATCHED_WEBHOOK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+export async function processMappedClassInEvents(nowMs = Date.now()) {
   const pendingCount = await database.classInWebhook.count({
     where: { processedAt: null, error: { in: ["待关联外部课节", "待关联外部班级"] } },
   });
@@ -13,7 +15,21 @@ export async function processMappedClassInEvents() {
       let error: string | null;
       try { error = await applyClassInEvent(tx, row.payload); }
       catch { error = "事件字段与订阅契约不一致"; }
-      await tx.classInWebhook.update({ where: { id: row.id }, data: { error, processedAt: error ? null : new Date() } });
+      const timedOutUnmatched =
+        (error === "待关联外部课节" || error === "待关联外部班级") &&
+        nowMs - row.receivedAt.getTime() >= UNMATCHED_WEBHOOK_MAX_AGE_MS;
+      await tx.classInWebhook.update({
+        where: { id: row.id },
+        data: timedOutUnmatched
+          ? {
+              error: `${error}（超过 24 小时未匹配，已停止重试）`,
+              processedAt: new Date(nowMs),
+            }
+          : {
+              error,
+              processedAt: error ? null : new Date(nowMs),
+            },
+      });
     }
   }, { timeout: 30000 });
 }

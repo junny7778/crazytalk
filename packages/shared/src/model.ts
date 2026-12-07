@@ -409,6 +409,7 @@ export const lessonSchema = z.object({
     "学员早退",
     "无数据",
     "账号待关联",
+    "待核实",
   ]),
   deducted: z.boolean(),
   autoSettlementPaused: z.boolean().optional(),

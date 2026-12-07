@@ -502,7 +502,7 @@ export default function Settings() {
                 />
               </div>
               <div className="table-wrap">
-                <table>
+                <table className="settings-accounts-table">
                   <thead>
                     <tr>
                       <th>姓名</th>

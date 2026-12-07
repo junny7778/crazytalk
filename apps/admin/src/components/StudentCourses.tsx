@@ -25,6 +25,8 @@ import {
   StudentLessonDrawer,
 } from "./StudentLessonDrawer";
 import { ImageLightbox, type LightboxItem } from "./ImageLightbox";
+import CourseSyncLink from "./CourseSyncLink";
+import { hasSyncIssue, lessonSyncCategory } from "../lib/lessonSync";
 import "./student-courses.css";
 import "./weekly-calendar.css";
 import { CalendarStatusLegend, calendarLessonStatus } from "./CalendarStatusLegend";
@@ -474,6 +476,11 @@ export default function StudentCourses({
                                   : "老师请假"}
                             </small>
                           )}
+                          {lesson.sync === "处理中" || hasSyncIssue(lesson) ? (
+                            <CourseSyncLink lesson={lesson} />
+                          ) : lesson.syncState || lesson.sync === "已同步" ? (
+                            <small className="muted">ClassIn：{lessonSyncCategory(lesson)}</small>
+                          ) : null}
                         </td>
                         <td>
                           {lesson.status === "未开始" ? (

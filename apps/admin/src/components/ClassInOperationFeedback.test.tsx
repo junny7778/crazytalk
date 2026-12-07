@@ -27,3 +27,38 @@ it("失败后在原业务页面继续同一操作，不重复提交换师命令"
   expect(waitForBusinessOperation).toHaveBeenCalledWith(operation.id,expect.any(Function));
   expect(vi.mocked(businessRequest).mock.calls.some(c=>c[0]==="/commands")).toBe(false);
 });
+it("S1: 相同失败提示的重复同步告警自动去重，仅显示一条",async()=>{
+  vi.mocked(businessRequest).mockResolvedValue([
+    {id:"op-1",type:"lesson.cancel",studentIds:["student"],status:"failed",retryable:true,message:"缺少外部课节映射，待核实取消结果"},
+    {id:"op-2",type:"lesson.cancel",studentIds:["student"],status:"failed",retryable:true,message:"缺少外部课节映射，待核实取消结果"},
+  ]);
+  mount();
+  expect(await screen.findAllByText("缺少外部课节映射，待核实取消结果")).toHaveLength(1);
+});
+
+it("G6: 仅展示当前课节或学员级同步告警，不串显同一学员其他课次的告警", async () => {
+  vi.mocked(businessRequest).mockResolvedValue([
+    { id: "op-bad", type: "lesson.cancel", studentIds: ["student"], lessonIds: ["l-bad"], status: "failed", retryable: true, message: "12-15 课节缺少外部映射" },
+    { id: "op-ok", type: "lesson.cancel", studentIds: ["student"], lessonIds: ["l-ok"], status: "completed", retryable: false, message: "12-08 课节已同步" },
+    { id: "op-student", type: "student.bindClassIn", studentIds: ["student"], lessonIds: [], status: "failed", retryable: true, message: "学员账号换绑待继续" },
+  ]);
+
+  const okView = render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ClassInOperationFeedback studentId="student" lessonId="l-ok" />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("12-08 课节已同步")).toBeTruthy();
+  expect(screen.getByText("学员账号换绑待继续")).toBeTruthy();
+  expect(screen.queryByText("12-15 课节缺少外部映射")).toBeNull();
+  okView.unmount();
+
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <ClassInOperationFeedback studentId="student" lessonId="l-bad" />
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByText("12-15 课节缺少外部映射")).toBeTruthy();
+  expect(screen.getByText("学员账号换绑待继续")).toBeTruthy();
+  expect(screen.queryByText("12-08 课节已同步")).toBeNull();
+});

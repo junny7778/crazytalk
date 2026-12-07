@@ -37,6 +37,8 @@ export function FeedbackPage() {
                 a.type === "扣款" &&
                 a.status === "已确认",
             );
+            const isPayrollRuleComplaint =
+              item.rating === "差评" && item.tmResult === "处理成功";
             const summaryLine = [item.verdict, item.measures?.join("、")]
               .filter(Boolean)
               .join(" · ");
@@ -68,7 +70,15 @@ export function FeedbackPage() {
                   <p className="th5-caption">{summaryLine}</p>
                 ) : null}
 
-                {confirmedDeduction ? (
+                {isPayrollRuleComplaint ? (
+                  <button
+                    type="button"
+                    className="th5-plainlink"
+                    onClick={() => go("/me/pay")}
+                  >
+                    {t("viewInPayroll")}
+                  </button>
+                ) : confirmedDeduction ? (
                   <button
                     type="button"
                     className="th5-plainlink"

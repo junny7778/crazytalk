@@ -250,15 +250,26 @@ export function FixedPlanCalendar({
     )
     .join(" · ");
   const [scheduleRevision] = useState(() => data.students.find(s => s.id === studentId)?.scheduleRevision ?? 0);
-  const credits = useScheduleCredits(studentId, intent.duration, ready.length, editable.map(r=>r.teacherId).filter(Boolean), intent.unlimited ? intent.unitsPerLesson : undefined);
+  const [submittedRows, setSubmittedRows] = useState<typeof ready | null>(null);
+  const displayReady = submittedRows ?? ready;
+  const displayPendingCount = submittedRows
+    ? Math.max(0, plan.requiredCount - submittedRows.length)
+    : pendingCount;
+  const credits = useScheduleCredits(studentId, intent.duration, displayReady.length, editable.map(r=>r.teacherId).filter(Boolean), intent.unlimited ? intent.unitsPerLesson : undefined);
   const [submitting, setSubmitting] = useState(false);
   useEffect(() => { onBusyChange?.(submitting); }, [submitting, onBusyChange]);
   const submitLock = useRef(false);
   async function submit() {
     if (submitLock.current) return;
-    submitLock.current = true; setSubmitting(true);
+    const batch = [...ready];
+    if (!batch.length) return;
+    const batchKeys = new Set(batch.map(rowKey));
+    const isFullBatch = batch.length === editable.length && !missingTimeCount;
+    let completedFull = false;
+    submitLock.current = true;
+    setSubmitting(true);
+    setSubmittedRows(batch);
     try {
-      if (!ready.length) return;
       const result = await act({
         type: "lesson.schedule",
         scheduleRevision,
@@ -267,19 +278,21 @@ export function FixedPlanCalendar({
         plannedUnits: credits.units,
         studentId,
         teacherId: plan.primaryTeacherId,
-        slots: ready,
+        slots: batch,
         duration: intent.duration,
         kind: lessonKind,
-        material: ready[0].material || "",
+        material: batch[0].material || "",
       });
       if (!mounted.current) return;
       toast(result.message);
-      if (ready.length === editable.length && !missingTimeCount) {
-        onComplete(ready.length, teacherSummary);
+      if (isFullBatch) {
+        completedFull = true;
+        onComplete(batch.length, teacherSummary);
       } else {
+        setSubmittedRows(null);
         setRows(
           rows.map((r) => {
-            if (!ready.includes(r)) return r;
+            if (!batchKeys.has(rowKey(r))) return r;
             const lesson = result.data.lessons.find(
               (l) =>
                 l.studentId === studentId &&
@@ -296,7 +309,11 @@ export function FixedPlanCalendar({
       }
     } catch (e) {
       setMessage(e instanceof Error ? e.message : "提交失败，请重试");
-    } finally { submitLock.current = false; setSubmitting(false); }
+    } finally {
+      if (!completedFull) setSubmittedRows(null);
+      submitLock.current = false;
+      setSubmitting(false);
+    }
   }
   return (
     <div className="fixed-plan stack">
@@ -314,10 +331,10 @@ export function FixedPlanCalendar({
           </span>
         </div>
         <div className="fixed-plan-summary-grid">
-          <div className="fixed-plan-metric" data-pending={pendingCount > 0 || undefined}>
+          <div className="fixed-plan-metric" data-pending={displayPendingCount > 0 || undefined}>
             <span>排课进度</span>
-            <strong>{ready.length} / {plan.requiredCount} 节</strong>
-            <small>目标 {plan.requiredCount} 节 · 拟安排 {ready.length} 节 · 待处理 {pendingCount} 节</small>
+            <strong>{displayReady.length} / {plan.requiredCount} 节</strong>
+            <small>目标 {plan.requiredCount} 节 · 拟安排 {displayReady.length} 节 · 待处理 {displayPendingCount} 节</small>
           </div>
           <div className="fixed-plan-metric">
             <span>授课老师</span>
@@ -400,7 +417,7 @@ export function FixedPlanCalendar({
           role="region"
           aria-label="学员固定课表"
           style={{
-            gridTemplateColumns: `64px repeat(${weekDates.length},minmax(90px,1fr))`, gridTemplateRows: `44px repeat(${(end - start) / 30},48px)`,
+            gridTemplateColumns: `56px repeat(${weekDates.length},minmax(88px,1fr))`, gridTemplateRows: `44px repeat(${(end - start) / 30},48px)`,
           }}
         >
           <div className="fixed-calendar-head">时间</div>
@@ -616,7 +633,7 @@ export function FixedPlanCalendar({
       {reviewing && (
         <section aria-label="本次排课核对" className="stack">
           <div className="row between wrap">
-            <h4>本次安排 {ready.length} 节 · 预计扣课 {credits.units ? Math.round(ready.length * credits.units * 100) / 100 : "待核实"} 课时 · 仍有 {pendingCount} 节待处理</h4>
+            <h4>本次安排 {displayReady.length} 节 · 预计扣课 {credits.units ? Math.round(displayReady.length * credits.units * 100) / 100 : "待核实"} 课时 · 仍有 {displayPendingCount} 节待处理</h4>
             <small className="muted">请核对全部排课明细后再提交保存</small>
           </div>
           <div className="schedule-lessons-scroll">
@@ -634,7 +651,7 @@ export function FixedPlanCalendar({
                 </tr>
               </thead>
               <tbody>
-                {ready.map((r, index) => (
+                {displayReady.map((r, index) => (
                   <tr key={rowKey(r)}>
                     <td>{index + 1}</td>
                     <td>{r.date}</td>
@@ -652,26 +669,26 @@ export function FixedPlanCalendar({
         </section>
       )}
       {teachers.filter(t=>editable.some(r=>r.teacherId===t.id) && teacherSchedulingAccountIssue(t)).map(t=><TeacherSchedulingAccountNotice key={t.id} teacher={t}/>)}
-      <ClassInBookingPreview studentId={studentId} teacherIds={ready.map(row => row.teacherId)}/>
+      <ClassInBookingPreview studentId={studentId} teacherIds={displayReady.map(row => row.teacherId)}/>
       {credits.node}
       </fieldset>
       <div className="fixed-plan-footer schedule-flow-actions">
-        <span>{reviewing ? "本次可确认" : "拟安排"} {ready.length} 节 · 待处理 {pendingCount} 节</span>
+        <span>{reviewing ? "本次可确认" : "拟安排"} {displayReady.length} 节 · 待处理 {displayPendingCount} 节</span>
         <Button disabled={submitting} onClick={() => reviewing ? setReviewing(false) : onClose()}>返回调整</Button>
         <Button
           variant="primary"
           disabled={
             Boolean(credits.error) ||
-            !ready.length ||
+            !displayReady.length ||
             preview ||
             !can("schedule.create")
           }
           loading={submitting}
             onClick={() => reviewing ? submit() : setReviewing(true)}
         >
-          {submitting ? "正在排课" : !reviewing ? "核对排课" : ready.length === editable.length && !missingTimeCount
+          {submitting ? "正在排课" : !reviewing ? "核对排课" : displayReady.length === editable.length && !missingTimeCount
             ? "确认排课"
-            : `确认已安排的 ${ready.length} 节`}
+            : `确认已安排的 ${displayReady.length} 节`}
         </Button>
       </div>
     </div>

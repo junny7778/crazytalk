@@ -13,7 +13,7 @@ const responseSchema = z.object({
 export class ClassInUncertainError extends Error {}
 export class ClassInTransportError extends ClassInUncertainError {}
 export class ClassInApiError extends Error {
-  constructor(readonly code: number) { super("ClassIn errno " + code); }
+  constructor(readonly code: number, message = "ClassIn errno " + code) { super(message); }
 }
 export class ClassInClient {
   constructor(
@@ -83,7 +83,7 @@ export class ClassInClient {
     if (!parsed.success) throw new ClassInUncertainError("ClassIn v2 响应格式异常，执行结果待核实");
     const result = parsed.data;
     if ([267, 398, 451, 824].includes(result.code)) throw new ClassInUncertainError("ClassIn v2 部分执行或唯一标识已存在，请核对外部记录");
-    if (result.code !== 1) throw new Error("ClassIn v2 code " + result.code);
+    if (result.code !== 1) throw new ClassInApiError(result.code, "ClassIn v2 code " + result.code);
     return result.data;
   }
 

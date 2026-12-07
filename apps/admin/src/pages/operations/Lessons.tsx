@@ -17,6 +17,7 @@ import CourseSyncLink from "../../components/CourseSyncLink";
 import { lessonSyncCategory, syncCategories } from "../../lib/lessonSync";
 import { lessonRecordStatus, lessonStatusLabel } from "../../lib/lessonStatus";
 import { compareLessonRecords, isOverdueLesson } from "../../lib/lessonOrder";
+import { useStudentEvents } from "../../lib/useStudentEvents";
 import ListPagination from "../../components/ListPagination";
 import {
   recordAttendance as lessonRecordAttendance,
@@ -195,6 +196,12 @@ export default function Lessons() {
   const deciding = data.lessons.find((l) => l.id === decision?.id);
   const reviewReason = deciding && lessonAttendanceBlocker(deciding, now, allData.reports)?.detail;
   const detailBlocker = detail && lessonAttendanceBlocker(detail, now, allData.reports);
+  const { events: detailEvents } = useStudentEvents(detail?.studentId ?? "", {
+    relatedType: "lesson",
+    relatedId: detail?.id,
+    enabled: !!detail,
+    pageSize: 50,
+  });
   useEffect(() => {
     setPage(1);
   }, [params.toString()]);
@@ -208,11 +215,13 @@ export default function Lessons() {
   }
   function reviewLabel(l: Lesson) {
     if (l.attendance === "账号待关联") return "关联学员";
-    return creditConfirmation(l) ? "确认学员课时" : "核实";
+    if (creditConfirmation(l)) return "确认学员课时";
+    if (isOverdueLesson(l, now) && !needsLessonOutcomeReview(l, now)) return "人工核定";
+    return "核实";
   }
   function showReviewAction(l: Lesson) {
     if (l.status === "待确认") return !recordAttendance(l).includes("等待回传");
-    return needsLessonOutcomeReview(l, now);
+    return needsLessonOutcomeReview(l, now) || isOverdueLesson(l, now);
   }
   function openReview(l: Lesson) {
     if (l.attendance === "账号待关联") {
@@ -758,11 +767,11 @@ export default function Lessons() {
               ))}
               <dt>课时结果</dt>
               <dd>
-                {detail.status === "未开始"
-                  ? "尚未结算"
-                  : detail.deducted
-                    ? `已扣 ${detail.confirmedUnits ?? "待核实"} 课时`
-                    : "未扣课时"}
+                {detail.deducted && (detail.status !== "未开始" || Boolean(detail.incident))
+                  ? `已扣 ${detail.confirmedUnits ?? "待核实"} 课时`
+                  : detail.status === "未开始"
+                    ? "尚未结算"
+                    : "不扣课时"}
               </dd>
               <dt>备注</dt>
               <dd>{detail.note || "暂无备注"}</dd>
@@ -772,7 +781,23 @@ export default function Lessons() {
                 <Clock3 size={16} />
                 变更记录
               </h3>
-              <p style={{ marginTop: 12 }}>{detail.note || "暂无变更记录。"}</p>
+              {detailEvents.length ? (
+                <ul className="stack" style={{ marginTop: 12, paddingLeft: 18 }}>
+                  {detailEvents.map((ev) => (
+                    <li key={ev.id}>
+                      <strong>{ev.type}</strong> · {ev.content}
+                      <small className="muted" style={{ marginLeft: 8 }}>
+                        {ev.operator} ·{" "}
+                        {new Date(ev.recordedAt || ev.date).toLocaleString("zh-CN", {
+                          timeZone: "Asia/Shanghai",
+                        })}
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p style={{ marginTop: 12 }}>{detail.note || "暂无变更记录。"}</p>
+              )}
             </div>
             <Link to={`/schedule?student=${detail.studentId}`}>
               前往排课管理调整课程 <ArrowRight size={14} />

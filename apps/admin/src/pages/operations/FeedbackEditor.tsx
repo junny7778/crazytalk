@@ -187,23 +187,34 @@ export default function FeedbackEditor({
   }
   async function save() {
     setError("");
+    const pendingPath = classification.filter(Boolean).join(" / ");
+    const mergedCategories = pendingPath
+      ? [...new Set([...draft.categories, pendingPath])]
+      : draft.categories;
+    const payload = pendingPath
+      ? { ...draft, categories: mergedCategories }
+      : draft;
     if (
-      !draft.studentId ||
-      !draft.teacherId ||
-      !draft.date ||
-      (!record && !draft.owner.trim())
+      !payload.studentId ||
+      !payload.teacherId ||
+      !payload.date ||
+      (!record && !payload.owner.trim())
     ) {
       setError("请填写反馈日期、学员、老师和教务");
       return;
     }
-    if (!draft.content.trim() && !draft.categories.length) {
+    if (!payload.content.trim() && !payload.categories.length) {
       setError("请填写反馈内容或至少添加一个问题分类");
       return;
     }
+    if (pendingPath) {
+      setDraft(payload);
+      setClassification(["", "", ""]);
+    }
     await run(
       record
-        ? { type: "feedback.edit", id: record.id, feedback: draft }
-        : { type: "feedback.create", feedback: draft },
+        ? { type: "feedback.edit", id: record.id, feedback: payload }
+        : { type: "feedback.create", feedback: payload },
       onSaved,
     );
   }
@@ -424,6 +435,17 @@ export default function FeedbackEditor({
                 添加分类
               </Button>
             </div>
+            {draft.rating === "好评" && (
+              <small className="muted">
+                好评反馈可直接填写学员原话保存，问题分类为可选项（当前分类目录主要用于差评归因）。
+              </small>
+            )}
+            {classification[0] && (
+              <small className="muted">
+                当前已选「{classification.filter(Boolean).join(" / ")}
+                」，直接保存将自动纳入问题分类；如需多选请点“添加分类”。
+              </small>
+            )}
             <div className="feedback-category-tags">
               {draft.categories.map((path) => (
                 <span key={path}>

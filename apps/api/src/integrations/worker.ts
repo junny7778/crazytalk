@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { loadClassInConfiguration } from "./credentials";
 import { z } from "zod";
 import { database, lockBusiness, readState, readStateReadOnly, writeState, runBusinessTransaction, type Transaction } from "../store";
-import { ClassInClient, ClassInUncertainError, ClassInTransportError } from "./classin";
+import { ClassInApiError, ClassInClient, ClassInUncertainError, ClassInTransportError } from "./classin";
 import { lessonSchema } from "../../../../packages/shared/src/model";
 
 export async function processClassInJob(clientFactory = async () => new ClassInClient(await loadClassInConfiguration())) {
@@ -123,6 +123,7 @@ async function executeSingleJob(
   if (!claim.count) return;
   let failure: string | null = null;
   let uncertain = false;
+  let definiteNotApplied = false;
   let retryAt: Date | null = null;
   let currentStep = "";
   const completedSteps = z.object({completedSteps:z.array(z.string()).optional()}).parse(job.payload).completedSteps ?? [];
@@ -176,7 +177,26 @@ async function executeSingleJob(
         const neverCreated = !mapping.classId && history.some(item => item.operation === "create") && history.every(item => {
           if (!item.attempts && item.status === "superseded") return true;
           const progress = z.object({classinStep:z.string().optional(),verification:z.object({outcome:z.string()}).optional()}).parse(item.payload);
-          return progress.verification?.outcome === "not-applied" || item.operation === "create" && !!progress.classinStep && !["lesson.create","lesson.edit"].includes(progress.classinStep);
+          if (progress.verification?.outcome === "not-applied") return true;
+          if (item.operation === "create") {
+            if (!!progress.classinStep && !["lesson.create", "lesson.edit"].includes(progress.classinStep)) return true;
+            if (
+              progress.classinStep === "lesson.create" &&
+              ["failed", "superseded"].includes(item.status) &&
+              typeof item.error === "string" &&
+              /^ClassIn (?:v2 code|errno) \d+$/.test(item.error)
+            ) {
+              return true;
+            }
+          }
+          if (
+            item.operation === "cancel" &&
+            ["failed", "superseded"].includes(item.status) &&
+            (!progress.classinStep || item.error === "缺少外部课节映射，待核实取消结果")
+          ) {
+            return true;
+          }
+          return false;
         });
         if (!neverCreated) throw new Error("缺少外部课节映射，待核实取消结果");
       } else {
@@ -220,6 +240,9 @@ async function executeSingleJob(
         ["course.create", "member.add", "teacher.add", "owner.add", "member.replace.add", "member.replace.remove", "lesson.cancel", "lesson.edit"].includes(currentStep)) {
       retryAt = new Date(Date.now() + (job.attempts === 0 ? 2000 : 5000));
     }
+    if (job.operation === "create" && currentStep === "lesson.create" && error instanceof ClassInApiError && !uncertain && !retryAt) {
+      definiteNotApplied = true;
+    }
     failure = error instanceof Error ? error.message : "ClassIn 同步失败";
   }
   await runBusinessTransaction(async tx => {
@@ -245,7 +268,19 @@ async function executeSingleJob(
       lessons: nextLessons,
       tasks: hasRebooking ? before.tasks.map(t => (t.rebooking ? structuredClone(t) : t)) : before.tasks,
     };
-    await tx.classInJob.update({ where: { id: job.id }, data: { status: retryAt ? "pending" : uncertain ? "uncertain" : failure ? "failed" : "completed", retryAt, error: failure } });
+    const latestJob = definiteNotApplied ? await tx.classInJob.findUnique({ where: { id: job.id }, select: { payload: true } }) : null;
+    const verifiedPayload = definiteNotApplied && latestJob?.payload && typeof latestJob.payload === "object" && !Array.isArray(latestJob.payload)
+      ? { ...(latestJob.payload as Record<string, unknown>), verification: { outcome: "not-applied" } }
+      : undefined;
+    await tx.classInJob.update({
+      where: { id: job.id },
+      data: {
+        status: retryAt ? "pending" : uncertain ? "uncertain" : failure ? "failed" : "completed",
+        retryAt,
+        error: failure,
+        ...(verifiedPayload ? { payload: verifiedPayload } : {}),
+      },
+    });
     if (hasRebooking) refreshOffboardRebooking(state);
     await refreshRefundSync(tx, state);
     await writeState(tx, state, before);

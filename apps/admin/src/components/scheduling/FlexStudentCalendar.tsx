@@ -358,7 +358,7 @@ export function FlexStudentCalendar({
           onClickCapture={event => {
             if (suppressClick.current) {event.stopPropagation(); suppressClick.current = false;}
           }}
-          style={{ gridTemplateRows: "44px repeat(48,48px)", gridTemplateColumns: `64px repeat(${dates.length},minmax(104px,1fr))` }}
+          style={{ gridTemplateRows: "44px repeat(48,48px)", gridTemplateColumns: `56px repeat(${dates.length},minmax(88px,1fr))` }}
         >
           {box && <div className="schedule-selection-box" style={box}/>}
           <div className="fixed-calendar-head">时间</div>

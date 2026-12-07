@@ -202,7 +202,7 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
       const isTeacher = fact.person === "老师";
       const inKey = isTeacher ? "teacherIn" : "studentIn";
       const tagsKey = isTeacher ? "teacherAttendance" : "studentAttendance";
-      if (fact.tags.includes("缺席") && lesson.attendanceUpdates?.[fact.person] && lesson[inKey]) {
+      if (fact.tags.includes("缺席") && !fact.entered && lesson.attendanceUpdates?.[fact.person] && lesson[inKey]) {
         issues.push(fact.person + "已有到堂记录，与摘要缺席矛盾");
         lesson[tagsKey] = ["待核实"];
       } else {
@@ -237,6 +237,9 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
       if (!bothAttendedInClassIn(lesson)) return null;
       lesson.classInAttendanceIssue = cancellationAttendanceConflict;
     } else if (lesson.status === "未开始") lesson.status = "待确认";
+    if (lesson.classInAttendanceIssue && lesson.status !== "已取消") {
+      lesson.attendance = "待核实";
+    }
     if (!lesson.classInAttendanceIssue) {
       lesson.attendance = "正常";
       const absentTargets = teacher.tags.includes("缺席") ? [teacher] : facts.filter(fact => fact.tags.includes("缺席"));
@@ -276,13 +279,28 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
   } else if (event.Cmd === "Net") {
     const network = z.object({ UID: z.coerce.string(), ActionTime: z.number(), Data: z.record(z.unknown()) }).parse(input);
     if (network.UID !== mapping.teacherUid && network.UID !== mapping.studentUid) return "网络报告成员与课节不匹配";
+    const evaluation = evaluateClassInNetworkReport(network.Data);
+    if (!evaluation.abnormal) return null;
+    const roleLabel = network.UID === mapping.teacherUid ? "老师" : "学员";
+    const targetLessonId = lesson.id;
+    if (
+      before.events.some(
+        (e) =>
+          e.type === "网络报告待核实" &&
+          e.relatedType === "lesson" &&
+          e.relatedId === targetLessonId &&
+          e.content.includes(roleLabel),
+      )
+    ) {
+      return null;
+    }
     state = {
       ...before,
       events: [
         {
           id: crypto.randomUUID(), studentId: lesson.studentId, teacherId: lesson.teacherId,
           date: new Date(network.ActionTime * 1000).toISOString(), type: "网络报告待核实",
-          content: "ClassIn 已收到网络报告，需核实后判定责任。", operator: "ClassIn 回调",
+          content: `ClassIn 检测到${roleLabel}网络异常（${evaluation.summary}），需核实后判定责任。`, operator: "ClassIn 回调",
           relatedType: "lesson", relatedId: lesson.id,
         },
         ...before.events,
@@ -293,4 +311,58 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
   }
   await writeState(tx, state, before);
   return null;
+}
+
+/**
+ * 评估 ClassIn `Net` 回调里的网络质量指标，过滤正常心跳并提炼异常摘要。
+ */
+export function evaluateClassInNetworkReport(
+  data: Record<string, unknown>,
+): { abnormal: boolean; summary: string } {
+  const num = (key: string) => {
+    const value = data[key];
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  const total = num("total");
+  const poor = num("poor");
+  const bad = num("bad");
+  const notReach = num("notReach");
+  const loss = num("loss");
+  const udpTotalPkts = num("udpTotalPkts");
+  const avgDelay = num("avgDelay");
+  const tcpTotal = num("tcpTotal");
+  const tcpPoor = num("tcpPoor");
+  const tcpBad = num("tcpBad");
+  const tcpNotReach = num("tcpNotReach");
+  const tcpAvgDelay = num("tcpAvgDelay");
+
+  const udpDegradedRatio = total > 0 ? (poor + bad + notReach) / total : 0;
+  const tcpDegradedRatio =
+    tcpTotal > 0 ? (tcpPoor + tcpBad + tcpNotReach) / tcpTotal : 0;
+  const udpBadRatio = total > 0 ? (bad + notReach) / total : 0;
+  const lossBase = udpTotalPkts > 0 ? udpTotalPkts : total;
+  const lossRatio = lossBase > 0 ? loss / lossBase : 0;
+
+  const disconnected = notReach + tcpNotReach;
+  const degradedCount = poor + bad + tcpPoor + tcpBad;
+  const maxDelay = Math.max(avgDelay, tcpAvgDelay);
+
+  const reasons: string[] = [];
+  if (disconnected > 0) reasons.push(`断连 ${disconnected} 次`);
+  if (loss >= 5 && lossRatio >= 0.1) {
+    reasons.push(`丢包 ${loss}（${Math.round(lossRatio * 100)}%）`);
+  }
+  if (
+    udpDegradedRatio >= 0.2 ||
+    tcpDegradedRatio >= 0.2 ||
+    udpBadRatio >= 0.1
+  ) {
+    reasons.push(`较差/弱网 ${degradedCount} 次`);
+  }
+  if (maxDelay >= 300) reasons.push(`平均延迟 ${maxDelay}ms`);
+
+  return {
+    abnormal: reasons.length > 0,
+    summary: reasons.join("，"),
+  };
 }

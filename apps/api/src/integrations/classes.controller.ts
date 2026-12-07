@@ -423,7 +423,7 @@ export class ClassInClassesController {
         jobWhere = { OR: orClauses };
       }
 
-      const [totalJobs, jobs, totalNotices, notices] = await Promise.all([
+      const [totalJobs, jobs, totalNotices, unmatchedNoticesTotal, notices] = await Promise.all([
         database.classInJob.count({ where: jobWhere }),
         database.classInJob.findMany({
           where: jobWhere,
@@ -434,6 +434,11 @@ export class ClassInClassesController {
         lessonIdFilter || !isUnrestricted
           ? Promise.resolve(0)
           : database.classInWebhook.count(),
+        lessonIdFilter || !isUnrestricted
+          ? Promise.resolve(0)
+          : database.classInWebhook.count({
+              where: { error: { contains: "待关联" } },
+            }),
         lessonIdFilter
           ? Promise.resolve([])
           : database.classInWebhook.findMany({
@@ -455,6 +460,10 @@ export class ClassInClassesController {
         pageSize,
         totalJobs,
         totalNotices: isUnrestricted ? totalNotices : filteredNotices.length,
+        unmatchedNoticeCount:
+          isUnrestricted && !lessonIdFilter
+            ? unmatchedNoticesTotal
+            : filteredNotices.filter((row) => (row.error ?? "").includes("待关联")).length,
         jobs: jobs.map((job) => {
           const payloadObj = (job.payload as Record<string, unknown> | null) ?? {};
           const payloadStudentId =
@@ -489,6 +498,7 @@ export class ClassInClassesController {
             command: row.command,
             error: row.error ?? "",
             receivedAt: row.receivedAt.toISOString(),
+            processedAt: row.processedAt ? row.processedAt.toISOString() : null,
             courseId: String(payloadObj.CourseId ?? payloadObj.CourseID ?? ""),
             classId: String(payloadObj.ClassID ?? ""),
           };

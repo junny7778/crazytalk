@@ -1102,6 +1102,7 @@ export function transition(
         const nextBookName = nextBookId
           ? data.catalog.find(c => c.id === nextBookId && c.type === "教材")?.name || ""
           : "";
+        existing.material = nextBookName;
         if (nextBookId !== previousBookId && previousBookId) {
           event("更换教材", `学习教材由「${previousBookName || "未设置"}」更换为「${nextBookName || "未设置"}」`, existing.id);
         }
@@ -1555,7 +1556,11 @@ export function transition(
         if(reasons.length)throw new Error(reasons[0]);
         data.slotLocks.push({...slot,studentId:command.studentId,duration:command.duration,expiresAt:command.expiresAt,operator:command.operator||"教务"});
       }
-      event("锁定档期",`保留 ${command.slots.length} 个时段至 ${command.expiresAt}`,command.studentId);
+      const expiresBeijing = new Date(Date.parse(command.expiresAt) + 8 * 3600_000)
+        .toISOString()
+        .slice(0, 16)
+        .replace("T", " ");
+      event("锁定档期",`保留 ${command.slots.length} 个时段至 ${expiresBeijing}`,command.studentId);
       break;
     }
     case "order.join": {
@@ -2200,15 +2205,25 @@ export function transition(
         (l.attendanceFinal ??= {}).老师 = true;
         l.attendance = command.reason;
         l.teacherAttendance = [command.reason === "老师迟到" ? "迟到" : "早退"];
+        if (command.minutes !== undefined) {
+          l.classInTeacherExceptionMinutes = command.minutes;
+          if (command.reason === "老师迟到") l.classInTeacherLateMinutes = command.minutes;
+          else l.classInTeacherEarlyMinutes = command.minutes;
+        }
+        (l.attendanceFinal ??= {}).学员 = true;
+        if (!l.studentAttendance?.length) l.studentAttendance = ["正常"];
       }
       if (command.deduct !== undefined) {
         deduct(l, command.deduct, command.deduct ? command.units : undefined);
         rememberLessonPay(data, l, recordedAt);
-        if (l.status === "待确认") {
+        if (l.status === "待确认" || l.status === "未开始") {
           l.status = "已完成";
           const s = student(l.studentId);
           if (s.status === "待排课") s.status = "在读";
           s.lastLesson = l.date;
+        }
+        if (!l.note) {
+          l.note = `${command.reason}：${command.note.trim()}`;
         }
         message = command.deduct
           ? "课程异常已登记并完成扣课处理"
@@ -2337,7 +2352,11 @@ export function transition(
       if (!command.ids.length) throw new Error("请选择需要确认的课程");
       for (const lessonId of command.ids) {
         const l = lesson(lessonId);
-        if (l.status !== "待确认" && !(command.conclusion && needsLessonOutcomeReview(l)))
+        const endedUnstarted =
+          l.status === "未开始" &&
+          Date.parse(`${l.date}T${l.time}:00+08:00`) + l.duration * 60_000 <=
+            Date.parse(recordedAt);
+        if (l.status !== "待确认" && !(command.conclusion && (needsLessonOutcomeReview(l) || endedUnstarted)))
           throw new Error("这节课已经处理，请刷新后查看");
         if (l.attendance === "账号待关联") throw new Error("请先关联学员账号");
         if (l.classInAttendanceIssue && !command.conclusion) throw new Error("请先核定课程的实际上课结果");

@@ -2089,7 +2089,15 @@ export default function Teachers() {
                           setEdit({ ...edit, accent: value })
                         }
                       >
-                        {["A", "B+", "B", "C"].map((v) => (
+                        {[
+                          ...new Set([
+                            ...(edit.accent ? [edit.accent] : []),
+                            "A",
+                            "B+",
+                            "B",
+                            "C",
+                          ]),
+                        ].map((v) => (
                           <option key={v}>{v}</option>
                         ))}
                       </Select>
@@ -2101,7 +2109,17 @@ export default function Teachers() {
                           setEdit({ ...edit, level: value })
                         }
                       >
-                        {["T1", "T2", "T3", "T4"].map((v) => (
+                        {[
+                          ...new Set([
+                            ...(edit.level ? [edit.level] : []),
+                            "A",
+                            "B",
+                            "T1",
+                            "T2",
+                            "T3",
+                            "T4",
+                          ]),
+                        ].map((v) => (
                           <option key={v}>{v}</option>
                         ))}
                       </Select>

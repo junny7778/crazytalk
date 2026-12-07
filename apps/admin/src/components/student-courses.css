@@ -32,6 +32,31 @@
 .sc-lesson-table td {
   vertical-align: top;
 }
+.sc-lesson-table th {
+  white-space: nowrap;
+}
+.sc-lesson-table td:nth-child(1),
+.sc-lesson-table td:nth-child(2),
+.sc-lesson-table td:nth-child(3),
+.sc-lesson-table td:nth-child(4),
+.sc-lesson-table td:nth-child(6),
+.sc-lesson-table td:nth-child(7),
+.sc-lesson-table td:nth-child(8),
+.sc-lesson-table td:nth-child(10) {
+  white-space: nowrap;
+}
+.sc-lesson-table td:nth-child(5) {
+  min-width: 110px;
+  max-width: 180px;
+  overflow-wrap: anywhere;
+}
+.sc-lesson-table td:nth-child(9) {
+  min-width: 140px;
+  max-width: 240px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
 .sc-lesson-table small {
   display: block;
   margin-top: 6px;
@@ -67,9 +92,9 @@
   border-radius: 12px;
 }
 .sc-calendar {
-  min-width: 920px;
+  min-width: 0;
   display: grid;
-  grid-template-columns: 54px repeat(7, minmax(120px, 1fr));
+  grid-template-columns: 52px repeat(7, minmax(96px, 1fr));
 }
 .sc-time-head,
 .sc-day-head {

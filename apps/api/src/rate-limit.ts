@@ -5,11 +5,20 @@ const MAX_BUCKETS = 5000;
 const buckets = new Map<string, number[]>();
 
 export function clientIp(req: IncomingMessage): string {
+  const realIp = req.headers["x-real-ip"];
+  if (realIp) {
+    const value = (Array.isArray(realIp) ? realIp[0] : realIp).trim();
+    if (value) return value;
+  }
   const forwarded = req.headers["x-forwarded-for"];
   if (forwarded) {
-    const raw = Array.isArray(forwarded) ? forwarded[0] : forwarded;
-    const first = raw.split(",")[0]?.trim();
-    if (first) return first;
+    const raw = Array.isArray(forwarded) ? forwarded.join(",") : forwarded;
+    const parts = raw
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const last = parts[parts.length - 1];
+    if (last) return last;
   }
   return req.socket?.remoteAddress || "unknown";
 }

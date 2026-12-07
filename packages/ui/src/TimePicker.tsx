@@ -14,6 +14,7 @@ export function TimePicker({
   disabled = false,
   english = false,
   halfHourOnly = false,
+  allowEndOfDay = false,
 }: {
   value: string;
   onChange: (value: string) => void;
@@ -21,10 +22,17 @@ export function TimePicker({
   disabled?: boolean;
   english?: boolean;
   halfHourOnly?: boolean;
+  allowEndOfDay?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const [hour = "", minute = ""] = value.split(":");
-  const minutes = halfHourOnly ? halfHourMinutes : allMinutes;
+  const minutesForHour = (h: string) =>
+    halfHourOnly
+      ? allowEndOfDay && h === "23"
+        ? ["00", "30", "59"]
+        : halfHourMinutes
+      : allMinutes;
+  const minutes = minutesForHour(hour);
   return (
     <Popover.Root open={open && !disabled} onOpenChange={setOpen}>
       <div className="ct-time-picker">
@@ -92,9 +100,10 @@ export function TimePicker({
                           node.scrollIntoView?.({ block: "nearest" });
                       }}
                       onClick={() => {
+                        const nextMinutes = part === "hour" ? minutesForHour(option) : minutes;
                         onChange(
                           part === "hour"
-                            ? `${option}:${minutes.includes(minute) ? minute : "00"}`
+                            ? `${option}:${nextMinutes.includes(minute) ? minute : "00"}`
                             : `${/^\d{2}$/.test(hour) && Number(hour) < 24 ? hour : "00"}:${option}`,
                         );
                         if (part === "minute") setOpen(false);

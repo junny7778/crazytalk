@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { operationsNow } from "@crazytalk/shared";
 import ClassInOperationFeedback from "./ClassInOperationFeedback";
+import CourseSyncLink from "./CourseSyncLink";
+import { hasSyncIssue, lessonSyncCategory, lessonSyncReason } from "../lib/lessonSync";
 import { useEffect, useRef, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
@@ -31,6 +33,7 @@ import {
 } from "@crazytalk/shared";
 import { ImageLightbox } from "./ImageLightbox";
 import { useStudentEvents } from "../lib/useStudentEvents";
+import { isOverdueLesson } from "../lib/lessonOrder";
 import {
   Avatar,
   Badge,
@@ -405,11 +408,12 @@ export function StudentLessonDrawer({
       ? Math.round((currentBalance + beforeDeducted - newDeducted) * 1e8) / 1e8
       : undefined;
   const pending = lesson.status === "待确认";
+  const overdueUnstarted = isOverdueLesson(lesson, operationsNow());
   const editableFacts = lesson.status === "已完成" || lesson.status === "缺席";
   const canCorrect =
     lesson.date <= DEMO_TODAY &&
-    lesson.status !== "未开始" &&
-    can(pending ? "lesson.confirm" : "lesson.correct");
+    (lesson.status !== "未开始" || overdueUnstarted) &&
+    can(pending || overdueUnstarted ? "lesson.confirm" : "lesson.correct");
   const canChange = can("student.reschedule") && canChangeStudentLesson(student, lesson);
   const canExtraWaive = can("lesson.waive_extra");
   const entitlement = getStudentCancelEntitlement(data, lesson.studentId);
@@ -480,9 +484,13 @@ export function StudentLessonDrawer({
     setEditing("correct");
     setError("");
     setReason("");
-    setDeduct(lesson.deducted || lesson.status === "待确认");
+    setDeduct(lesson.deducted || lesson.status === "待确认" || overdueUnstarted);
     setUnits(
-      lesson.confirmedUnits === undefined ? "" : String(lesson.confirmedUnits),
+      lesson.confirmedUnits === undefined
+        ? overdueUnstarted
+          ? String(lesson.plannedUnits ?? scheduleUnits(lesson.duration) ?? 1)
+          : ""
+        : String(lesson.confirmedUnits),
     );
     setAttendance(lesson.attendance);
     setResult(lesson.status === "缺席" ? "缺席" : "已完成");
@@ -575,7 +583,7 @@ export function StudentLessonDrawer({
         if (!mounted.current) return;
         toast(`${student?.name} ${lesson.date} ${lesson.time} 的课程已取消`);
         if (cancelDirectly) onClose();
-      } else if (pending) {
+      } else if (pending || overdueUnstarted) {
         await act({
           type: "lesson.resolve",
           ids: [lesson.id],
@@ -584,6 +592,7 @@ export function StudentLessonDrawer({
               ? "缺席"
               : "扣课"
             : "不扣",
+          ...(overdueUnstarted ? { conclusion: "正常上课" } : {}),
           reason,
           ...(deduct ? { units: Number(units) } : {}),
         });
@@ -646,7 +655,7 @@ export function StudentLessonDrawer({
                       ? "确认取消课程"
                       : editing === "incident"
                         ? "提交异常登记"
-                        : pending
+                        : pending || overdueUnstarted
                           ? "确认课程结果"
                           : "保存更正"}
                 </Button>
@@ -704,7 +713,7 @@ export function StudentLessonDrawer({
               )}
               {canCorrect && (
                 <Button variant="primary" onClick={startCorrect}>
-                  {pending ? "确认课时" : "更正结果"}
+                  {pending ? "确认课时" : overdueUnstarted ? "人工确认完课" : "更正结果"}
                 </Button>
               )}
               <Button onClick={() => requestClose("close")}>关闭</Button>
@@ -773,6 +782,31 @@ export function StudentLessonDrawer({
                   <div>
                     <dt>课程时长</dt>
                     <dd>{lesson.duration} 分钟</dd>
+                  </div>
+                  <div>
+                    <dt>ClassIn 同步</dt>
+                    <dd className="row wrap">
+                      <Badge
+                        tone={
+                          lesson.syncState === "completed"
+                            ? "success"
+                            : lesson.syncState === "failed" || lesson.sync === "未同步"
+                              ? "danger"
+                              : lesson.syncState === "uncertain" || lesson.syncState === "blocked" || lesson.sync === "处理中"
+                                ? "warning"
+                                : "neutral"
+                        }
+                      >
+                        {lessonSyncCategory(lesson)}
+                      </Badge>
+                      <CourseSyncLink lesson={lesson} detail />
+                      {(hasSyncIssue(lesson) ||
+                        lesson.syncState === "uncertain" ||
+                        lesson.syncState === "blocked") &&
+                      lesson.syncReason ? (
+                        <small className="muted">{lessonSyncReason(lesson)}</small>
+                      ) : null}
+                    </dd>
                   </div>
                   <div>
                     <dt>出勤情况</dt>
@@ -959,7 +993,7 @@ export function StudentLessonDrawer({
           )}
           {editing === "correct" && (
             <section {...(saving ? {inert:""}: {})} className="sc-editor">
-              <h3>{pending ? "确认本节课时" : "更正本节记录"}</h3>
+              <h3>{pending ? "确认本节课时" : overdueUnstarted ? "人工确认完课" : "更正本节记录"}</h3>
               {editableFacts && (
                 <>
                   <p className="sc-caption">
@@ -1023,7 +1057,7 @@ export function StudentLessonDrawer({
                   ? "；余额尚无法核算"
                   : `；确认后余额 ${previewBalance} 课时（当前 ${currentBalance}）`}
               </p>
-              <Field label={pending ? "确认说明" : "更正原因"} required>
+              <Field label={pending || overdueUnstarted ? "确认说明" : "更正原因"} required>
                 <textarea
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
@@ -1031,7 +1065,7 @@ export function StudentLessonDrawer({
               </Field>
             </section>
           )}
-          <ClassInOperationFeedback studentId={lesson.studentId}/>
+          <ClassInOperationFeedback studentId={lesson.studentId} lessonId={lesson.id} />
           {editing === "cancel" && (
             <>
               <div className="sc-cancel-summary-card">
@@ -1080,6 +1114,31 @@ export function StudentLessonDrawer({
                   <div>
                     <dt>课程时长</dt>
                     <dd>{lesson.duration} 分钟</dd>
+                  </div>
+                  <div>
+                    <dt>ClassIn 同步</dt>
+                    <dd className="row wrap">
+                      <Badge
+                        tone={
+                          lesson.syncState === "completed"
+                            ? "success"
+                            : lesson.syncState === "failed" || lesson.sync === "未同步"
+                              ? "danger"
+                              : lesson.syncState === "uncertain" || lesson.syncState === "blocked" || lesson.sync === "处理中"
+                                ? "warning"
+                                : "neutral"
+                        }
+                      >
+                        {lessonSyncCategory(lesson)}
+                      </Badge>
+                      <CourseSyncLink lesson={lesson} detail />
+                      {(hasSyncIssue(lesson) ||
+                        lesson.syncState === "uncertain" ||
+                        lesson.syncState === "blocked") &&
+                      lesson.syncReason ? (
+                        <small className="muted">{lessonSyncReason(lesson)}</small>
+                      ) : null}
+                    </dd>
                   </div>
                 </dl>
               </div>

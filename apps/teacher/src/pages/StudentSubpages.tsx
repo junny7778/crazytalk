@@ -1,0 +1,364 @@
+import { useState } from "react";
+import { useParams } from "react-router-dom";
+import { CalendarDays, ChevronRight, FileText, Image as ImageIcon, Users } from "lucide-react";
+import {
+  formatFeedbackCycleTitle,
+  formatFeedbackDateShort,
+  isTeacherStudentAbsent,
+  requiresPostClassPhoto,
+  type Lesson,
+  type Report,
+} from "@crazytalk/shared";
+import { useTeacherPortal } from "../context/TeacherContext";
+import type { Language, TextKey } from "../locales";
+import { SubpageShell } from "../layouts/H5Layouts";
+import { ImageLightbox } from "../components/ImageLightbox";
+
+export function shortMonthDay(dateStr: string): string {
+  return dateStr.length >= 10 ? dateStr.slice(5).replace("-", "/") : dateStr;
+}
+
+export function shortWeekday(dateStr: string, language: Language): string {
+  return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
+    weekday: "short",
+  }).format(new Date(`${dateStr}T12:00:00`));
+}
+
+function getLessonStatusMeta(
+  lesson: Lesson,
+  reports: Report[],
+  studentCancelMinutes: number,
+): { key: TextKey; cls: string } {
+  if (isTeacherStudentAbsent(lesson, studentCancelMinutes)) {
+    return { key: "studentAbsent", cls: "warn" };
+  }
+  if (lesson.status === "已取消") {
+    return { key: "cancelled", cls: "" };
+  }
+  if (lesson.status === "缺席") {
+    return { key: "teacherAbsent", cls: "bad" };
+  }
+  const report = reports.find((r) => r.lessonId === lesson.id);
+  if (requiresPostClassPhoto(lesson, studentCancelMinutes)) {
+    if (report?.screenshot) {
+      return { key: "photoUploaded", cls: "good" };
+    }
+    if (lesson.status === "待确认" || lesson.status === "已完成") {
+      return { key: "needsPhoto", cls: "warn" };
+    }
+  }
+  if (lesson.status === "已完成") {
+    return { key: "completed", cls: "good" };
+  }
+  if (lesson.status === "待确认") {
+    return { key: "pendingBadge", cls: "warn" };
+  }
+  return { key: "upcoming", cls: "info" };
+}
+
+export function StudentLessonRow({
+  lesson,
+  language,
+  reports,
+  studentCancelMinutes,
+  lessonEndClock,
+  t,
+  onSelect,
+}: {
+  lesson: Lesson;
+  language: Language;
+  reports: Report[];
+  studentCancelMinutes: number;
+  lessonEndClock: (time: string, duration: number) => string;
+  t: (key: TextKey) => string;
+  onSelect: () => void;
+}) {
+  const meta = getLessonStatusMeta(lesson, reports, studentCancelMinutes);
+  return (
+    <button
+      type="button"
+      className="th5-profile-list-row"
+      onClick={onSelect}
+    >
+      <div className="th5-profile-row-when">
+        <span className="th5-profile-row-date">{shortMonthDay(lesson.date)}</span>
+        <span className="th5-profile-row-day">
+          {shortWeekday(lesson.date, language)}
+        </span>
+        <span className="th5-profile-row-time">
+          {lesson.time} – {lessonEndClock(lesson.time, lesson.duration)}
+        </span>
+      </div>
+      <span className={`th5-tag ${meta.cls}`}>{t(meta.key)}</span>
+      <ChevronRight size={15} aria-hidden="true" />
+    </button>
+  );
+}
+
+export function ProgressWhenHeader({
+  dateStr,
+  lesson,
+  language,
+  lessonEndClock,
+  action,
+}: {
+  dateStr: string;
+  lesson?: Lesson;
+  language: Language;
+  lessonEndClock: (time: string, duration: number) => string;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="th5-profile-progress-head">
+      <div className="th5-profile-row-when">
+        <span className="th5-profile-row-date">{shortMonthDay(dateStr)}</span>
+        <span className="th5-profile-row-day">
+          {shortWeekday(dateStr, language)}
+        </span>
+        {lesson?.time ? (
+          <span className="th5-profile-row-time">
+            {lesson.time} – {lessonEndClock(lesson.time, lesson.duration)}
+          </span>
+        ) : null}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function MissingStudentFallback({ title }: { title: string }) {
+  const { t } = useTeacherPortal();
+  return (
+    <SubpageShell title={title} fallback="/students">
+      <div className="th5-empty">
+        <Users size={28} />
+        <h3>{t("noStudentsFound")}</h3>
+      </div>
+    </SubpageShell>
+  );
+}
+
+export function StudentFeedbackHistoryPage() {
+  const { id } = useParams<{ id: string }>();
+  const { students, studentFeedbacks, language, go, t } = useTeacherPortal();
+  const student = students.find((item) => item.id === id);
+
+  if (!student) {
+    return <MissingStudentFallback title={t("profileFeedbackHistoryTitle")} />;
+  }
+
+  const list = studentFeedbacks.filter((item) => item.studentId === student.id);
+
+  return (
+    <SubpageShell
+      title={t("profileFeedbackHistoryTitle")}
+      fallback={`/students/${student.id}`}
+    >
+      {list.length > 0 ? (
+        <div className="th5-stack">
+          {list.map((sf) => (
+            <button
+              key={sf.id}
+              type="button"
+              className="th5-profile-card th5-fb-history-card"
+              onClick={() =>
+                go(`/students/${student.id}/feedback?period=${sf.period}`)
+              }
+            >
+              <div className="th5-fb-history-top">
+                <strong className="th5-fb-history-title">
+                  {formatFeedbackCycleTitle(sf.period, language)}
+                </strong>
+                <span className="th5-fb-history-meta">
+                  {formatFeedbackDateShort(sf.updatedAt, language)}
+                  <ChevronRight size={15} aria-hidden="true" />
+                </span>
+              </div>
+              <p className="th5-fb-history-excerpt">
+                {sf.content.replace(/\s+/g, " ").trim()}
+              </p>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="th5-empty">
+          <FileText size={28} />
+          <h3>{t("studentFeedbackHistoryEmpty")}</h3>
+        </div>
+      )}
+    </SubpageShell>
+  );
+}
+
+type LessonFilter = "all" | "upcoming" | "past";
+
+export function StudentLessonsPage() {
+  const { id } = useParams<{ id: string }>();
+  const {
+    students,
+    lessons,
+    reports,
+    studentCancelMinutes,
+    lessonEndClock,
+    language,
+    go,
+    t,
+  } = useTeacherPortal();
+  const [filter, setFilter] = useState<LessonFilter>("all");
+
+  const student = students.find((item) => item.id === id);
+  if (!student) {
+    return <MissingStudentFallback title={t("profileAllLessonsTitle")} />;
+  }
+
+  const studentLessons = lessons.filter((item) => item.studentId === student.id);
+  const upcomingLessons = studentLessons.filter((l) => l.status === "未开始");
+  const pastLessons = studentLessons
+    .filter((l) => l.status !== "未开始")
+    .slice()
+    .sort((a, b) => `${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+  const orderedLessons = [...upcomingLessons, ...pastLessons];
+
+  const visible =
+    filter === "upcoming"
+      ? upcomingLessons
+      : filter === "past"
+        ? pastLessons
+        : orderedLessons;
+
+  const chips: { id: LessonFilter; label: string }[] = [
+    { id: "all", label: `${t("filterAll")} (${orderedLessons.length})` },
+    { id: "upcoming", label: `${t("upcoming")} (${upcomingLessons.length})` },
+    { id: "past", label: `${t("filterLessonsPast")} (${pastLessons.length})` },
+  ];
+
+  return (
+    <SubpageShell
+      title={t("profileAllLessonsTitle")}
+      fallback={`/students/${student.id}`}
+    >
+      <div className="th5-chips">
+        {chips.map((chip) => (
+          <button
+            key={chip.id}
+            type="button"
+            className={`th5-chip ${filter === chip.id ? "on" : ""}`}
+            onClick={() => setFilter(chip.id)}
+          >
+            {chip.label}
+          </button>
+        ))}
+      </div>
+
+      {visible.length > 0 ? (
+        <div className="th5-profile-list-card th5-spaced">
+          {visible.map((lesson) => (
+            <StudentLessonRow
+              key={lesson.id}
+              lesson={lesson}
+              language={language}
+              reports={reports}
+              studentCancelMinutes={studentCancelMinutes}
+              lessonEndClock={lessonEndClock}
+              t={t}
+              onSelect={() => go(`/lessons/${lesson.id}`)}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="th5-empty th5-spaced">
+          <CalendarDays size={28} />
+          <h3>{t("profileNoRecentLessons")}</h3>
+        </div>
+      )}
+    </SubpageShell>
+  );
+}
+
+export function StudentProgressPage() {
+  const { id } = useParams<{ id: string }>();
+  const { students, lessons, reports, lessonEndClock, language, go, t } =
+    useTeacherPortal();
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  const student = students.find((item) => item.id === id);
+  if (!student) {
+    return <MissingStudentFallback title={t("profileAllProgressTitle")} />;
+  }
+
+  const photoReports = reports
+    .filter((item) => item.studentId === student.id && Boolean(item.screenshot))
+    .slice()
+    .sort((a, b) => {
+      const aLesson = lessons.find((l) => l.id === a.lessonId);
+      const bLesson = lessons.find((l) => l.id === b.lessonId);
+      return `${bLesson?.date || b.date} ${bLesson?.time || ""}`.localeCompare(
+        `${aLesson?.date || a.date} ${aLesson?.time || ""}`,
+      );
+    });
+
+  const lightboxImages = photoReports.map((r) => r.screenshot!);
+
+  return (
+    <SubpageShell
+      title={t("profileAllProgressTitle")}
+      fallback={`/students/${student.id}`}
+    >
+      {photoReports.length > 0 ? (
+        <div className="th5-stack">
+          {photoReports.map((report, index) => {
+            const lesson = lessons.find((item) => item.id === report.lessonId);
+            return (
+              <article
+                key={report.id}
+                className="th5-profile-card th5-profile-progress-card"
+              >
+                <ProgressWhenHeader
+                  dateStr={lesson?.date || report.date}
+                  lesson={lesson}
+                  language={language}
+                  lessonEndClock={lessonEndClock}
+                  action={
+                    lesson ? (
+                      <button
+                        type="button"
+                        className="th5-profile-sec-link"
+                        onClick={() => go(`/lessons/${lesson.id}`)}
+                      >
+                        {t("profileViewLessonLink")} ›
+                      </button>
+                    ) : null
+                  }
+                />
+                <button
+                  type="button"
+                  className="th5-profile-photo-clean"
+                  aria-label={t("tapToZoom")}
+                  onClick={() => setLightboxIndex(index)}
+                >
+                  <img
+                    src={report.screenshot}
+                    alt={t("textbookProgressPhoto")}
+                  />
+                </button>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="th5-empty">
+          <ImageIcon size={28} />
+          <h3>{t("noProgressYet")}</h3>
+        </div>
+      )}
+
+      <ImageLightbox
+        images={lightboxIndex !== null ? lightboxImages : undefined}
+        initialIndex={lightboxIndex ?? 0}
+        src={lightboxIndex !== null ? lightboxImages[lightboxIndex] : null}
+        alt={t("profileAllProgressTitle")}
+        onClose={() => setLightboxIndex(null)}
+      />
+    </SubpageShell>
+  );
+}

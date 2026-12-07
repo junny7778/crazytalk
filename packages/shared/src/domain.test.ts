@@ -170,7 +170,7 @@ describe("运营业务闭环", () => {
     expect(before).toEqual(copy);
   });
 
-  it("老师未完成培训、少儿授课限制和关闭时间均阻断排课", () => {
+  it("老师未完成培训和关闭时间均阻断排课，不含少儿类别仍可为低龄学员排课", () => {
     const data = createSeed();
     const t8 = data.teachers.find((item) => item.id === "t8")!;
     t8.availability = [{ day: 5, start: "16:00", end: "17:00" }];
@@ -180,7 +180,11 @@ describe("运营业务闭环", () => {
         ...schedule("s4", "t8"),
       } as Command),
     ).toThrow("培训");
-    expect(() => transition(data, schedule("s4", "t7"))).toThrow("少儿");
+    const t7 = data.teachers.find((item) => item.id === "t7")!;
+    t7.availability = [{ day: 5, start: "16:00", end: "17:00" }];
+    t7.availabilityFrom = "";
+    expect(t7.categories).not.toContain("少儿");
+    expect(() => transition(data, schedule("s4", "t7"))).not.toThrow();
     expect(isAvailable(data, "t1", "2026-11-20", "09:00", 25, "s4")).toContain(
       "不在老师的可上课时间内",
     );

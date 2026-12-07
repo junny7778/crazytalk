@@ -623,6 +623,7 @@ describe("Teacher H5 Portal V2", () => {
     expect(meHeader!.querySelector("img")).toBeNull();
     const meAvatarImg = meView.container.querySelector(".th5-mehead .avatar img");
     expect(meAvatarImg?.getAttribute("src")).toBe("/api/files/teacher-photo-1");
+    expect(meAvatarImg?.getAttribute("height")).toBe("74");
     cleanup();
 
     const accountView = mountTeacher("/me/account");
@@ -632,6 +633,7 @@ describe("Teacher H5 Portal V2", () => {
     expect(accountAvatarImg?.getAttribute("src")).toBe(
       "/api/files/teacher-photo-1",
     );
+    expect(accountAvatarImg?.getAttribute("height")).toBe("50");
     cleanup();
 
     demoRepository.execute({
@@ -694,19 +696,22 @@ describe("Teacher H5 Portal V2", () => {
     expect(view.container.querySelector(".th5-lav")).toBeNull();
     expect(view.container.querySelector(".th5-peach")).toBeNull();
 
-    // Open feedback history modal (view details only, no edit link)
+    // Clicking 历史记录 navigates to dedicated feedback history subpage (no modal) with 2-line excerpt cards
     const historyBtn = screen.getByRole("button", { name: /历史记录/ });
     await testAct(async () => {
       fireEvent.click(historyBtn);
     });
-    const historyDialog = screen.getByRole("dialog", { name: "历史学员反馈明细" });
-    expect(historyDialog.textContent).toContain(targetFeedback.content);
-    expect(historyDialog.textContent).not.toContain("编辑本期反馈");
-    fireEvent.click(within(historyDialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("历史学员反馈")).toBeTruthy();
+    const historyCard = view.container.querySelector(".th5-fb-history-card");
+    expect(historyCard).toBeTruthy();
+    expect(historyCard!.querySelector(".th5-fb-history-title")?.textContent).toBe("2026年10月 · 下半月");
+    expect(historyCard!.querySelector(".th5-fb-history-meta")?.textContent).not.toContain("词");
+    expect(historyCard!.textContent).not.toContain("编辑本期反馈");
 
-    // Clicking 查看详情 navigates to read-only feedback view (no textarea, no submit/edit buttons)
+    // Clicking the history card navigates directly to read-only feedback detail page (no textarea, no submit/edit buttons)
     await testAct(async () => {
-      fireEvent.click(submittedCta!);
+      fireEvent.click(historyCard!);
     });
     expect(screen.getByText(/提交后不可修改/)).toBeTruthy();
     expect(view.container.querySelector(".th5-fb-readonly-text")?.textContent).toBe(
@@ -719,26 +724,35 @@ describe("Teacher H5 Portal V2", () => {
     // Re-mount targetStudent to verify textbook progress & modal structure
     const targetReView = mountTeacher(`/students/${targetStudent.id}`);
 
-    // Textbook progress card renders text BEFORE photo, without "最新" badge or zoom hint
-    const progressHeading = targetReView.container.querySelector(".th5-profile-progress-head h3");
+    // Textbook progress card renders date/weekday/time BEFORE photo, without textbook/unit/teacher name or zoom hint
+    const progressHead = targetReView.container.querySelector(".th5-profile-progress-head");
     const progressPhotoBtn = targetReView.container.querySelector(".th5-profile-photo-clean");
-    expect(progressHeading).toBeTruthy();
+    expect(progressHead).toBeTruthy();
     expect(progressPhotoBtn).toBeTruthy();
+    expect(progressHead!.querySelector(".th5-profile-row-date")?.textContent).toMatch(/^\d{2}\/\d{2}$/);
+    expect(progressHead!.querySelector(".th5-profile-row-day")?.textContent?.trim()).toBeTruthy();
+    expect(progressHead!.querySelector(".th5-profile-row-time")?.textContent).toMatch(
+      /^\d{2}:\d{2}\s*[–-]\s*\d{2}:\d{2}$/,
+    );
+    expect(progressHead!.textContent).not.toContain(targetStudent.material);
+    expect(progressHead!.textContent).not.toContain("T. Carol");
     expect(
       Boolean(
-        progressHeading!.compareDocumentPosition(progressPhotoBtn!) &
+        progressHead!.compareDocumentPosition(progressPhotoBtn!) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ),
     ).toBe(true);
     expect(screen.queryByText("最新")).toBeNull();
     expect(screen.queryByText("点击图片可全屏放大查看")).toBeNull();
 
-    // Open all textbook progress modal
+    // Clicking 查看全部 on textbook progress navigates to dedicated single-column subpage (no modal)
     const viewAllPhotosBtns = screen.getAllByRole("button", { name: /查看全部/ });
     await testAct(async () => {
       fireEvent.click(viewAllPhotosBtns[viewAllPhotosBtns.length - 1]);
     });
-    expect(screen.getByRole("dialog", { name: "全部教材进度" })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("全部教材进度")).toBeTruthy();
+    expect(targetReView.container.querySelectorAll(".th5-profile-progress-card")).toHaveLength(1);
     cleanup();
 
     // Verify first student (pending cycle) displays redesigned pending card & non-duplicated recent lesson rows
@@ -817,5 +831,229 @@ describe("Teacher H5 Portal V2", () => {
     });
     expect(screen.queryByRole("dialog", { name: "最新教材进度" })).toBeNull();
     expect(document.body.style.overflow).toBe("");
+
+    // Open dedicated All Lessons subpage from s1 and verify filter chips
+    await testAct(async () => {
+      fireEvent.click(screen.getAllByRole("button", { name: /查看全部/ })[0]);
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("全部课程")).toBeTruthy();
+    const allLessonRows = s1View.container.querySelectorAll(".th5-profile-list-row").length;
+    expect(allLessonRows).toBeGreaterThan(3);
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^未开始\s*\(/ }));
+    });
+    const upcomingRows = s1View.container.querySelectorAll(".th5-profile-list-row").length;
+    expect(upcomingRows).toBeLessThan(allLessonRows);
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /^历史课程\s*\(/ }));
+    });
+    const pastRows = s1View.container.querySelectorAll(".th5-profile-list-row").length;
+    expect(upcomingRows + pastRows).toBe(allLessonRows);
+    s1View.unmount();
+
+    // Open dedicated All Textbook Progress subpage on 10000001 and verify single-column stream + direct lightbox
+    const s1ProgressView = mountTeacher("/students/10000001/progress");
+    const cards = s1ProgressView.container.querySelectorAll(".th5-profile-progress-card");
+    expect(cards).toHaveLength(2);
+    await testAct(async () => {
+      fireEvent.click(cards[0].querySelector(".th5-profile-photo-clean")!);
+    });
+    const streamLightbox = screen.getByRole("dialog", { name: "全部教材进度" });
+    expect(streamLightbox.textContent).toContain("1 / 2");
+    await testAct(async () => {
+      fireEvent.click(within(streamLightbox).getByRole("button", { name: "关闭" }));
+    });
+    expect(screen.queryByRole("dialog", { name: "全部教材进度" })).toBeNull();
+  });
+
+  it("今日页面点击系统公告进入独立全文二级页而非弹窗，无置顶标签并返回今日", async () => {
+    const view = mountTeacher("/");
+    const noticeBtn = screen.getByRole("button", { name: /系统公告/ });
+    await testAct(async () => {
+      fireEvent.click(noticeBtn);
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("系统公告")).toBeTruthy();
+
+    const cards = Array.from(
+      view.container.querySelectorAll(".th5-profile-card.th5-ann-card"),
+    );
+    expect(cards.length).toBeGreaterThanOrEqual(2);
+    expect(view.container.querySelector(".th5-block.th5-peach")).toBeNull();
+    expect(view.container.textContent).not.toContain("置顶");
+
+    expect(cards[0].textContent).not.toContain("置顶");
+    expect(cards[0].textContent).toContain("上班打卡窗口提醒");
+    expect(cards[0].textContent).toContain("课前 30 分钟同步提醒教务与 TM");
+    expect(cards[1].textContent).toContain("课后请务必拍摄并上传教材进度图片");
+
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "返回" }));
+    });
+    expect(screen.getByText("今日课程")).toBeTruthy();
+  });
+
+  it("消息列表仅对课后传图提醒展示相机图标，调课/取消通知展示日历图标", () => {
+    const snapshot = structuredClone(demoRepository.read());
+    snapshot.teacherMessages.unshift(
+      {
+        id: "msg-cancel-icon",
+        teacherId: "t1",
+        category: "academic",
+        title: "课程已取消 / Lesson Cancelled",
+        body: "测试取消消息图标",
+        createdAt: "2026-12-05T12:00:00+08:00",
+        targetPath: "/lessons/l1",
+        createdBy: "系统",
+      },
+      {
+        id: "msg-photo-icon",
+        teacherId: "t1",
+        category: "academic",
+        title: "课后传图提醒 / Post-Class Photo Reminder",
+        body: "测试传图提醒图标",
+        createdAt: "2026-12-05T11:00:00+08:00",
+        targetPath: "/lessons/l2/close",
+        relatedId: "missing-photo:l2",
+        createdBy: "系统提醒",
+      },
+    );
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(snapshot));
+    demoRepository.refresh();
+
+    mountTeacher("/messages");
+
+    const cancelCard = screen
+      .getByText("课程已取消 / Lesson Cancelled")
+      .closest("button");
+    expect(cancelCard?.querySelector(".lucide-calendar-days")).toBeTruthy();
+    expect(cancelCard?.querySelector(".lucide-camera")).toBeNull();
+
+    const photoCard = screen
+      .getByText("课后传图提醒 / Post-Class Photo Reminder")
+      .closest("button");
+    expect(photoCard?.querySelector(".lucide-camera")).toBeTruthy();
+  });
+
+  it("消息页面展示置顶离职申请状态卡片与离职通知消息", () => {
+    const snapshot = structuredClone(demoRepository.read());
+    const t1 = snapshot.teachers.find((t) => t.id === "t1")!;
+    t1.status = "待离职";
+    t1.payrollEndDate = "2026-11-20";
+    t1.offboarding = {
+      status: "pending_notice",
+      effectiveDate: "2026-11-20",
+      reason: "个人发展规划",
+      requestedAt: "2026-10-31T10:00:00.000Z",
+      requestedBy: "TM",
+      studentNotices: [
+        {
+          studentId: "s1",
+          studentName: "学员一",
+          owner: "Rita",
+          initialUnstartedLessons: 2,
+          notified: false,
+        },
+      ],
+      totalNoticeCount: 1,
+      notifiedNoticeCount: 0,
+    };
+    snapshot.teacherMessages.unshift({
+      id: "msg-offboard-request",
+      teacherId: "t1",
+      category: "system",
+      title: "离职申请已提交 / Offboarding Requested",
+      body: "您的离职申请已提交，离职生效及薪资结算截止时间为 2026-11-20（含当天）。",
+      createdAt: "2026-10-31T10:00:00.000Z",
+      targetPath: "/messages",
+      relatedId: "offboard-request:t1:2026-10-31T10:00:00.000Z",
+      createdBy: "TM",
+    });
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(snapshot));
+    demoRepository.refresh();
+
+    mountTeacher("/messages");
+
+    const statusRegion = screen.getByRole("region", { name: "离职申请状态" });
+    expect(statusRegion.textContent).toContain("待教务通知学员");
+    expect(statusRegion.textContent).toContain("2026-11-20");
+    expect(statusRegion.textContent).toContain("个人发展规划");
+    expect(statusRegion.textContent).toContain("0/1");
+
+    const msgCard = screen
+      .getByText("离职申请已提交 / Offboarding Requested")
+      .closest("button");
+    expect(msgCard?.querySelector(".lucide-user-minus")).toBeTruthy();
+
+    // Verify English locale rendering for pinned card
+    snapshot.language = "en";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(snapshot));
+    demoRepository.refresh();
+    cleanup();
+    mountTeacher("/messages");
+    const enStatusRegion = screen.getByRole("region", { name: "Offboarding status" });
+    expect(enStatusRegion.textContent).toContain("Pending student notices");
+    expect(enStatusRegion.textContent).toContain("2026-11-20");
+    expect(enStatusRegion.textContent).toContain("Student notices 0/1");
+  });
+
+  it("UTC 打卡时间按北京时间展示，且 TM 终审完成后的差评可在教学评价页查看 (DEF-003 / DEF-004)", () => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(`${DEMO_TODAY}T15:16:00Z`));
+    const snapshot = structuredClone(demoRepository.read());
+    const t1 = snapshot.teachers.find((t) => t.id === "t1")!;
+    const firstToday = snapshot.lessons
+      .filter((l) => l.teacherId === t1.id && l.date === DEMO_TODAY && l.status !== "已取消")
+      .sort((a, b) => a.time.localeCompare(b.time))[0]!;
+
+    snapshot.teacherCheckIns = [
+      {
+        id: `chk:${t1.id}:${DEMO_TODAY}`,
+        teacherId: t1.id,
+        date: DEMO_TODAY,
+        firstLessonId: firstToday.id,
+        firstLessonStart: firstToday.time,
+        firstLessonEnd: firstToday.time,
+        status: "late",
+        checkedInAt: `${DEMO_TODAY}T15:15:50.340Z`,
+        alertRecipientIds: [],
+        resolvedAt: `${DEMO_TODAY}T15:15:50.340Z`,
+      },
+    ];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(snapshot));
+    demoRepository.refresh();
+
+    const todayView = mountTeacher("/");
+    expect(todayView.container.textContent).toContain("23:15");
+    expect(todayView.container.textContent).not.toContain("15:15 已完成");
+    cleanup();
+
+    const attView = mountTeacher("/me/attendance");
+    fireEvent.click(screen.getByRole("tab", { name: "上班打卡" }));
+    expect(attView.container.textContent).toContain("23:15");
+    cleanup();
+
+    const badFb = demoRepository
+      .read()
+      .feedback.find((f) => f.teacherId === "t1" && f.rating === "差评")!;
+    demoRepository.execute({
+      type: "feedback.customer",
+      id: badFb.id,
+      progress: "待TM判定",
+      result: "",
+      note: "交由 TM 终审",
+    });
+    demoRepository.execute({
+      type: "feedback.tm",
+      id: badFb.id,
+      jointVerdict: "二星",
+      result: "处理成功",
+      date: DEMO_TODAY,
+      note: "TM 已核实",
+    });
+
+    const fbView = mountTeacher("/me/feedback");
+    expect(fbView.container.textContent).toContain(badFb.content);
   });
 });

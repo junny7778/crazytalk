@@ -109,8 +109,7 @@ export function ScheduleTeacherPicker({
                   t.team === studentOrg.team &&
                   t.group === studentOrg.group,
               );
-              const ageOk = !student || student.age == null || student.age >= 16 || t.categories.includes("少儿");
-              const recommended = Boolean(student && sameOrg && ageOk && fit && !fit.blocked.length);
+              const recommended = Boolean(student && sameOrg && fit && !fit.blocked.length);
               return (
               <button
                 type="button"

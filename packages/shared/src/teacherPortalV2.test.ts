@@ -446,5 +446,28 @@ describe("老师端 V2 核心业务闭环", () => {
       (item) => item.teacherId === payTeacher.id && item.period === "2026-10-1",
     );
     expect(confirmed?.status).toBe("已确认");
+
+    // 6. Half-month payroll status confirmation / payout MUST NOT auto-push teacher messages
+    cleanPayState.teacherMessages = [];
+    cleanPayState.halfMonthPayroll = [];
+    const afterConfirmPay = transition(cleanPayState, {
+      type: "halfPay.status",
+      teacherId: payTeacher.id,
+      period: "2026-10-2",
+      status: "已确认",
+    }).data;
+    expect(afterConfirmPay.teacherMessages).toHaveLength(0);
+    const afterPaidPay = transition(afterConfirmPay, {
+      type: "halfPay.status",
+      teacherId: payTeacher.id,
+      period: "2026-10-2",
+      status: "已发放",
+    }).data;
+    expect(afterPaidPay.teacherMessages).toHaveLength(0);
+    expect(
+      afterPaidPay.halfMonthPayroll?.find(
+        (item) => item.teacherId === payTeacher.id && item.period === "2026-10-2",
+      )?.status,
+    ).toBe("已发放");
   });
 });

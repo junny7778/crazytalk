@@ -153,11 +153,11 @@ export function createSeed(): DemoState {
           : i === 9 || i === 17
             ? "停课"
             : "在读",
-    level: ["A2", "A1", "Pre-A1", "B1"][i % 4],
+    level: ["L1", "L2", "L3"][i % 3],
     material: ["Power Up 3", "Power Up 1", "Power Up Starter", "Think 1"][
       i % 4
     ],
-    unit: `Unit ${(i % 8) + 1} / P${(i % 8) * 6 + 4}`,
+    unit: "",
     teacherId: i === 3 || i === 13 || i === 20 ? "" : `t${(i % 7) + 1}`,
     balance: [18, 3, 24, 12, 1, 0, 8, 0, 32, 16, 4, 48][i % 12],
     preferences: i % 2 ? "喜欢活泼、互动多的老师" : "希望老师耐心，语速适中",
@@ -186,15 +186,7 @@ export function createSeed(): DemoState {
     originalTeacher: "",
     firstChangedTeacher: "",
     secondChangedTeacher: "",
-    monthlyRecords: [
-      {
-        id: "month-demo-1",
-        month: "2026-10",
-        planned: 8,
-        actual: null,
-        note: "本月上课次数待核对",
-      },
-    ],
+    monthlyRecords: [],
   });
   const lessons: Lesson[] = [];
   const makeLesson = (

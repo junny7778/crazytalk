@@ -26,11 +26,15 @@ export function demoClassInLookup(): Plugin {
           let raw = "";
           for await (const chunk of req) {
             raw += chunk;
-            if (raw.length > 256) return reply(413, { error: "请求过大" });
+            if (raw.length > 1024) return reply(413, { error: "请求过大" });
           }
           const { phone: input } = JSON.parse(raw);
           const phone = typeof input === "string" ? input.trim() : "";
-          if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(phone) && !/^1\d{10}$/.test(phone))
+          if (
+            !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(phone) &&
+            !/^1\d{10}$/.test(phone) &&
+            !/^00\d{1,4}-\d+$/.test(phone)
+          )
             return reply(400, { error: "请填写有效的手机号或邮箱" });
 
           const hash = createHash("sha256").update(phone).digest();

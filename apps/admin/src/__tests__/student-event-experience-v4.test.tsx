@@ -227,7 +227,7 @@ describe("学员事件驱动档案体验", () => {
     expect(within(editor).queryByLabelText("总课时")).toBeNull();
   });
 
-  it("课程内更正已有教材进度需要原因并同步当前进度，不改变余额或薪资", async () => {
+  it("课程抽屉仅展示教材与进度图，不再展示旧版文字页码更正入口", async () => {
     const data = demoRepository.read();
     const lesson = data.lessons.find((item) => item.status === "已完成");
     if (!lesson) throw new Error("缺少已完成课程");
@@ -246,33 +246,13 @@ describe("学员事件驱动档案体验", () => {
         suggestedLevel: "",
       },
     });
-    const before = structuredClone(demoRepository.read());
     mount(
       "/students",
       <StudentLessonDrawer lessonId={lesson.id} onClose={() => {}} />,
     );
-    await testAct(async () => { fireEvent.click(
-      await screen.findByRole("button", { name: "更正教材进度" }),
-    ); });
-    await testAct(async () => { fireEvent.change(screen.getByLabelText("结束页码／章节"), {
-      target: { value: "p.6" },
-    }); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "保存教材进度" })); });
-    expect(await screen.findByRole("alert")).toBeTruthy();
-    await testAct(async () => { fireEvent.change(screen.getByLabelText("进度更正原因"), {
-      target: { value: "核对课堂记录" },
-    }); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "保存教材进度" })); });
-    await waitFor(() =>
-      expect(
-        demoRepository
-          .read()
-          .reports.find((item) => item.lessonId === lesson.id)?.to,
-      ).toBe("p.6"),
-    );
-    expect(demoRepository.read().students.map((item) => item.balance)).toEqual(
-      before.students.map((item) => item.balance),
-    );
-    expect(demoRepository.read().payroll).toEqual(before.payroll);
+    expect(await screen.findByText("Book")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "更正教材进度" })).toBeNull();
+    expect(screen.queryByLabelText("起始页码／章节")).toBeNull();
+    expect(screen.queryByLabelText("结束页码／章节")).toBeNull();
   });
 });

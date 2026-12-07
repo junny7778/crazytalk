@@ -35,11 +35,13 @@ import {
 import { useDemo } from "@crazytalk/shared/react";
 import {
   accountPasswordHint,
+  maskLoginIdentifier,
   feedbackCategoryPath,
   feedbackCategoryDeletionError,
   scopeLabel,
   isOpsRole,
   isSystemRole,
+  isTeacherAccount,
   permissionGroups,
   permissionLabels,
   type Account,
@@ -155,6 +157,22 @@ export default function Settings() {
   const [handover, setHandover] = useState("");
   const [organizationType, setOrganizationType] = useState<"渠道" | "项目">("渠道");
   const [catalogType, setCatalogType] = useState<CatalogEntry["type"]>("教材");
+  useEffect(() => {
+    const requestedOrg = params.get("org");
+    if (requestedOrg === "渠道" || requestedOrg === "项目") {
+      setOrganizationType(requestedOrg);
+    }
+    const requestedCatalog = params.get("catalog");
+    if (
+      requestedCatalog === "教材" ||
+      requestedCatalog === "反馈分类" ||
+      requestedCatalog === "SO" ||
+      requestedCatalog === "队伍" ||
+      requestedCatalog === "老师标签"
+    ) {
+      setCatalogType(requestedCatalog);
+    }
+  }, [params]);
   const isTeacherTagLibrary = tab === "basics" && catalogType === "老师标签";
   const [entry, setEntry] = useState<CatalogEntry | null>(null);
   const [categoryToDelete, setCategoryToDelete] = useState<CatalogEntry | null>(
@@ -176,7 +194,7 @@ export default function Settings() {
   const [logId, setLogId] = useState("");
   const [deleteRole, setDeleteRole] = useState(false);
   const [deleteName, setDeleteName] = useState("");
-  const chosenRole = data.roles.find((r) => r.id === roleId);
+  const chosenRole = data.roles.find((r) => r.id === roleId && r.id !== "teacher");
   const role = draftRole?.id === roleId ? draftRole : chosenRole;
   useEffect(() => {
     setDraftRole((current) =>
@@ -468,14 +486,18 @@ export default function Settings() {
                   </thead>
                   <tbody>
                     {data.accounts
-                      .filter((a) => `${a.name} ${a.phone}`.includes(query))
+                      .filter(
+                        (a) =>
+                          !isTeacherAccount(a) &&
+                          `${a.name} ${a.phone}`.includes(query),
+                      )
                       .map((a) => (
                         <tr key={a.id}>
                           <td>
                             <strong>{a.name}</strong>
                           </td>
                           <td>
-                            {a.phone.slice(0, 3)}****{a.phone.slice(-4)}
+                            {maskLoginIdentifier(a.phone)}
                           </td>
                           <td>
                             {data.roles.find((r) => r.id === a.roleId)?.name}
@@ -555,7 +577,9 @@ export default function Settings() {
                       </tr>
                     </thead>
                     <tbody>
-                      {data.roles.map((item) => (
+                      {data.roles
+                        .filter((item) => item.id !== "teacher")
+                        .map((item) => (
                         <tr key={item.id} onClick={() => openRole(item.id)}>
                           <td>
                             <button
@@ -1339,7 +1363,9 @@ export default function Settings() {
                   setAccount({ ...account, roleId: value, scope: value === "admin" ? "全部" : "本组" })
                 }
               >
-                {data.roles.map((r) => (
+                {data.roles
+                  .filter((r) => r.id !== "teacher")
+                  .map((r) => (
                   <option key={r.id} value={r.id}>
                     {r.name}
                   </option>

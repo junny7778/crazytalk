@@ -75,7 +75,7 @@ export function FixedPlanCalendar({
   const rowKey = (r: { date: string; time: string }) => `${r.date}/${r.time}`;
   const teachers = data.teachers.filter(
     (t) =>
-      materials.some(c => t.materialIds?.includes(c.id)) && t.status !== "已离职",
+      materials.some(c => t.materialIds?.includes(c.id)) && t.status === "在职" && !t.offboarding,
   );
   const dragged = rows.find((r) => rowKey(r) === dragging && !r.lessonId);
   function targetTeachers(date: string, time: string, source?: Row) {

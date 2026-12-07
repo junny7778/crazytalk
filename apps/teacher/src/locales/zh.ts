@@ -16,6 +16,10 @@ const zh: Record<keyof typeof en, string> = {
   showPassword: "显示密码",
   hidePassword: "隐藏密码",
   accountHelpCaption: "账号问题请联系 TM 或教务",
+  sessionExpiredError: "登录状态已失效，请重新登录",
+  teacherPortalOnlyError: "请使用老师账号登录老师端",
+  adminSessionOnTeacherPortalError:
+    "当前已登录管理后台账号，请使用老师账号登录老师端",
 
   // 底部 5-Tab 导航
   tabToday: "今日",
@@ -212,9 +216,11 @@ const zh: Record<keyof typeof en, string> = {
   profileScheduleTbd: "待排课",
   profileHistoryLabel: "历史记录",
   studentFeedbackShortRule: "不少于 80 词，每周期提交一次",
-  profileFeedbackHistoryTitle: "历史学员反馈明细",
+  profileFeedbackHistoryTitle: "历史学员反馈",
   profileRecentLessonsTitle: "近期课程",
-  profileAllLessonsTitle: "全部近期课程",
+  profileAllLessonsTitle: "全部课程",
+  filterLessonsPast: "历史课程",
+  profileViewLessonLink: "查看课程",
   profileNoRecentLessons: "暂无近期课程记录。",
   profileLevelPrefix: "口语",
   profileExperienceLabel: "外教课经验",
@@ -398,6 +404,13 @@ const zh: Record<keyof typeof en, string> = {
   signOutConfirmTitle: "退出登录？",
   signOutConfirmDesc: "退出后可使用老师账号重新登录。",
   signOutDemoNotice: "演示环境保留本地模拟登录态。",
+  offboardingCardTitle: "离职申请状态",
+  offboardingStatusPendingNotice: "待教务通知学员",
+  offboardingStatusScheduled: "已确认生效 · 待到期",
+  offboardingStatusCompleted: "已正式离职",
+  offboardingEffectiveLabel: "离职生效 / 薪资结算截止",
+  offboardingReasonLabel: "离职原因",
+  offboardingProgressPre: "学员通知进度 ",
 };
 
 export default zh;

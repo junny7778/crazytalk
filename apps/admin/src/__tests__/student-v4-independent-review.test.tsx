@@ -93,9 +93,16 @@ it("student overview explains card details and preserves navigation", async () =
   const headings = screen
     .getAllByRole("heading")
     .map((item) => item.textContent);
-  expect(headings.indexOf("学习特点与偏好")).toBe(
+  expect(headings.indexOf("学生基本信息")).toBeGreaterThan(-1);
+  expect(headings.indexOf("学员问卷与画像")).toBe(
     headings.indexOf("学生基本信息") + 1,
   );
+  expect(headings.indexOf("ClassIn 账号")).toBeGreaterThan(
+    headings.indexOf("学员问卷与画像"),
+  );
+  expect(screen.queryByRole("heading", { name: "学习特点与偏好" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "上课偏好与备注" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: /问卷原答/ })).toBeNull();
   expect(screen.queryByRole("heading", { name: "课中相关" })).toBeNull();
   expect(screen.queryByText("月度上课情况")).toBeNull();
   expect(balance.textContent).toContain("余额状态：已核实");
@@ -105,8 +112,9 @@ it("student overview explains card details and preserves navigation", async () =
   expect(lesson.textContent).toMatch(/\d+月\d+日 \d{2}:\d{2}/);
   expect(lesson.textContent).toContain("本节时长：");
   const progress = screen.getByTitle("查看学习进度");
-  expect(progress.textContent).toContain("当前教材：");
-  expect(progress.textContent).not.toMatch(/p\.\d/);
+  expect(progress.textContent).toContain("当前教材");
+  expect(progress.textContent).toContain("累计已完成：");
+  expect(progress.textContent).not.toMatch(/Unit|p\.\d/i);
   await testAct(async () => {
     fireEvent.click(screen.getByRole("tab", { name: "课程与教材进度" }));
   });
@@ -478,40 +486,13 @@ it("independent final: course report correction through full profile updates par
   await testAct(async () => {
     fireEvent.click(courseButtons[0]);
   });
-  await testAct(async () => {
-    fireEvent.click(
-      await screen.findByRole("button", { name: "更正教材进度" }),
-    );
-  });
-  await testAct(async () => {
-    fireEvent.change(screen.getByLabelText(/结束页码／章节/), {
-      target: { value: "p99" },
-    });
-  });
-  await testAct(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "保存教材进度" }));
-  });
-  expect(await screen.findByRole("alert")).toBeTruthy();
-  expect(
-    demoRepository.read().reports.find((r) => r.lessonId === lesson.id)?.to,
-  ).toBe("p2");
-  await testAct(async () => {
-    fireEvent.change(screen.getByLabelText(/进度更正原因/), {
-      target: { value: "独立最终UI核对" },
-    });
-  });
-  await testAct(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "保存教材进度" }));
-  });
-  await waitFor(() =>
-    expect(
-      demoRepository.read().reports.find((r) => r.lessonId === lesson.id)?.to,
-    ).toBe("p99"),
-  );
+  const drawer = await screen.findByRole("dialog", { name: "课程详情" });
+  expect(within(drawer).getByText("验收教材")).toBeTruthy();
+  expect(within(drawer).queryByRole("button", { name: "更正教材进度" })).toBeNull();
   await testAct(async () => {
     fireEvent.click(screen.getAllByRole("button", { name: "关闭" })[0]);
   });
-  expect(screen.getByTitle("查看学习进度").textContent).toContain("99");
+  expect(screen.getByTitle("查看学习进度").textContent).toContain("当前教材");
   expect(
     demoRepository.read().students.find((s) => s.id === lesson.studentId)
       ?.balance,

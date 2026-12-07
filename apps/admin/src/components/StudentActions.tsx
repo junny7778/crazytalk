@@ -1,7 +1,6 @@
 import { schedulingBookingIssue } from "@crazytalk/shared";
 import { TimePicker } from "@crazytalk/ui";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
-import { formatMaterialProgress } from "@crazytalk/shared";
 import { DatePicker } from "@crazytalk/ui";
 import StudentProfileEditor from "./StudentProfileEditor";
 import { useEffect, useRef, useState } from "react";
@@ -548,7 +547,7 @@ export function StudentActionModal({
               onValueChange={(value) => setTeacher(value)}
             >
               {data.teachers
-                .filter((t) => action === "changeTeacher" ? t.id === student.teacherId || future.some(l => l.teacherId === t.id) || data.slotLocks?.some(l => l.studentId === student.id && l.teacherId === t.id) : t.status !== "已离职")
+                .filter((t) => action === "changeTeacher" ? t.id === student.teacherId || future.some(l => l.teacherId === t.id) || data.slotLocks?.some(l => l.studentId === student.id && l.teacherId === t.id) : t.status === "在职" && !t.offboarding)
                 .map((t) => (
                   <option value={t.id} key={t.id}>
                     {t.name} · {t.so}
@@ -934,10 +933,14 @@ export function StudentQuickView({
               <strong>学习进度</strong>
             </div>
             <p style={{ marginTop: 12 }}>
-              {formatMaterialProgress(
-                summary.progress.material || "未填写教材",
-                summary.progress.unit || "暂无进度",
-              )}
+              {summary.progress.material || "未填写教材"} · 累计已完成{" "}
+              {
+                data.lessons.filter(
+                  (lesson) =>
+                    lesson.studentId === s.id && lesson.status === "已完成",
+                ).length
+              }{" "}
+              节
             </p>
             <small>
               上课老师：

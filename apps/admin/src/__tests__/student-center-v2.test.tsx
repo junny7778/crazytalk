@@ -141,6 +141,49 @@ describe("学员中心确认方案", () => {
     mount("/students/s1?tab=tasks");await screen.findByRole("tab",{name:"概述信息"});
     expect(screen.queryByRole("tab",{name:"待办事项"})).toBeNull();
   });
+  it("停用结果进入对应服务记录，操作日志从更多操作打开，复课后保留历史快照", async () => {
+    const student = demoRepository.read().students[0];
+    demoRepository.execute({
+      type: "student.lifecycle",
+      studentId: student.id,
+      status: "退费",
+      reason: "测试退费",
+    });
+    const refund = demoRepository
+      .read()
+      .events.find(
+        (event) => event.type === "退费" && event.studentId === student.id,
+      );
+    expect(refund?.serviceStopResults?.length).toBeGreaterThan(0);
+    demoRepository.execute({
+      type: "student.lifecycle",
+      studentId: student.id,
+      status: "在读",
+      reason: "测试复课",
+    });
+    expect(demoRepository.read().students[0].serviceStopResults).toEqual([]);
+    expect(
+      demoRepository.read().events.find((event) => event.id === refund?.id)
+        ?.serviceStopResults?.length,
+    ).toBeGreaterThan(0);
+    mount(`/students/${student.id}?tab=tasks`);
+    expect(await screen.findByRole("tab", { name: "概述信息" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "待办事项" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "服务停用进展" })).toBeNull();
+    expect(
+      screen.getByText("更多操作").closest("details")?.hasAttribute("open"),
+    ).toBe(false);
+    await testAct(async () => { fireEvent.click(screen.getByText("更多操作")); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "查看操作记录" })); });
+    expect(screen.getByRole("dialog", { name: "操作记录" })).toBeTruthy();
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "关闭" })); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("tab", { name: "服务跟进" })); });
+    const record = screen.getByText("测试退费").closest("article");
+    if (!record) throw new Error("未找到退费事件");
+    await testAct(async () => { fireEvent.click(within(record).getByRole("button", { name: "查看详情" })); });
+    expect(screen.getByRole("dialog", { name: "退费记录" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "服务停用进展" })).toBeTruthy();
+  });
   it("保留0和未知值，剩余课时未核实不冒充总课时或要求补编号", async () => {
     demoRepository.execute({
       type: "student.import",

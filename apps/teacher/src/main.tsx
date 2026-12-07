@@ -17,6 +17,7 @@ const app = <App />;
 
 const entry = businessMode() ? (
   <BusinessProvider
+    portal="teacher"
     failureScreen={LoadingFailureScreen}
     loadingScreen={<LoadingScreen message="正在加载业务数据…" />}
     loginPage={TeacherLoginPage}

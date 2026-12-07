@@ -23,7 +23,7 @@ import { useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
   addDays,
-  availableMinutesOnDate,
+  availableSlotsOnDate,
   isRegularTime,
 } from "@crazytalk/shared";
 import {
@@ -105,8 +105,9 @@ export default function Dashboard() {
   ];
   const project = projects.includes(selectedProject) ? selectedProject : "全部项目";
   const [trendBy, setTrendBy] = useState("合计");
+  const trendProjects = project !== "全部项目" ? [project] : projects;
   const [group, setGroup] = useState("项目");
-  const [expanded, setExpanded] = useState<string[]>(["K12"]);
+  const [expanded, setExpanded] = useState<string[]>(() => projects.slice(0, 1));
   const [attendanceView, setAttendanceView] = useState("summary");
   const students = data.students.filter(
     (s) =>
@@ -184,7 +185,7 @@ export default function Dashboard() {
         completed: items.filter((l) => l.status === "已完成").length,
         attendance: summary.rate,
         ...Object.fromEntries(
-          ["K12", "14", "乐说"].map((name) => [
+          trendProjects.map((name) => [
             name,
             items.filter(
               (l) =>
@@ -235,11 +236,11 @@ export default function Dashboard() {
         (_, i) => addDays(since, i),
       );
       const open = dates.reduce(
-        (total, date) => total + availableMinutesOnDate(t, date) / 30,
+        (total, date) => total + availableSlotsOnDate(t, date),
         0,
       );
       const evening = dates.reduce(
-        (total, date) => total + availableMinutesOnDate(t, date, 18 * 60) / 30,
+        (total, date) => total + availableSlotsOnDate(t, date, 18 * 60),
         0,
       );
       const eveningBooked = lessons
@@ -327,6 +328,50 @@ export default function Dashboard() {
       permission: "student.view",
     },
   ].filter((reminder) => can(reminder.permission));
+  const onboardingItems = [
+    {
+      key: "org",
+      label: "渠道与项目",
+      ready:
+        allData.catalog.some((c) => c.type === "渠道" && c.enabled) &&
+        allData.catalog.some((c) => c.type === "项目" && c.enabled),
+      allowed: can("org.manage"),
+      path: "/settings?tab=org",
+    },
+    {
+      key: "material",
+      label: "教材目录",
+      ready: allData.catalog.some((c) => c.type === "教材" && c.enabled),
+      allowed: can("basics.manage"),
+      path: "/settings?tab=basics&catalog=教材",
+    },
+    {
+      key: "so",
+      label: "所属 SO",
+      ready: allData.catalog.some((c) => c.type === "SO" && c.enabled),
+      allowed: can("basics.manage"),
+      path: "/settings?tab=basics&catalog=SO",
+    },
+    {
+      key: "team",
+      label: "队伍与组别",
+      ready: allData.catalog.some((c) => c.type === "队伍" && c.enabled),
+      allowed: can("basics.manage"),
+      path: "/settings?tab=basics&catalog=队伍",
+    },
+    {
+      key: "feedback",
+      label: "反馈分类",
+      ready: allData.catalog.some((c) => c.type === "反馈分类" && c.enabled),
+      allowed: can("basics.manage"),
+      path: "/settings?tab=basics&catalog=反馈分类",
+    },
+  ];
+  const needsCoreOnboarding =
+    onboardingItems
+      .filter((item) => ["org", "material", "so"].includes(item.key))
+      .some((item) => !item.ready) &&
+    (can("org.manage") || can("basics.manage"));
   return (
     <div className="stack dashboard-page">
       <header className="dashboard-hero">
@@ -399,6 +444,29 @@ export default function Dashboard() {
       </div>
       {tab === "overview" ? (
         <>
+          {needsCoreOnboarding && (
+            <section aria-label="基础档案初始化引导">
+              <Panel
+                title="基础档案初始化引导"
+                description="新环境尚未完成核心基础档案配置；建议按以下顺序前往「系统设置」补齐渠道、项目、教材与 SO 后再建档排课。"
+              >
+                <div className="row wrap">
+                  {onboardingItems.map((item) => (
+                    <Button
+                      key={item.key}
+                      size="sm"
+                      variant={item.ready ? "secondary" : "primary"}
+                      disabled={!item.allowed}
+                      onClick={() => navigate(item.path)}
+                    >
+                      {item.label}：{item.ready ? "已配置" : "待配置"}
+                      {item.allowed && <ArrowUpRight size={13} />}
+                    </Button>
+                  ))}
+                </div>
+              </Panel>
+            </section>
+          )}
           <section className="grid-4" aria-label="基础数据">
             <StatCard
               variant="dashboard-featured"
@@ -591,7 +659,11 @@ export default function Dashboard() {
                   />
                 }
               >
-                {!inPeriod.length ? <p className="dashboard-empty">{period}暂无已发生的课程记录</p> : <>
+                {!inPeriod.length ? (
+                  <p className="dashboard-empty">{period}暂无已发生的课程记录</p>
+                ) : trendBy === "按项目" && !trendProjects.length ? (
+                  <p className="dashboard-empty">当前筛选范围内暂无项目数据</p>
+                ) : <>
                 <div className="dashboard-chart">
                   <ResponsiveContainer>
                     <ComposedChart
@@ -599,7 +671,10 @@ export default function Dashboard() {
                       margin={{ top: 12, left: 12, right: 16, bottom: 8 }}
                     >
                       <defs>
-                        {[tokens.brand[500], ...tokens.chart.slice(0, 3)].map(
+                        {[
+                          tokens.brand[500],
+                          ...trendProjects.map((_, i) => tokens.chart[i % tokens.chart.length]),
+                        ].map(
                           (color, i) => (
                             <linearGradient
                               key={color + i}
@@ -698,14 +773,14 @@ export default function Dashboard() {
                           />
                         </>
                       ) : (
-                        ["K12", "14", "乐说"].map((name, i) => (
+                        trendProjects.map((name, i) => (
                           <Area
                             isAnimationActive={false}
                             key={name}
                             type="monotone"
                             dataKey={name}
                             name={name}
-                            stroke={tokens.chart[i]}
+                            stroke={tokens.chart[i % tokens.chart.length]}
                             strokeWidth={2}
                             fill={`url(#dashboard-trend-fill-${i + 1})`}
                             dot={false}
@@ -719,7 +794,7 @@ export default function Dashboard() {
                 <div className="chart-legend">
                   {(trendBy === "合计"
                     ? ["应完成课次", "实际完成课次"]
-                    : ["K12", "14", "乐说"]
+                    : trendProjects
                   ).map((name, i) => (
                     <span key={name}>
                       <i
@@ -729,7 +804,7 @@ export default function Dashboard() {
                               ? i === 0
                                 ? tokens.gray[400]
                                 : tokens.brand[500]
-                              : tokens.chart[i],
+                              : tokens.chart[i % tokens.chart.length],
                         }}
                       />
                       {name}
@@ -1051,7 +1126,7 @@ export default function Dashboard() {
               onClick={() => navigate("/schedule")}
               label="已订时段"
               value={booked}
-              note={`空置 ${opened - booked} 个时段`}
+              note={`空置 ${Math.max(0, opened - booked)} 个时段`}
             />
             <StatCard
               variant="dashboard"
@@ -1118,38 +1193,61 @@ export default function Dashboard() {
                   </tr>
                 </thead>
                 <tbody>
-                  {(group === "SO"
-                    ? ["BigBrains", "CleverOaks", "Mellany", "WeTalk"]
-                    : ["K12", "14", "乐说"]
-                  ).map((g) => {
-                    const members =
+                  {(() => {
+                    const soGroups = [
+                      ...new Set([
+                        ...data.catalog
+                          .filter((c) => c.type === "SO" && c.enabled)
+                          .map((c) => c.name),
+                        ...teacherUtil.map((t) => t.so).filter(Boolean),
+                      ]),
+                    ];
+                    const hasUnassignedSo = teacherUtil.some((t) => !t.so);
+                    const groupNames =
                       group === "SO"
-                        ? teacherUtil.filter((t) => t.so === g)
-                        : teacherUtil.filter((t) =>
-                            lessons.some(
-                              (l) =>
-                                l.teacherId === t.id &&
-                                data.students.find((s) => s.id === l.studentId)
-                                  ?.project === g,
-                            ),
-                          );
-                    return (
-                      <GroupRows
-                        key={g}
-                        name={g}
-                        members={members}
-                        expanded={expanded.includes(g)}
-                        onToggle={() =>
-                          setExpanded((s) =>
-                            s.includes(g)
-                              ? s.filter((x) => x !== g)
-                              : [...s, g],
-                          )
-                        }
-                        onTeacher={(id) => navigate(`/teachers/${id}`)}
-                      />
-                    );
-                  })}
+                        ? [...soGroups, ...(hasUnassignedSo ? ["未分配 SO"] : [])]
+                        : trendProjects;
+                    if (!groupNames.length) {
+                      return (
+                        <tr>
+                          <td colSpan={6} className="muted">
+                            当前筛选范围内暂无{group}分组数据
+                          </td>
+                        </tr>
+                      );
+                    }
+                    return groupNames.map((g) => {
+                      const members =
+                        group === "SO"
+                          ? teacherUtil.filter((t) =>
+                              g === "未分配 SO" ? !t.so : t.so === g,
+                            )
+                          : teacherUtil.filter((t) =>
+                              lessons.some(
+                                (l) =>
+                                  l.teacherId === t.id &&
+                                  data.students.find((s) => s.id === l.studentId)
+                                    ?.project === g,
+                              ),
+                            );
+                      return (
+                        <GroupRows
+                          key={g}
+                          name={g}
+                          members={members}
+                          expanded={expanded.includes(g)}
+                          onToggle={() =>
+                            setExpanded((s) =>
+                              s.includes(g)
+                                ? s.filter((x) => x !== g)
+                                : [...s, g],
+                            )
+                          }
+                          onTeacher={(id) => navigate(`/teachers/${id}`)}
+                        />
+                      );
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -1160,7 +1258,7 @@ export default function Dashboard() {
                   老师的开放、已订和空置时段，展开分组查看每位老师的订课率。
                 </p>
                 <p>
-                  每 30 分钟为一个排班时段。订课率 = 已订时段 ÷
+                  每满 30 分钟为一个排班时段。订课率 = 已订时段 ÷
                   开放时段；空置时段 = 开放时段 − 已订时段。
                 </p>
               </DataExplanation>
@@ -1280,7 +1378,7 @@ function GroupRows({
         </td>
         <td>{total}</td>
         <td>{booked}</td>
-        <td>{total - booked}</td>
+        <td>{Math.max(0, total - booked)}</td>
         <td>{total ? Math.round((booked / total) * 100) : 0}%</td>
         <td>{total ? 100 - Math.round((booked / total) * 100) : 0}%</td>
       </tr>
@@ -1298,7 +1396,7 @@ function GroupRows({
             </td>
             <td>{t.open}</td>
             <td>{t.booked}</td>
-            <td>{t.open - t.booked}</td>
+            <td>{Math.max(0, t.open - t.booked)}</td>
             <td>
               <div className="row">
                 <div className="inline-meter">

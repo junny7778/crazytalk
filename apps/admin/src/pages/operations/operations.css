@@ -806,6 +806,25 @@
   min-width: 160px;
   max-width: 340px;
 }
+.teacher-availability-summary {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  line-height: 1.5;
+  min-width: 240px;
+  max-width: 320px;
+}
+.teacher-availability-tooltip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.teacher-availability-tooltip-item {
+  color: var(--ct-gray-700);
+  line-height: 1.6;
+}
 @media (max-width: 1100px) {
   .teacher-attendance-layout {
     grid-template-columns: minmax(0, 1fr);
@@ -1033,15 +1052,28 @@
 .payroll-ledger-scroll { max-height: min(64vh, 640px); overflow: auto; }
 .payroll-ledger table { width: 100%; min-width: 100%; }
 .payroll-ledger th { white-space: nowrap; position: sticky; top: 0; z-index: 1; background: var(--ct-gray-50); }
-.payroll-ledger :is(th, td) { min-width: 7.5rem; padding-inline: 12px; text-align: start; }
+.payroll-ledger :is(th, td) { padding-inline: 7px; text-align: start; font-size: 13px; }
 .payroll-ledger td { vertical-align: middle; white-space: nowrap; }
-.payroll-ledger :is(.payroll-basis, .payroll-students) { white-space: normal; overflow-wrap: anywhere; }
-.payroll-ledger .payroll-students { min-width: 7.5rem; max-width: 195px; }
-.payroll-ledger .payroll-basis { min-width: 145px; max-width: 300px; }
-.payroll-ledger .payroll-class-time, .payroll-ledger .payroll-entry-actions { white-space: nowrap; }
+.payroll-ledger .payroll-date { white-space: nowrap; }
+.payroll-ledger .payroll-class-time { white-space: normal; min-width: 56px; max-width: 88px; line-height: 1.35; }
+.payroll-ledger .payroll-students { white-space: normal; overflow-wrap: anywhere; min-width: 60px; max-width: 108px; }
+.payroll-ledger .payroll-basis { white-space: normal; overflow-wrap: anywhere; min-width: 112px; max-width: 200px; }
+.payroll-ledger :is(.payroll-item, .payroll-qty, .payroll-ratio, .payroll-source, .payroll-state, .payroll-amount, .payroll-entry-actions) { white-space: nowrap; }
 .payroll-entry-actions > :is(a, button) { display: block; width: fit-content; }
 .payroll-entry-actions > * + * { margin-top: 4px; }
 .payroll-ledger .payroll-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.payroll-locked-rate { display: inline-flex; align-items: center; gap: 4px; }
+.payroll-locked-tag {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.4;
+  background: var(--ct-info-bg);
+  color: var(--ct-info);
+  cursor: help;
+}
+.payroll-locked-rate-notice { margin-bottom: 12px; font-size: 13px; }
 .payroll-debit { color: var(--ct-danger); }
 .payroll-credit { color: var(--ct-success); }
 .payroll-zero { color: var(--ct-gray-400); }

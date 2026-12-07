@@ -173,20 +173,147 @@
 .sc-current-progress strong {
   margin-top: 8px;
 }
-.sc-progress-list article {
-  padding: 16px 0;
+.sc-feedback-count {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.sc-feedback-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.sc-feedback-card {
+  background: var(--ct-white);
+  border: 1px solid var(--ct-gray-200);
+  border-radius: 12px;
+  overflow: hidden;
+  transition: border-color 150ms ease;
+}
+.sc-feedback-card:hover {
+  border-color: var(--ct-gray-300);
+}
+.sc-feedback-card.is-latest {
+  border-left: 3px solid var(--ct-brand-500);
+}
+.sc-feedback-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+  background: var(--ct-gray-50);
   border-bottom: 1px solid var(--ct-gray-200);
 }
-.sc-progress-list article:first-child {
-  padding-top: 0;
+.sc-feedback-card-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
-.sc-progress-list article:last-child {
-  border-bottom: 0;
-  padding-bottom: 0;
+.sc-feedback-period-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
-.sc-progress-list p {
+.sc-feedback-period-zh {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ct-gray-900);
+  line-height: 20px;
+}
+.sc-feedback-period-en {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ct-gray-500);
+  line-height: 18px;
+}
+.sc-feedback-latest-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  background: var(--ct-brand-50);
+  color: var(--ct-brand-800);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+.sc-feedback-tutor-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ct-gray-500);
+  line-height: 18px;
+}
+.sc-feedback-dot {
+  color: var(--ct-gray-300);
+}
+.sc-feedback-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.sc-feedback-words {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sc-feedback-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sc-feedback-copy-btn.is-copied {
+  background: var(--ct-success-bg);
+  border-color: var(--ct-success);
+  color: var(--ct-success);
+}
+.sc-feedback-card-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sc-feedback-para {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--ct-gray-700);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.sc-feedback-para-label {
+  font-weight: 600;
+  color: var(--ct-gray-900);
+}
+.sc-feedback-para-text {
+  color: var(--ct-gray-700);
+}
+.sc-feedback-card-foot {
+  padding: 10px 20px 12px;
+  border-top: 1px solid var(--ct-gray-100);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+}
+.sc-feedback-submitted {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+  font-variant-numeric: tabular-nums;
+}
+.sc-feedback-more {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
 }
 .sc-facts {
   display: grid;
@@ -347,27 +474,152 @@
 .sc-month-details {
   margin-top: 16px;
 }
-.sc-progress-heading {
-  font-size: 14px;
-  font-weight: 400;
-  margin: 0 0 12px;
+.sc-progress-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
 }
-.sc-progress-summary {
+.sc-progress-card {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding-bottom: 20px;
-  margin-bottom: 20px;
+  border: 1px solid var(--ct-gray-200);
+  border-radius: 12px;
+  background: var(--ct-white);
+  overflow: hidden;
+  min-width: 0;
+}
+.sc-progress-cover {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  background: var(--ct-gray-50);
   border-bottom: 1px solid var(--ct-gray-200);
+  overflow: hidden;
 }
-.sc-progress-summary > strong {
-  font-size: 20px;
-  font-weight: 500;
-  overflow-wrap: anywhere;
+.sc-progress-latest-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 1;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--ct-brand-600);
+  color: var(--ct-white);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  pointer-events: none;
 }
-.sc-progress-summary p {
+.sc-progress-thumb-btn {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+}
+.sc-progress-thumb-btn img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.sc-progress-placeholder {
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--ct-gray-400);
+  font-size: 12px;
+  text-align: center;
+}
+.sc-progress-card-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  min-width: 0;
+}
+.sc-progress-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+.sc-progress-card-head strong {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.sc-progress-teacher {
+  color: var(--ct-gray-500);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-progress-material {
   margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ct-gray-900);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-progress-comment {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ct-gray-600, var(--ct-gray-500));
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.sc-progress-card-foot {
+  margin-top: auto;
+  padding-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sc-progress-card-foot small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sc-progress-more {
+  margin-top: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+@media (max-width: 1180px) {
+  .sc-progress-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .sc-progress-grid {
+    grid-template-columns: 1fr;
+  }
+  .sc-feedback-card-head {
+    padding: 12px 14px;
+  }
+  .sc-feedback-card-body {
+    padding: 14px;
+  }
+  .sc-feedback-card-foot {
+    padding: 10px 14px 12px;
+  }
 }
 @media (max-width: 600px) {
   .sc-month-metrics {

@@ -1,4 +1,4 @@
-import { matchingSurveyAnswers, studentSurveyPrefill } from "./studentSurvey";
+import { matchingSurveyAnswers, migrateStudentLevels, normalizeStudentLevel, studentLevelOption, studentSurveyDetails, studentSurveyPrefill } from "./studentSurvey";
 import { studentSchema } from "./model";
 import { recommendedTags } from "./teacherMatch";
 
@@ -133,4 +133,35 @@ it("旧档的问卷字段可读，教务保存后问卷读取最新值并保留�
   });
   expect(updated.surveyOriginal).toEqual(original);
   expect(updated.surveySubmittedAt).toBe(student.surveySubmittedAt);
+});
+
+it("统一学员等级为 L1/L2/L3，年龄分组为空时兜底读取历史年龄分组文本", () => {
+  expect(normalizeStudentLevel("l1")).toBe("L1");
+  expect(normalizeStudentLevel("L2(基础)能日常简单交流")).toBe("L2");
+  for (const legacy of ["A1", "A2", "Pre-A1", "B1", "L0(零基础)", "L4(中高级)", "L10", "待评估", ""]) {
+    expect(normalizeStudentLevel(legacy)).toBe("");
+  }
+  expect(studentLevelOption("L1")).toBe("L1(入门)能自我介绍能说简单句子");
+  expect(studentLevelOption("A2")).toBe("");
+
+  const data = createSeed();
+  expect(data.students.every((s) => ["L1", "L2", "L3"].includes(s.level))).toBe(true);
+  data.students[0].level = "L1(入门)能自我介绍能说简单句子";
+  data.students[1].level = "Pre-A1";
+  data.students[2].level = "待评估";
+  expect(migrateStudentLevels(data)).toBe(true);
+  expect(data.students[0].level).toBe("L1");
+  expect(data.students[1].level).toBe("");
+  expect(data.students[2].level).toBe("");
+  expect(migrateStudentLevels(data)).toBe(false);
+
+  const ageFallback = {
+    ...data.students[0],
+    age: null,
+    ageGroup: "" as const,
+    ageText: "少儿(6-9岁)",
+    surveyOriginal: matchingSurveyAnswers.parse({ ...matching, ageGroup: "幼儿 (3-5岁)" }),
+  };
+  expect(studentSurveyDetails(ageFallback).ageGroup).toBe("少儿(6-9岁)");
+  expect(studentSurveyDetails({ ...ageFallback, ageText: "/" }).ageGroup).toBe("");
 });

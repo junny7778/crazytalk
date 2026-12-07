@@ -1,6 +1,6 @@
 import { halfMonthCommand } from "./halfMonthPayrollSchema";
 import { z } from "zod";
-import { accountPasswordSchema } from "./accountPassword";
+import { accountPasswordSchema, teacherLoginSchema } from "./accountPassword";
 import {
   studentSchema,
   studentProfileSchema,
@@ -394,7 +394,36 @@ export const commandSchema = z.discriminatedUnion("type", [
     type: z.literal("teacher.offboard"),
     teacherId: id,
     reason: id,
+    effectiveDate: z.string().date().optional(),
     payrollEndDate: z.string().date().optional(),
+  }),
+  z.object({
+    type: z.literal("teacher.offboard.notifyStudent"),
+    teacherId: id,
+    studentId: id,
+    notified: z.boolean(),
+  }),
+  z.object({
+    type: z.literal("teacher.offboard.update"),
+    teacherId: id,
+    effectiveDate: z.string().date(),
+    reason: text.optional(),
+  }),
+  z.object({
+    type: z.literal("teacher.offboard.cancel"),
+    teacherId: id,
+    reason: text.optional(),
+  }),
+  z.object({
+    type: z.literal("teacher.account.create"),
+    teacherId: id,
+    login: teacherLoginSchema,
+    initialPassword: accountPasswordSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("teacher.account.status"),
+    teacherId: id,
+    enabled: z.boolean(),
   }),
   z.object({ type: z.literal("role.save"), role: roleSchema }),
   z.object({ type: z.literal("role.delete"), id }),

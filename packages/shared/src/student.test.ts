@@ -435,4 +435,45 @@ describe("student digital profiles", () => {
     vi.unstubAllGlobals();
     demoRepository.refresh();
   });
+  it("enforces L1-L3 on student write commands while normalizing imports and surveys", () => {
+    const base = createSeed();
+    const s = base.students[0];
+    expect(() =>
+      transition(base, { type: "student.create", student: { ...emptyStudentProfile(), name: "旧等级", chineseName: "旧等级", level: "A2" } }),
+    ).toThrow("L1、L2、L3");
+    const created = transition(base, {
+      type: "student.create",
+      student: { ...emptyStudentProfile(), name: "新等级", chineseName: "新等级", level: "L2(基础)能日常简单交流" },
+    }).data.students[0];
+    expect(created.level).toBe("L2");
+
+    expect(() =>
+      transition(base, { type: "student.details.update", id: s.id, patch: { level: "Pre-A1" }, expected: { level: s.level } }),
+    ).toThrow("L1、L2、L3");
+    expect(() =>
+      transition(base, { type: "student.edit", id: s.id, patch: { level: "B1" } }),
+    ).toThrow("L1、L2、L3");
+    expect(() =>
+      transition(base, { type: "student.profile", id: s.id, profile: { ...s, level: "待评估" } }),
+    ).toThrow("L1、L2、L3");
+
+    const imported = transition(base, {
+      type: "student.import",
+      mode: "skip",
+      students: [
+        { ...profile(), name: "导入归一化", chineseName: "导入归一化", level: "L1(入门)能自我介绍能说简单句子" },
+        { ...profile(), name: "导入旧等级", chineseName: "导入旧等级", level: "L0(零基础)" },
+      ],
+    }).data;
+    expect(imported.students.find((item) => item.name === "导入归一化")?.level).toBe("L1");
+    expect(imported.students.find((item) => item.name === "导入旧等级")?.level).toBe("");
+
+    const issued = transition(base, { type: "survey.issue", id: s.id }).data;
+    const submitted = transition(issued, {
+      type: "survey.submit",
+      token: issued.students[0].surveyToken!,
+      answers: { age: 8, level: "L0", personality: "内向", interests: "画画", experience: "无", material: "", times: "", needs: "" },
+    }).data;
+    expect(submitted.students[0].level).toBe("");
+  });
 });

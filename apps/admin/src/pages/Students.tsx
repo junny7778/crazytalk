@@ -2,7 +2,6 @@ import {rosterValues,rosterHeaders} from "../lib/customerRoster";
 import { OrganizationFilters } from "../components/OrganizationFilters";
 import {studentOrganization, organizationView} from "@crazytalk/shared";
 import ListPagination from "../components/ListPagination";
-import { formatStudentProgress } from "@crazytalk/shared";
 import DataTransferButton from "../components/DataTransferButton";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -70,8 +69,6 @@ const studentColumnOrder = [
   "material",
   "scheduleText",
   "frequencyText",
-  "originalPlanned",
-  "originalActual",
   "firstLessonDate",
   "age",
   "gender",
@@ -161,7 +158,7 @@ export default function Students() {
       ["balance", true],
       ["surveyStatus", true],
       ["owner", true],
-      ["unit", false],
+      ["level", false],
     ]),
   );
   const [creditStudentId, setCreditStudentId] = useState<string | null>(null);
@@ -426,10 +423,14 @@ export default function Students() {
       { id:"group", header:"所属组别", accessorFn: s => studentOrganization(data.accounts,s.owner,s.roster,s.ownerAccountId).group },
       { accessorKey: "owner", header: "负责教务" },
       {
-        id: "unit",
-        header: "当前教材页码",
-        accessorFn: (student) =>
-          formatStudentProgress(summaries.get(student.id)?.progress.unit || ""),
+        id: "level",
+        header: "口语基础",
+        enableSorting: true,
+        accessorFn: (s) => studentFieldValue(s, "level") || "",
+        cell: ({ getValue }) => {
+          const value = getValue<string>();
+          return value || <span className="muted">未填写</span>;
+        },
       },
       {
         id: "actions",

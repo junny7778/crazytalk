@@ -89,20 +89,17 @@
   color: var(--ct-gray-500);
   margin-top: 6px;
 }
-.student-history,
 .student-processing {
   background: var(--ct-white);
   border: 1px solid var(--ct-gray-200);
   border-radius: 14px;
   padding: 18px 24px;
 }
-.student-history > summary,
 .student-processing > summary {
   cursor: pointer;
   font-weight: 500;
   font-size: 14px;
 }
-.student-history[open] > summary,
 .student-processing[open] > summary {
   margin-bottom: 20px;
 }
@@ -350,9 +347,6 @@
 }
 .student-service-status small {
   color: var(--ct-gray-500);
-}
-.student-history-content {
-  padding-top: 16px;
 }
 
 .student-name-status {

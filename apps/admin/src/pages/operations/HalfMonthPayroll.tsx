@@ -50,6 +50,7 @@ import {
   SearchInput,
   StatCard,
   Tabs,
+  Tooltip,
 } from "@crazytalk/ui";
 import { exportCsv, money, tone, useBusinessAction } from "./common";
 import DataTransferButton from "../../components/DataTransferButton";
@@ -1441,13 +1442,19 @@ const ledgerColumns = [
 ] as const;
 type LedgerColumn = (typeof ledgerColumns)[number];
 const ledgerColumnClass: Partial<Record<LedgerColumn, string>> = {
+  计薪日期: "payroll-date",
   上课时间: "payroll-class-time",
   学员: "payroll-students",
-  计算说明: "payroll-basis",
-  老师金额: "payroll-amount",
-  "SO 金额": "payroll-amount",
+  计薪项目: "payroll-item",
+  计薪数量: "payroll-qty",
   老师单价: "payroll-amount",
   "SO 单价": "payroll-amount",
+  计薪比例: "payroll-ratio",
+  老师金额: "payroll-amount",
+  "SO 金额": "payroll-amount",
+  计算说明: "payroll-basis",
+  来源: "payroll-source",
+  明细状态: "payroll-state",
 };
 const ledgerTitles: Record<string, string> = {
   "NP 正常完课": "完课底薪",
@@ -2031,6 +2038,25 @@ function Statement({
     (val > 0 ? "+" : val < 0 ? "-" : "") + money(Math.abs(val));
   const closingReached = operationsNow() >= Date.parse(lastDate + "T00:00:00+08:00");
   const statusTone = status === "已确认" ? "success" : "warning";
+  const teacherObj = data.teachers.find((t) => t.id === teacherId);
+  const isLockedTeacherRate = (row: PayEntry | undefined, lesson: DemoState["lessons"][number] | undefined) => {
+    if (row?.teacherUnitPrice === undefined || statement.teacherRate <= 0) return false;
+    if (row.quantityUnit === "课时" && row.teacherUnitPrice !== statement.teacherRate) return true;
+    if (row.key.startsWith("complaint:") && lesson) {
+      const lockedRate =
+        data.lessonPayBasis?.[lesson.id]?.teacherRate ??
+        teacherObj?.payRateHistory?.find((h) => lesson.date < h.until)?.rate;
+      return lockedRate !== undefined && lockedRate !== statement.teacherRate;
+    }
+    return false;
+  };
+  const isLockedOfficeRate = (row: PayEntry | undefined) =>
+    row?.officeUnitPrice !== undefined &&
+    statement.officeRate !== undefined &&
+    row.officeUnitPrice !== statement.officeRate;
+  const hasLockedRateDiff = ledger.some(
+    (line) => isLockedTeacherRate(line.row, line.lesson) || isLockedOfficeRate(line.row),
+  );
   const renderLedgerRow = ({ key, date, row, lesson, note, state }: LedgerLine) => {
     const source = ledgerSource(row, teacherId, can);
     const lessonPath =
@@ -2083,13 +2109,35 @@ function Statement({
       课程时长: lesson ? lesson.duration + " 分钟" : "—",
       课程状态: lesson?.status || "—",
       老师单价:
-        row?.teacherUnitPrice !== undefined
-          ? money(row.teacherUnitPrice)
-          : "—",
+        row?.teacherUnitPrice !== undefined ? (
+          isLockedTeacherRate(row, lesson) ? (
+            <span className="payroll-locked-rate">
+              <span>{money(row.teacherUnitPrice)}</span>
+              <Tooltip content={`按课程确认/发生时锁定单价计薪，当前现行老师单价为 ${money(statement.teacherRate)}/课时`}>
+                <span className="payroll-locked-tag" tabIndex={0}>锁定价</span>
+              </Tooltip>
+            </span>
+          ) : (
+            money(row.teacherUnitPrice)
+          )
+        ) : (
+          "—"
+        ),
       "SO 单价":
-        row?.officeUnitPrice !== undefined
-          ? money(row.officeUnitPrice)
-          : "—",
+        row?.officeUnitPrice !== undefined ? (
+          isLockedOfficeRate(row) ? (
+            <span className="payroll-locked-rate">
+              <span>{money(row.officeUnitPrice)}</span>
+              <Tooltip content={`按课程确认/发生时锁定单价计薪，当前现行 SO 单价为 ${money(statement.officeRate!)}/课时`}>
+                <span className="payroll-locked-tag" tabIndex={0}>锁定价</span>
+              </Tooltip>
+            </span>
+          ) : (
+            money(row.officeUnitPrice)
+          )
+        ) : (
+          "—"
+        ),
       计薪比例:
         row?.payRatio !== undefined ? roundPay(row.payRatio * 100) + "%" : "—",
       计算说明: basis || "—",
@@ -2406,6 +2454,11 @@ function Statement({
         )}
         {status !== "待确认" && (
           <p>课程资料来自当前上课记录，金额取自已确认工资单。</p>
+        )}
+        {hasLockedRateDiff && (
+          <div className="notice notice-info payroll-locked-rate-notice">
+            部分明细按课程确认或发生时锁定的历史单价计薪，与页头现行单价不同，已在单价旁标示「锁定价」。
+          </div>
         )}
         {!hasCourses && <p>本期没有可查看的上课记录。</p>}
         <div

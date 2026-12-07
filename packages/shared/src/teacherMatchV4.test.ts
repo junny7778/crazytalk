@@ -59,11 +59,36 @@ it("自动提交复核风险，手动可排但重复占用被拦截",()=>{
 
 it("没有具体年龄时使用现有问卷年龄分组，具体年龄可覆盖旧分组",()=>{
  const s=bindSchedulingStaff(createSeed()).students[0];
- for(const [ageText,id] of [["幼儿 (3-5岁)","tt-38"],["少儿(6-9岁)","tt-39"],["大童 (10-12岁+)","tt-40"]]) {
-  expect(studentMatchProfile({...s,age:null,ageText,level:"L2"}).primary).toContain(id);
+ for(const [ageText,id] of [["幼儿 (3-5岁)","tt-38"],["少儿(6-9岁)","tt-39"],["大童 (10-12岁+)","tt-40"]] as const) {
+  expect(studentMatchProfile({...s,age:null,ageGroup:"",ageText,level:"L2"}).primary).toContain(id);
  }
- const p=studentMatchProfile({...s,age:7,ageText:"幼儿 (3-5岁)",level:"L2"});
+ const p=studentMatchProfile({...s,age:7,ageGroup:"",ageText:"幼儿 (3-5岁)",level:"L2"});
  expect(p.primary).toContain("tt-39");expect(p.primary).not.toContain("tt-38");
+});
+it("年龄与年龄段冲突时优先使用问卷与画像的年龄段，其次再使用具体年龄与历史年龄文本",()=>{
+ const s=bindSchedulingStaff(createSeed()).students[0];
+ for(const [age,ageGroup,expectedId,notId] of [
+  [7,"幼儿 (3-5岁)","tt-38","tt-39"],
+  [4,"大童 (10-12岁+)","tt-40","tt-38"],
+  [2,"少儿(6-9岁)","tt-39",""],
+ ] as const) {
+  const p=studentMatchProfile({...s,age,ageGroup,ageText:"",level:"L2",personality:"",interests:""});
+  expect(p.primary).toContain(expectedId);
+  if(notId) expect(p.primary).not.toContain(notId);
+ }
+});
+it("年龄与基础拆开匹配，并兼容完整L1-L3选项与0基础拦截",()=>{
+ const d=bindSchedulingStaff(createSeed()), s=d.students[0], t=d.teachers[0];
+ const ageOnly=studentMatchProfile({...s,age:7,ageGroup:"",ageText:"",level:"",personality:"",interests:""});
+ expect(ageOnly.primary).toEqual(["tt-39"]);
+ expect(ageOnly.secondary).toEqual([]);
+ expect(ageOnly.missingInfo).toEqual(expect.arrayContaining(["L1–L3基础","性格","兴趣"]));
+ const levelOnly=studentMatchProfile({...s,age:null,ageGroup:"",ageText:"",level:"L1(入门)能自我介绍能说简单句子",personality:"",interests:""});
+ expect(levelOnly.primary).toEqual(["tt-41"]);
+ expect(levelOnly.secondary).toEqual([]);
+ expect(levelOnly.missingInfo).toEqual(expect.arrayContaining(["年龄分组","性格","兴趣"]));
+ t.tags=["tt-42"];
+ expect(teacherFit(d,{...s,level:"L1(入门)能自我介绍能说简单句子"},t).blocked).toHaveLength(1);
 });
 it("暂停接新认可既有课节关系，不将仅取消的课程视为授课关系",()=>{
  const d=bindSchedulingStaff(createSeed()),s=d.students[0],t=d.teachers[0],lesson=d.lessons[0];

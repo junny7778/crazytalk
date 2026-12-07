@@ -1009,6 +1009,8 @@
   line-height: 1.2;
   letter-spacing: -1px;
   margin: 16px 0 12px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
 .dashboard-stat .stat-value em {
   font-size: 13px;

@@ -1,4 +1,5 @@
 export { TimePicker } from "./TimePicker";
+export { Tooltip } from "./Tooltip";
 import { Select } from "./Select";
 import { DatePicker } from "./DatePicker";
 export { LoadingFailureScreen, LoadingScreen } from "./LoadingScreen";
@@ -221,12 +222,14 @@ export function Field({
   required,
   error,
   hint,
+  action,
   children,
 }: {
   label: string;
   required?: boolean;
   error?: string;
   hint?: string;
+  action?: ReactNode;
   children: ReactNode;
 }) {
   const fieldId = React.useId();
@@ -256,12 +259,22 @@ export function Field({
       return node;
     });
   }
+  const fieldLabel = (
+    <label htmlFor={fieldId}>
+      {label}
+      {required && <b className="danger"> *</b>}
+    </label>
+  );
   return (
     <div className={`field ${error ? "field-error" : ""}`}>
-      <label htmlFor={fieldId}>
-        {label}
-        {required && <b className="danger"> *</b>}
-      </label>
+      {action ? (
+        <div className="field-header">
+          {fieldLabel}
+          {action}
+        </div>
+      ) : (
+        fieldLabel
+      )}
       {annotate(children)}
       {error ? (
         <small className="danger" role="alert">

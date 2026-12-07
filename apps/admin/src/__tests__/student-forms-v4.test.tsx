@@ -9,12 +9,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider, useDemo } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
 import { emptyStudentProfile, matchingSurveyAnswers, matchingSurveyOptions } from "@crazytalk/shared";
 import { demoRepository } from "../../../../packages/shared/src/repository";
+import StudentDetail from "../pages/StudentDetail";
 import StudentProfileEditor from "../components/StudentProfileEditor";
 import StudentHistoryEditor from "../components/StudentHistoryEditor";
 import {
@@ -308,4 +309,126 @@ it("受限编辑读取脱敏手机号，修改姓名不覆盖真实手机号", a
   await testAct(async () => { fireEvent.change(screen.getByLabelText("学生中文名"), { target: { value: "脱敏资料编辑验证" } }); });
   await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "保存学员资料" })); });
   expect(demoRepository.read().students.find(student => student.id === original.id)).toMatchObject({ chineseName: "脱敏资料编辑验证", phone: original.phone });
+});
+
+it("概述信息首卡展示学生基本信息，紧随其后在学员问卷与画像统一展示实时生效字段，支持只读查看", async () => {
+  const base = demoRepository.read().students[0];
+  const original = matchingSurveyAnswers.parse({
+    chineseName: base.chineseName,
+    gender: "女",
+    ageGroup: "幼儿 (3-5岁)",
+    level: matchingSurveyOptions.level[0],
+    personality: matchingSurveyOptions.personality[0],
+    interests: ["唱歌"],
+    membership: "1-2个月",
+    listening: "200小时内",
+    experience: "有",
+    times: "上午（9:00-12:00）",
+    needs: "家长旧备注",
+  });
+  base.surveyToken = "survey-sync-token";
+  base.surveyOriginal = original;
+  base.surveySubmittedAt = "2026-11-16T02:10:00.000Z";
+  base.age = 7;
+  base.ageGroup = "少儿(6-9岁)";
+  base.level = "L1";
+  base.membershipDuration = "1-2个月";
+  base.listeningHours = "200小时内";
+  base.preferredLessonTime = "上午（9:00-12:00）";
+  base.preferences = "喜欢耐心外教";
+  base.learningNotes = "家长旧备注";
+
+  const detailView = render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <DemoProvider>
+        <ToastProvider>
+          <MemoryRouter initialEntries={[`/students/${base.id}`]}>
+            <Routes>
+              <Route path="/students/:id" element={<StudentDetail />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
+      </DemoProvider>
+    </QueryClientProvider>,
+  );
+
+  const basicHeading = await screen.findByRole("heading", { name: "学生基本信息" });
+  const surveyHeading = screen.getByRole("heading", { name: "学员问卷与画像" });
+  const classInHeading = screen.getByRole("heading", { name: "ClassIn 账号" });
+  const basicPanel = basicHeading.closest("section")!;
+  const surveyPanel = surveyHeading.closest("section")!;
+
+  expect(basicHeading.compareDocumentPosition(surveyHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(surveyHeading.compareDocumentPosition(classInHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "学习特点与偏好" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "上课偏好与备注" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: /问卷原答/ })).toBeNull();
+
+  // 学生基本信息不重复展示年龄段；学员问卷与画像不重复展示中文名/性别，也不出现“问卷原答”中的旧快照
+  expect(within(basicPanel).queryByText("年龄段")).toBeNull();
+  expect(within(surveyPanel).queryByText("学员中文名")).toBeNull();
+  expect(within(surveyPanel).queryByText("学员性别")).toBeNull();
+  for (const label of [
+    "年龄段",
+    "口语基础",
+    "小孩性格",
+    "兴趣爱好",
+    "加入体系时长",
+    "听力输入总时长",
+    "外教上课经验",
+    "预选上课时段",
+    "喜欢的老师类型",
+    "其他备注",
+  ]) {
+    expect(within(surveyPanel).getByText(label)).toBeTruthy();
+  }
+  expect(within(surveyPanel).getByText("喜欢耐心外教")).toBeTruthy();
+
+  // 教务通过编辑资料修改后，同一份展示区实时反映最新生效值（不受 surveyOriginal 旧快照影响）
+  await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "编辑资料" })); });
+  await choose("口语基础", matchingSurveyOptions.level[1]);
+  await choose("加入体系时长", "6个月以上");
+  await choose("预选上课时段", "晚上（18:00-21:00）");
+  await change("喜欢的老师类型", "语速适中且会拓展");
+  await change("其他备注", "教务已同步更新");
+  await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "保存学员资料" })); });
+
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "编辑学员资料" })).toBeNull());
+  expect(within(surveyPanel).getByText("L2")).toBeTruthy();
+  expect(within(surveyPanel).getByText("6个月以上")).toBeTruthy();
+  expect(within(surveyPanel).getByText("晚上（18:00-21:00）")).toBeTruthy();
+  expect(within(surveyPanel).getByText("语速适中且会拓展")).toBeTruthy();
+  expect(within(surveyPanel).getByText("教务已同步更新")).toBeTruthy();
+  expect(within(surveyPanel).queryByText("家长旧备注")).toBeNull();
+  detailView.unmount();
+
+  // 只读权限账号仍可见「学员问卷与画像」与 10 项实时字段，但不显示链接操作按钮与专属问卷链接
+  demoRepository.read().accounts.push({ id: "viewer-account", name: "只读观察员", phone: "", roleId: "viewer-only", enabled: true, scope: "全部" });
+  demoRepository.read().roles.push({ id: "viewer-only", name: "只读观察员", description: "只读验证", permissions: ["student.view"], scope: "全部" });
+  function ViewerDetail() {
+    const { roleId, setRole } = useDemo();
+    return roleId === "viewer-only"
+      ? <StudentDetail />
+      : <button onClick={() => setRole("viewer-only", false, "viewer-account")}>切换只读身份</button>;
+  }
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <DemoProvider>
+        <ToastProvider>
+          <MemoryRouter initialEntries={[`/students/${base.id}`]}>
+            <Routes>
+              <Route path="/students/:id" element={<ViewerDetail />} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
+      </DemoProvider>
+    </QueryClientProvider>,
+  );
+  await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "切换只读身份" })); });
+  const readonlySurvey = await screen.findByRole("heading", { name: "学员问卷与画像" });
+  const readonlyPanel = readonlySurvey.closest("section")!;
+  expect(within(readonlyPanel).getByText("教务已同步更新")).toBeTruthy();
+  expect(within(readonlyPanel).getByText("语速适中且会拓展")).toBeTruthy();
+  expect(within(readonlyPanel).queryByText("专属问卷")).toBeNull();
+  expect(within(readonlyPanel).queryByRole("button", { name: /允许修改|生成专属链接/ })).toBeNull();
 });

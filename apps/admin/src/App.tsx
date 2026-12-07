@@ -1,4 +1,4 @@
-import { operationsNow } from "@crazytalk/shared";
+import { formatBeijingDateTime, isTeacherAccount, operationsNow } from "@crazytalk/shared";
 import { lessonRecordStatus } from "./lib/lessonStatus";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
 import { useSurveyPrefill } from "./lib/surveyPrefill";
@@ -177,6 +177,22 @@ export default function App() {
   const feedbackCount = data.feedback.filter(
     (f) => f.status !== "已完成",
   ).length;
+  const currentAccount = accountId
+    ? data.accounts.find((a) => a.id === accountId)
+    : undefined;
+  const teacherTasks = data.tasks.filter(
+    (t) =>
+      t.sourceType === "teacher" &&
+      t.status === "待处理" &&
+      !(roleId === "tm" && t.sourceId?.startsWith("offboard-notice:")) &&
+      (roleId === "admin" ||
+        roleId === "ops_lead" ||
+        !accountId ||
+        (t.ownerAccountId
+          ? t.ownerAccountId === accountId
+          : t.owner === currentAccount?.name) ||
+        (!t.ownerAccountId && t.owner === "待分配")),
+  );
   const missedCheckIns = (data.teacherCheckIns ?? []).filter(
     (item) =>
       item.status === "missed" &&
@@ -347,7 +363,7 @@ export default function App() {
                 onClick={() => setNotifications(true)}
               >
                 <Bell size={18} />
-                {(missedCheckIns.length > 0 || data.lessons.some(hasSyncIssue) || data.lessons.some(l => l.attendanceMessages?.老师 || l.attendanceMessages?.学员)) && <i />}
+                {(missedCheckIns.length > 0 || teacherTasks.length > 0 || data.lessons.some(hasSyncIssue) || data.lessons.some(l => l.attendanceMessages?.老师 || l.attendanceMessages?.学员)) && <i />}
               </button>
             )}
             {!isSettings && settingVisible && (
@@ -380,7 +396,7 @@ export default function App() {
                 <div className="dropdown user-dropdown">
                   <button onClick={() => { setUserMenu(false); setPasswordOpen(true); }}>修改密码</button>
                   {!businessMode() && <><small>切换角色</small>
-                  {data.roles.map((r) => (
+                  {data.roles.filter((r) => r.id !== "teacher").map((r) => (
                     <button
                       key={r.id}
                       onClick={() => {
@@ -397,7 +413,7 @@ export default function App() {
                     </button>
                   ))}
                   <small>切换团队账号</small>
-                  {data.accounts.filter(a => a.enabled).map(a => <button key={a.id} onClick={() => {
+                  {data.accounts.filter(a => a.enabled && !isTeacherAccount(a)).map(a => <button key={a.id} onClick={() => {
                     setRole(a.roleId, false, a.id); setUserMenu(false);
                     navigate(nav.find(n => data.roles.find(r => r.id === a.roleId)?.permissions.includes(n.permission))?.path || "/");
                   }}>{a.name} · {a.scope}</button>)}
@@ -628,7 +644,7 @@ export default function App() {
                 </p>
                 {chk.alertSentAt && (
                   <small className="muted">
-                    提醒时间：{chk.alertSentAt.slice(0, 16).replace("T", " ")}
+                    提醒时间：{formatBeijingDateTime(chk.alertSentAt).slice(0, 16)}
                   </small>
                 )}
                 <div className="row" style={{ marginTop: 8 }}>
@@ -666,10 +682,50 @@ export default function App() {
             <p>{l.date} {l.time} · {person === "老师" ? data.teachers.find(t=>t.id===l.teacherId)?.name : data.students.find(s=>s.id===l.studentId)?.name}</p>
             <Button size="sm" onClick={()=>{navigate("/lessons?lesson="+encodeURIComponent(l.id));setNotifications(false);}}>查看上课记录</Button>
           </div>)}
-          {data.tasks.filter(t=>t.sourceType==="teacher" && t.status==="待处理" && (roleId==="admin" || !accountId || t.owner===data.accounts.find(a=>a.id===accountId)?.name)).map(t=><div className="inset" key={t.id}>
-            <strong>{t.title}</strong><p>{t.owner} · {t.note}</p>
-            <Button size="sm" onClick={()=>{navigate("/lessons?student="+encodeURIComponent(t.studentId));setNotifications(false);}}>查看受影响课程</Button>
-          </div>)}
+          {teacherTasks.map((t) => {
+            const isOffboardNotice = t.sourceId?.startsWith("offboard-notice:");
+            const noticeTeacherId =
+              t.teacherId ||
+              (isOffboardNotice
+                ? t.sourceId?.slice("offboard-notice:".length)
+                : "");
+            return (
+              <div className="inset" key={t.id}>
+                <strong>{t.title}</strong>
+                <p>
+                  {t.owner} · {t.note}
+                </p>
+                <div className="row" style={{ marginTop: 8 }}>
+                  {isOffboardNotice && noticeTeacherId ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => {
+                        navigate(
+                          `/teachers/${encodeURIComponent(noticeTeacherId)}?tab=students`,
+                        );
+                        setNotifications(false);
+                      }}
+                    >
+                      去勾选离职通知
+                    </Button>
+                  ) : (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        navigate(
+                          "/lessons?student=" + encodeURIComponent(t.studentId),
+                        );
+                        setNotifications(false);
+                      }}
+                    >
+                      查看受影响课程
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
           {data.lessons.some(hasSyncIssue) && (
             <div className="inset">
               <strong>课程同步需要处理</strong>

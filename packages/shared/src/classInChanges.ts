@@ -6,10 +6,10 @@ import {
 } from "./model";
 import { refreshPackageBalances } from "./packageBalances";
 
-export function isUnstartedBooking(lesson: Lesson) {
+export function isUnstartedBooking(lesson: Lesson, nowMs = schedulingNow()) {
   return (
     lesson.status === "未开始" &&
-    Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) > schedulingNow()
+    Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) > nowMs
   );
 }
 
@@ -18,31 +18,39 @@ export function cancelForRebooking(
   studentId: string,
   reason: string,
   teacherId?: string,
+  afterDate?: string,
+  nowMs = schedulingNow(),
 ) {
   const lessons = data.lessons.filter(
     (l) =>
       l.studentId === studentId &&
       (!teacherId || l.teacherId === teacherId) &&
-      isUnstartedBooking(l),
+      (!afterDate || l.date > afterDate) &&
+      isUnstartedBooking(l, nowMs),
   );
   for (const lesson of lessons) {
     lesson.status = "已取消";
     lesson.note = reason;
     lesson.conflict = false;
   }
+  const beforeLockCount = data.slotLocks?.length ?? 0;
   data.slotLocks = data.slotLocks?.filter(
     (lock) =>
       lock.studentId !== studentId ||
-      (!!teacherId && lock.teacherId !== teacherId),
+      (!!teacherId && lock.teacherId !== teacherId) ||
+      (!!afterDate && lock.date <= afterDate),
   );
-  const student = data.students.find((s) => s.id === studentId)!;
-  student.scheduleRevision = (student.scheduleRevision ?? 0) + 1;
-  student.rebookingLessonIds = [
-    ...new Set([
-      ...(student.rebookingLessonIds ?? []),
-      ...lessons.map((l) => l.id),
-    ]),
-  ];
+  const removedLock = (data.slotLocks?.length ?? 0) < beforeLockCount;
+  if (lessons.length > 0 || removedLock) {
+    const student = data.students.find((s) => s.id === studentId)!;
+    student.scheduleRevision = (student.scheduleRevision ?? 0) + 1;
+    student.rebookingLessonIds = [
+      ...new Set([
+        ...(student.rebookingLessonIds ?? []),
+        ...lessons.map((l) => l.id),
+      ]),
+    ];
+  }
   return lessons.map((l) => l.id);
 }
 

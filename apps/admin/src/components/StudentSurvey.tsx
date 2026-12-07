@@ -1,5 +1,6 @@
 import { businessHeaders, businessMode } from "@crazytalk/shared/react";
-import { matchingSurveyAnswers, matchingSurveyQuestions, studentSurveyPrefill, studentSurveyPrefillSchema } from "@crazytalk/shared";
+import { matchingSurveyAnswers, matchingSurveyQuestions, studentSurveyDetails, studentSurveyPrefill, studentSurveyPrefillSchema } from "@crazytalk/shared";
+import { studentFieldValue, studentProfileSurveyFields } from "../lib/studentFields";
 import SurveyOptions from "./SurveyOptions";
 import { useEffect, useRef, useState } from "react";
 import { BookOpenText, Check } from "lucide-react";
@@ -7,19 +8,6 @@ import { useParams } from "react-router-dom";
 import { useDemo } from "@crazytalk/shared/react";
 import { Badge, Button, Panel, useToast } from "@crazytalk/ui";
 import type { Student } from "@crazytalk/shared";
-
-function answerRows(original: NonNullable<Student["surveyOriginal"]>): [string, string][] {
-  if ("chineseName" in original)
-    return matchingSurveyQuestions.map(({ key, title }) => {
-      const value = original[key];
-      return [title, Array.isArray(value) ? value.join("、") : value];
-    });
-  return Object.entries({
-    年龄: original.age + " 岁", 口语等级: original.level, 性格: original.personality,
-    外教课经验: original.experience, 意向时段: original.times, 起始教材: original.material,
-    兴趣: original.interests, 教学需求: original.needs,
-  });
-}
 
 export function SurveyLink({ student }: { student: Student }) {
   const { act, can, preview } = useDemo(),
@@ -114,11 +102,11 @@ export function SurveyLink({ student }: { student: Student }) {
       setIssuing(false);
     }
   }
-  if (!editable) return null;
+  const surveyDetails = studentSurveyDetails(student);
   return (
     <Panel
       title="学员问卷与画像"
-      action={(!surveyToken || surveySubmittedAt) && (
+      action={editable && (!surveyToken || surveySubmittedAt) && (
         <Button variant="primary" size="sm" onClick={updateLink} disabled={preview || issuing || revisionOpen || unavailable}>
           {issuing ? "处理中…" : revisionOpen ? "已允许修改" : surveyToken ? "允许修改" : "生成专属链接"}
         </Button>
@@ -141,41 +129,55 @@ export function SurveyLink({ student }: { student: Student }) {
               : previous && student.surveyPreviousSubmittedAt ? new Date(student.surveyPreviousSubmittedAt).toLocaleString() : "—"}
           </dd>
         </div>
-        <div>
-          <dt>专属问卷</dt>
-          <dd>
-            {student.surveyToken ? (
-              <div className="row wrap survey-link-actions">
-                <button type="button" className="text-link" onClick={copyLink}>复制链接</button>
-                <a
-                  className="text-link"
-                  href={"/intake/" + student.surveyToken}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  打开专属问卷
-                </a>
-              </div>
-            ) : (
-              "待生成"
-            )}
-          </dd>
-        </div>
+        {editable && (
+          <div>
+            <dt>专属问卷</dt>
+            <dd>
+              {student.surveyToken ? (
+                <div className="row wrap survey-link-actions">
+                  <button type="button" className="text-link" onClick={copyLink}>复制链接</button>
+                  <a
+                    className="text-link"
+                    href={"/intake/" + student.surveyToken}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    打开专属问卷
+                  </a>
+                </div>
+              ) : (
+                "待生成"
+              )}
+            </dd>
+          </div>
+        )}
       </dl>
-      {student.surveyOriginal && (
-        <section className="profile-survey-details" aria-label="问卷原答">
-          <h3>{previous ? "上次提交的问卷原答" : "问卷原答"}</h3>
-          <dl className="profile-summary-fields">
-            {answerRows(student.surveyOriginal).map(([label, value]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>{value || "未填写"}</dd>
+      <div className="profile-survey-details">
+        <dl className="student-detail-fields">
+          {studentProfileSurveyFields.map((field) => {
+            const value =
+              field.key === "ageGroup" ||
+              field.key === "membershipDuration" ||
+              field.key === "listeningHours" ||
+              field.key === "preferredLessonTime" ||
+              field.key === "learningNotes"
+                ? surveyDetails[field.key]
+                : studentFieldValue(student, field.key);
+            return (
+              <div className="student-detail-value" key={field.key}>
+                <dt>{field.label}</dt>
+                <dd>
+                  {value === "" || value === null || value === undefined ? (
+                    <span className="muted">未填写</span>
+                  ) : (
+                    value
+                  )}
+                </dd>
               </div>
-            ))}
-          </dl>
-
-        </section>
-      )}
+            );
+          })}
+        </dl>
+      </div>
       {(error || unavailable) && <p role="alert">{error || "当前问卷链接不可用，历史答案已保留。"}</p>}
     </Panel>
   );

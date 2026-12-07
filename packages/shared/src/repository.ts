@@ -4,13 +4,22 @@ import { finishStudentAccountChange } from "./classInChanges";
 import { initializeTeacherTags } from "./teacherTags";
 import { createOpeningPackage, migratePackageBalances, refreshPackageBalances } from "./packageBalances";
 import { splitRosterName } from "./studentNames";
-import { assignSampleTeams, migrateStudentOwners, migrateTeamCatalog, migrateTeacherTeams, migrateProjectChannels } from "./organization";
+import {
+  assignSampleTeams,
+  migrateStudentOwners,
+  migrateTeamCatalog,
+  migrateTeacherTeams,
+  migrateProjectChannels,
+  migrateTmTeacherAccountPermission,
+} from "./organization";
 import { finalizeDemoLessonHistory } from "./rosterActivity";
 import { withDemoSchedulingSamples } from "./demoSchedulingSamples";
 import { withDemoPayrollSamples, withErikaSamples } from "./demoPayrollSamples";
 import LZString from "lz-string";
 import { autoSettleLessons } from "./autoLessonSettlement";
 import { scanMissingCheckInAlerts } from "./checkIn";
+import { processDueTeacherOffboardings } from "./teacherOffboard";
+import { getStudentScheduleProgress } from "./scheduling";
 import { restoreLessonSyncNotice } from "./restoreLessonSyncNotice";
 import { migrateFeedbackCatalog } from "./feedbackCatalog";
 import { z } from "zod";
@@ -25,6 +34,7 @@ import { createSeed } from "./seed";
 import { migrateDemoLessonConflicts, transition } from "./domain";
 import { migrateStudentIds, resolveStudentCommand, resolveStudentId } from "./studentIds";
 import { countFeedbackWords } from "./studentFeedback";
+import { migrateStudentLevels } from "./studentSurvey";
 const storageKey = "crazytalk-demo-standard-v1";
 export const STUDENT_ID_BACKUP_KEY = `${storageKey}:before-student-id-v2`;
 const storedFeedbackPresenceSchema = z.object({
@@ -153,6 +163,7 @@ function read(): DemoState {
           upgraded ||= tagsUpdated;
           const teamsUpdated = assignSampleTeams(memory);
           upgraded ||= teamsUpdated;
+          upgraded = migrateTmTeacherAccountPermission(memory) || upgraded;
           const teacherTeamsUpdated = migrateTeacherTeams(memory);
           upgraded ||= teacherTeamsUpdated;
           const conflictsCleaned = migrateDemoLessonConflicts(memory);
@@ -163,6 +174,7 @@ function read(): DemoState {
           upgraded = migrateTeamCatalog(memory) || upgraded;
           upgraded = migrateProjectChannels(memory) || upgraded;
           upgraded = migrateStudentOwners(memory) || upgraded;
+          upgraded = migrateStudentLevels(memory) || upgraded;
           const noticeRecoveryKey = `${storageKey}:nancy-sync-notice-2026-11-05`;
           const noticeRestored = !localStorage.getItem(noticeRecoveryKey) && restoreLessonSyncNotice(memory);
           upgraded ||= noticeRestored;
@@ -397,41 +409,26 @@ function applyTeacherRichSamples(data: DemoState): boolean {
     {
       id: "rep-seed-1",
       lessonId: "l1",
-      from: "Unit 3 / P28",
-      to: "Unit 3 / P32",
-      comment: "Jayden spoke in full sentences and mastered the new travel vocabulary smoothly.",
       screenshot: "/textbooks/book-0-1.jpg",
     },
     {
       id: "rep-seed-2",
       lessonId: "l14",
-      from: "Unit 3 / P32",
-      to: "Unit 3 / P36",
-      comment: "Great reading comprehension and clear phonics decoding on Unit 3 story pages.",
       screenshot: "/textbooks/book-0-0.jpg",
     },
     {
       id: "rep-seed-3",
       lessonId: "l7",
-      from: "Unit 4 / P40",
-      to: "Unit 4 / P44",
-      comment: "Nancy answered comprehension follow-ups with strong logic and rich examples.",
       screenshot: "/textbooks/book-1-1.jpg",
     },
     {
       id: "rep-seed-4",
       lessonId: "l20",
-      from: "Unit 4 / P44",
-      to: "Unit 4 / P48",
-      comment: "Completed Unit 4 reading and role-play discussion fluently.",
       screenshot: "/textbooks/book-1-0.jpg",
     },
     {
       id: "rep-seed-5",
       lessonId: "l13",
-      from: "Unit 2 / P18",
-      to: "Unit 2 / P22",
-      comment: "Oliver recognized all Unit 2 phonics words and read the dialogue aloud happily.",
       screenshot: "/textbooks/book-2-0.jpg",
     },
   ];
@@ -456,10 +453,10 @@ function applyTeacherRichSamples(data: DemoState): boolean {
         teacherId: completedLesson.teacherId,
         date: completedLesson.date,
         material: completedLesson.material,
-        from: spec.from,
-        to: spec.to,
-        rating: 5,
-        comment: spec.comment,
+        from: "",
+        to: "",
+        rating: 0,
+        comment: "",
         suggestedLevel: "",
         screenshot: spec.screenshot,
         recordedAt: stamp,
@@ -470,6 +467,21 @@ function applyTeacherRichSamples(data: DemoState): boolean {
 
   (data.importedBatches ??= []).push(teacherRichSamplesBatch);
   return true;
+}
+
+function stripSeededReportTextFields(data: DemoState): boolean {
+  let changed = false;
+  for (const rep of data.reports) {
+    if (!/^rep-seed-[1-5]$/.test(rep.id)) continue;
+    if (rep.from || rep.to || rep.comment) {
+      rep.from = "";
+      rep.to = "";
+      rep.comment = "";
+      rep.rating = 0;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 function buildStandardDemo(base: DemoState) {
@@ -501,6 +513,9 @@ export const demoRepository = {
     if (applyTeacherRichSamples(current)) {
       changed = true;
     }
+    if (stripSeededReportTextFields(current)) {
+      changed = true;
+    }
     if (changed) save(current);
   },
   restoreStandardDemo() {
@@ -526,7 +541,12 @@ export const demoRepository = {
       }
     }
     const settled = autoSettleLessons(updated, now);
-    const after = scanMissingCheckInAlerts(settled, now);
+    const offboarded = processDueTeacherOffboardings(
+      settled,
+      now,
+      getStudentScheduleProgress,
+    );
+    const after = scanMissingCheckInAlerts(offboarded, now);
     if (after !== before) save(after);
     return after;
   },

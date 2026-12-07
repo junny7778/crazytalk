@@ -20,11 +20,12 @@ import {
 } from "@nestjs/common";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { database, readState, writeState, lockBusiness } from "./store";
 import {
+  optionalIdentity,
   requireIdentity,
   assertOrigin,
   passwordHash,
@@ -43,6 +44,7 @@ import {
   accountPasswordHint,
   accountPasswordSchema,
 } from "../../../packages/shared/src/accountPassword";
+import { teacherOffboardPreview } from "../../../packages/shared/src/teacherOffboard";
 import { parseCommand } from "../../../packages/shared/src/commandSchema";
 import {
   assertCommandAccess,
@@ -50,7 +52,7 @@ import {
   canBusiness,
 } from "../../../packages/shared/src/access";
 import { transition } from "../../../packages/shared/src/domain";
-import { configureBusinessClock } from "../../../packages/shared/src/model";
+import { configureBusinessClock, isTeacherAccount } from "../../../packages/shared/src/model";
 async function accountState(
   tx: Prisma.TransactionClient,
   state: Awaited<ReturnType<typeof readState>>,
@@ -68,7 +70,9 @@ async function accountState(
 function storedCommand(command: ReturnType<typeof parseCommand>) {
   return JSON.parse(
     JSON.stringify(
-      command.type === "account.save" && command.initialPassword
+      (command.type === "account.save" ||
+        command.type === "teacher.account.create") &&
+        command.initialPassword
         ? { ...command, initialPassword: passwordHash(command.initialPassword) }
         : command,
     ),
@@ -78,7 +82,11 @@ function matchesStoredCommand(
   stored: unknown,
   command: ReturnType<typeof parseCommand>,
 ) {
-  if (command.type !== "account.save" || !command.initialPassword)
+  if (
+    (command.type !== "account.save" &&
+      command.type !== "teacher.account.create") ||
+    !command.initialPassword
+  )
     return isDeepStrictEqual(stored, JSON.parse(JSON.stringify(command)));
   const record = z
     .object({ initialPassword: z.string() })
@@ -94,6 +102,7 @@ function matchesStoredCommand(
 const loginSchema = z.object({
   login: z.string().min(1),
   password: z.string().min(1),
+  portal: z.enum(["admin", "teacher"]).optional(),
 });
 @Controller()
 export class BusinessController {
@@ -114,6 +123,11 @@ export class BusinessController {
       !passwordMatches(parsed.data.password, account.passwordHash)
     )
       throw new UnauthorizedException("账号或密码错误");
+    const isTeacher = account.roleId === "teacher" || Boolean(account.teacherId);
+    if (parsed.data.portal === "admin" && isTeacher)
+      throw new ForbiddenException("老师账号请前往老师端登录");
+    if (parsed.data.portal === "teacher" && !isTeacher)
+      throw new ForbiddenException("请使用老师账号登录老师端");
     const token = randomBytes(32).toString("hex"),
       csrfToken = randomBytes(32).toString("hex");
     await database.session.create({
@@ -138,6 +152,12 @@ export class BusinessController {
       name: account.name,
       csrfToken,
     };
+  }
+  @Get("session") async currentSession(@Req() req: IncomingMessage) {
+    const identity = await optionalIdentity(req);
+    return identity
+      ? { authenticated: true, identity }
+      : { authenticated: false, identity: null };
   }
   @Get("me") me(@Req() req: IncomingMessage) {
     return requireIdentity(req);
@@ -246,6 +266,8 @@ export class BusinessController {
         throw new UnauthorizedException("无账号管理权限");
       const account = state.accounts.find((item) => item.id === id);
       if (!account) throw new BadRequestException("账号不存在");
+      if (isTeacherAccount(account))
+        throw new BadRequestException("老师端账号请在老师详情页重置密码");
       await tx.account.upsert({
         where: { id },
         create: {
@@ -261,6 +283,64 @@ export class BusinessController {
       await tx.session.deleteMany({ where: { accountId: id } });
     });
     return { message: "密码已重置" };
+  }
+  @Post("teachers/:teacherId/account/password")
+  async resetTeacherPassword(
+    @Req() req: IncomingMessage,
+    @Param("teacherId") teacherId: string,
+    @Body() input: unknown,
+  ) {
+    const identity = await requireIdentity(req, true);
+    const parsed = z.object({ next: accountPasswordSchema }).safeParse(input);
+    if (!parsed.success) throw new BadRequestException(accountPasswordHint);
+    await database.$transaction(async (tx) => {
+      await lockBusiness(tx);
+      configureBusinessClock();
+      const state = await readState(tx);
+      const before = structuredClone(state);
+      const operator = state.accounts.find(
+        (item) =>
+          item.id === identity.accountId &&
+          item.enabled &&
+          item.roleId === identity.roleId,
+      );
+      if (
+        !operator ||
+        identity.teacherId ||
+        !canBusiness(state, identity, "teacher.account")
+      )
+        throw new ForbiddenException("无管理老师端账号权限");
+      const teacher = state.teachers.find((item) => item.id === teacherId);
+      if (!teacher) throw new BadRequestException("老师不存在");
+      if (identity.roleId === "tm" && teacher.tmAccountId !== identity.accountId)
+        throw new ForbiddenException("只能操作本人负责的老师");
+      if (teacher.status === "已离职")
+        throw new BadRequestException("老师已离职，无法重置密码");
+      const dbAccount = await tx.account.findFirst({ where: { teacherId } });
+      const stateAccount = state.accounts.find(
+        (item) => item.teacherId === teacherId,
+      );
+      if (!dbAccount || !stateAccount)
+        throw new BadRequestException("该老师尚未开通老师端登录账号");
+      await tx.account.update({
+        where: { id: dbAccount.id },
+        data: { passwordHash: passwordHash(parsed.data.next) },
+      });
+      await tx.session.deleteMany({ where: { accountId: dbAccount.id } });
+      const date = configureBusinessClock();
+      state.events.unshift({
+        id: randomUUID(),
+        type: "老师账号",
+        content: `重置老师端登录密码（${dbAccount.login}）`,
+        studentId: "",
+        teacherId,
+        date,
+        operator: identity.name,
+        recordedAt: new Date().toISOString(),
+      });
+      await writeState(tx, state, before);
+    });
+    return { message: "密码已重置，该老师所有登录态已失效" };
   }
   @Get("classin/connection")
   @Header("Cache-Control", "no-store")
@@ -280,6 +360,28 @@ export class BusinessController {
       () => "验证失败",
     );
     return { status, sid: configuration.CLASSIN_SID, maskedSecret };
+  }
+  @Get("teachers/:id/offboard-preview")
+  @Header("Cache-Control", "no-store")
+  async teacherOffboardPreview(
+    @Req() req: IncomingMessage,
+    @Param("id") teacherId: string,
+  ) {
+    const identity = await requireIdentity(req);
+    configureBusinessClock();
+    const state = await readState();
+    if (
+      identity.teacherId ||
+      (!canBusiness(state, identity, "teacher.offboard") &&
+        !canBusiness(state, identity, "teacher.view"))
+    ) {
+      throw new ForbiddenException("没有查看老师离职影响范围的权限");
+    }
+    const scoped = scopeState(state, identity);
+    if (!scoped.teachers.some((teacher) => teacher.id === teacherId)) {
+      throw new BadRequestException("找不到这位老师");
+    }
+    return teacherOffboardPreview(state, teacherId);
   }
   @Get("state") async state(@Req() req: IncomingMessage) {
     const identity = await requireIdentity(req);
@@ -435,12 +537,44 @@ export class BusinessController {
           assertCommandAccess(state, identity, command);
           if (command.type === "lesson.changeTeacher" && state.lessons.some(l=>l.studentId===command.studentId && l.teacherId===command.originalTeacherId && l.status==="已取消" && l.syncState && l.syncState!=="completed"))
             throw new BadRequestException("原老师部分课程尚未取消，请先完成原操作，暂时无法重新排课");
+          if (command.type === "teacher.account.create") {
+            if (!command.initialPassword)
+              throw new BadRequestException("请设置初始密码");
+            if (
+              await tx.account.findFirst({
+                where: { teacherId: command.teacherId },
+              })
+            )
+              throw new BadRequestException(
+                "该老师已开通老师端登录账号，登录账号开通后不可修改",
+              );
+            if (
+              await tx.account.findFirst({
+                where: {
+                  login: { equals: command.login.trim(), mode: "insensitive" },
+                },
+              })
+            )
+              throw new BadRequestException("该登录账号已被其他账号使用，请更换");
+          }
           if (command.type === "account.save") {
             if (
               command.account.roleId !== "admin" &&
               !state.roles.some((role) => role.id === command.account.roleId)
             )
               throw new BadRequestException("角色不存在");
+            if (
+              await tx.account.findFirst({
+                where: {
+                  login: {
+                    equals: command.account.phone.trim(),
+                    mode: "insensitive",
+                  },
+                  NOT: { id: command.account.id },
+                },
+              })
+            )
+              throw new BadRequestException("该登录账号已被其他账号使用");
             const existing = state.accounts.find(
               (account) => account.id === command.account.id,
             );
@@ -576,6 +710,7 @@ export class BusinessController {
           const result = transition(state, {
             ...appliedCommand,
             operator: identity.name,
+            operatorAccountId: identity.accountId,
           });
           if (command.type === "student.bindClassIn") {
             const change = result.data.students.find(s => s.id === command.id)?.classInChange;
@@ -592,6 +727,72 @@ export class BusinessController {
           applyBusinessEffects(result.data, { ...command, operator: identity.name });
           await queueClassInChanges(tx, state, result.data, parsed.data.requestId);
           await writeState(tx, result.data, state);
+          if (command.type === "teacher.account.create") {
+            const account = result.data.accounts.find(
+              (a) => a.teacherId === command.teacherId,
+            );
+            if (account) {
+              await tx.account.create({
+                data: {
+                  id: account.id,
+                  name: account.name,
+                  login: account.phone,
+                  enabled: true,
+                  roleId: "teacher",
+                  teacherId: command.teacherId,
+                  passwordHash: passwordHash(command.initialPassword!),
+                },
+              });
+            }
+          }
+          if (command.type === "teacher.account.status") {
+            const account = result.data.accounts.find(
+              (a) => a.teacherId === command.teacherId,
+            );
+            if (account) {
+              await tx.account.update({
+                where: { id: account.id },
+                data: { enabled: account.enabled },
+              });
+              if (!account.enabled) {
+                await tx.session.deleteMany({
+                  where: { accountId: account.id },
+                });
+              }
+            }
+          }
+          if (
+            command.type === "teacher.save" &&
+            originalTeacher &&
+            originalTeacher.name !== command.teacher.name
+          ) {
+            await tx.account.updateMany({
+              where: { teacherId: command.teacher.id },
+              data: { name: command.teacher.name },
+            });
+          }
+          for (const afterTeacher of result.data.teachers) {
+            const beforeTeacher = state.teachers.find(
+              (item) => item.id === afterTeacher.id,
+            );
+            if (
+              beforeTeacher?.status !== "已离职" &&
+              afterTeacher.status === "已离职"
+            ) {
+              const dbTeacherAccount = await tx.account.findFirst({
+                where: { teacherId: afterTeacher.id },
+              });
+              if (dbTeacherAccount) {
+                await tx.account.update({
+                  where: { id: dbTeacherAccount.id },
+                  data: { enabled: false },
+                });
+                await tx.session.deleteMany({
+                  where: { accountId: dbTeacherAccount.id },
+                });
+              }
+            }
+          }
           if (command.type === "account.save") {
             const account = result.data.accounts.find(
               (a) => a.id === command.account.id,
@@ -602,7 +803,7 @@ export class BusinessController {
               });
               if (!existing && !command.initialPassword)
                 throw new BadRequestException("请设置初始密码");
-              if (existing)
+              if (existing) {
                 await tx.account.update({
                   where: { id: account.id },
                   data: {
@@ -612,7 +813,12 @@ export class BusinessController {
                     roleId: account.roleId,
                   },
                 });
-              else
+                if (!account.enabled || existing.login !== account.phone) {
+                  await tx.session.deleteMany({
+                    where: { accountId: account.id },
+                  });
+                }
+              } else
                 await tx.account.create({
                   data: {
                     id: account.id,

@@ -1,27 +1,24 @@
 import { useState } from "react";
 import { useParams } from "react-router-dom";
-import { ArrowRight, ChevronRight, Users } from "lucide-react";
+import { ArrowRight, Users } from "lucide-react";
 import {
   DEMO_TODAY,
   feedbackPeriodForDate,
-  formatCutoffOption,
-  formatDate,
   formatFeedbackCycleTitle,
   formatFeedbackDateShort,
   formatFeedbackDeadlineShort,
-  formatStudentProgress,
-  isTeacherStudentAbsent,
   requiresPostClassPhoto,
-  type Lesson,
   type Student,
 } from "@crazytalk/shared";
 import { Avatar } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SheetDetailShell } from "../layouts/H5Layouts";
-import { H5SheetModal } from "../components/H5SheetModal";
 import { ImageLightbox } from "../components/ImageLightbox";
-
-type ProfileModal = "feedbackHistory" | "allLessons" | "allPhotos" | null;
+import {
+  ProgressWhenHeader,
+  shortMonthDay,
+  StudentLessonRow,
+} from "./StudentSubpages";
 
 const STUDENT_STATUS_META = {
   在读: { key: "statusActive", cls: "good" },
@@ -39,16 +36,6 @@ function cleanField(value?: string | null): string {
   return trimmed;
 }
 
-function shortMonthDay(dateStr: string): string {
-  return dateStr.length >= 10 ? dateStr.slice(5).replace("-", "/") : dateStr;
-}
-
-function shortWeekday(dateStr: string, language: "zh" | "en"): string {
-  return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
-    weekday: "short",
-  }).format(new Date(`${dateStr}T12:00:00`));
-}
-
 function formatForeignExperience(
   raw: string,
   t: ReturnType<typeof useTeacherPortal>["t"],
@@ -61,7 +48,6 @@ function formatForeignExperience(
 export function StudentDetailPage() {
   const { id } = useParams<{ id: string }>();
   const {
-    teacher,
     students,
     lessons,
     reports,
@@ -74,7 +60,6 @@ export function StudentDetailPage() {
     t,
   } = useTeacherPortal();
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [activeModal, setActiveModal] = useState<ProfileModal>(null);
 
   const student = students.find((item) => item.id === id);
   if (!student) {
@@ -143,9 +128,6 @@ export function StudentDetailPage() {
     pastLessons[0] ||
     orderedLessons[0];
 
-  const formatShortDate = (dateStr: string) =>
-    language === "zh" ? formatDate(dateStr) : dateStr;
-
   const primaryName =
     language === "en"
       ? student.englishName || student.name
@@ -200,62 +182,6 @@ export function StudentDetailPage() {
     { label: t("profileGoalLabel"), value: cleanField(student.goal) },
     { label: t("profileNotesLabel"), value: cleanField(student.learningNotes) },
   ].filter((item) => Boolean(item.value));
-
-  function lessonStatusTag(lesson: Lesson) {
-    if (isTeacherStudentAbsent(lesson, studentCancelMinutes)) {
-      return <span className="th5-tag warn">{t("studentAbsent")}</span>;
-    }
-    if (lesson.status === "已取消") {
-      return <span className="th5-tag">{t("cancelled")}</span>;
-    }
-    if (lesson.status === "缺席") {
-      return <span className="th5-tag bad">{t("teacherAbsent")}</span>;
-    }
-    const report = reports.find((r) => r.lessonId === lesson.id);
-    if (requiresPostClassPhoto(lesson, studentCancelMinutes)) {
-      if (report?.screenshot) {
-        return <span className="th5-tag good">{t("photoUploaded")}</span>;
-      }
-      if (lesson.status === "待确认" || lesson.status === "已完成") {
-        return <span className="th5-tag warn">{t("needsPhoto")}</span>;
-      }
-    }
-    if (lesson.status === "已完成") {
-      return <span className="th5-tag good">{t("completed")}</span>;
-    }
-    if (lesson.status === "待确认") {
-      return <span className="th5-tag warn">{t("pendingBadge")}</span>;
-    }
-    return <span className="th5-tag info">{t("upcoming")}</span>;
-  }
-
-  function renderLessonRow(lesson: Lesson, closeModalOnSelect = false) {
-    return (
-      <button
-        key={lesson.id}
-        type="button"
-        className="th5-profile-list-row"
-        onClick={() => {
-          if (closeModalOnSelect) setActiveModal(null);
-          go(`/lessons/${lesson.id}`);
-        }}
-      >
-        <div className="th5-profile-row-when">
-          <span className="th5-profile-row-date">
-            {shortMonthDay(lesson.date)}
-          </span>
-          <span className="th5-profile-row-day">
-            {shortWeekday(lesson.date, language)}
-          </span>
-          <span className="th5-profile-row-time">
-            {lesson.time} – {lessonEndClock(lesson.time, lesson.duration)}
-          </span>
-        </div>
-        {lessonStatusTag(lesson)}
-        <ChevronRight size={15} aria-hidden="true" />
-      </button>
-    );
-  }
 
   const latestPhotoLesson = latestWithPhoto
     ? lessons.find((l) => l.id === latestWithPhoto.lessonId)
@@ -321,7 +247,7 @@ export function StudentDetailPage() {
         <button
           type="button"
           className="th5-profile-sec-link"
-          onClick={() => setActiveModal("feedbackHistory")}
+          onClick={() => go(`/students/${student.id}/feedbacks`)}
         >
           {t("profileHistoryLabel")}
           {studentBiFeedbacks.length > 0 ? ` (${studentBiFeedbacks.length})` : ""} ›
@@ -369,7 +295,7 @@ export function StudentDetailPage() {
           <button
             type="button"
             className="th5-profile-sec-link"
-            onClick={() => setActiveModal("allLessons")}
+            onClick={() => go(`/students/${student.id}/lessons`)}
           >
             {t("viewAll")} ({orderedLessons.length}) ›
           </button>
@@ -383,7 +309,18 @@ export function StudentDetailPage() {
 
       {visibleLessons.length > 0 ? (
         <div className="th5-profile-list-card">
-          {visibleLessons.map((lesson) => renderLessonRow(lesson))}
+          {visibleLessons.map((lesson) => (
+            <StudentLessonRow
+              key={lesson.id}
+              lesson={lesson}
+              language={language}
+              reports={reports}
+              studentCancelMinutes={studentCancelMinutes}
+              lessonEndClock={lessonEndClock}
+              t={t}
+              onSelect={() => go(`/lessons/${lesson.id}`)}
+            />
+          ))}
         </div>
       ) : (
         <div className="th5-profile-card">
@@ -394,36 +331,25 @@ export function StudentDetailPage() {
       {/* 4. Latest Textbook Progress (Text on Top, Single Photo Below) */}
       <div className="th5-sectionhead">
         <h2>{t("latestTextbookProgress")}</h2>
-        {studentReports.length > 0 ? (
+        {photoReports.length > 0 ? (
           <button
             type="button"
             className="th5-profile-sec-link"
-            onClick={() => setActiveModal("allPhotos")}
+            onClick={() => go(`/students/${student.id}/progress`)}
           >
-            {t("viewAll")} ({studentReports.length}) ›
+            {t("viewAll")} ({photoReports.length}) ›
           </button>
         ) : null}
       </div>
 
       {latestWithPhoto?.screenshot ? (
         <div className="th5-profile-card th5-profile-progress-card">
-          <div className="th5-profile-progress-head">
-            <div>
-              <h3>
-                {latestWithPhoto.material}
-                {latestWithPhoto.to
-                  ? ` · ${formatStudentProgress(latestWithPhoto.to)}`
-                  : ""}
-              </h3>
-              <p className="th5-caption">
-                {formatShortDate(
-                  latestPhotoLesson?.date || latestWithPhoto.date,
-                )}
-                {latestPhotoLesson?.time ? ` ${latestPhotoLesson.time}` : ""}
-                {teacher?.name ? ` · ${teacher.name}` : ""}
-              </p>
-            </div>
-          </div>
+          <ProgressWhenHeader
+            dateStr={latestPhotoLesson?.date || latestWithPhoto.date}
+            lesson={latestPhotoLesson}
+            language={language}
+            lessonEndClock={lessonEndClock}
+          />
           <button
             type="button"
             className="th5-profile-photo-clean"
@@ -438,24 +364,7 @@ export function StudentDetailPage() {
         </div>
       ) : (
         <div className="th5-profile-card th5-profile-progress-card">
-          <div className="th5-profile-progress-head">
-            <div>
-              <h3>
-                {studentReports[0]
-                  ? `${studentReports[0].material}${
-                      studentReports[0].to
-                        ? ` · ${formatStudentProgress(studentReports[0].to)}`
-                        : ""
-                    }`
-                  : currentMaterial}
-              </h3>
-              <p className="th5-sub">
-                {studentReports[0]
-                  ? formatShortDate(studentReports[0].date)
-                  : t("profileNoProgressPhotoHint")}
-              </p>
-            </div>
-          </div>
+          <p className="th5-sub">{t("profileNoProgressPhotoHint")}</p>
           {actionLesson ? (
             <button
               type="button"
@@ -515,125 +424,7 @@ export function StudentDetailPage() {
         </div>
       )}
 
-      {/* Feedback History Sheet Modal */}
-      <H5SheetModal
-        open={activeModal === "feedbackHistory"}
-        title={t("profileFeedbackHistoryTitle")}
-        onClose={() => setActiveModal(null)}
-      >
-        {studentBiFeedbacks.length > 0 ? (
-          <div className="th5-stack">
-            {studentBiFeedbacks.map((sf) => (
-              <article key={sf.id} className="th5-profile-modal-card">
-                <div className="th5-spread">
-                  <strong>{formatCutoffOption(sf.period, language)}</strong>
-                  <span className="th5-tag good">
-                    {sf.wordCount} {t("studentFeedbackWordsUnit")}
-                  </span>
-                </div>
-                <small className="th5-caption">
-                  {sf.tutorName}
-                  {sf.office ? ` · ${sf.office}` : ""} ·{" "}
-                  {sf.updatedAt.slice(0, 10)}
-                </small>
-                <p className="th5-profile-modal-text">{sf.content}</p>
-                <button
-                  type="button"
-                  className="th5-plainlink th5-profile-inline-link"
-                  onClick={() => {
-                    setActiveModal(null);
-                    go(`/students/${student.id}/feedback?period=${sf.period}`);
-                  }}
-                >
-                  {t("viewStudentFeedbackBtn")} ›
-                </button>
-              </article>
-            ))}
-          </div>
-        ) : (
-          <p className="th5-sub">{t("studentFeedbackHistoryEmpty")}</p>
-        )}
-      </H5SheetModal>
-
-      {/* All Lessons Sheet Modal */}
-      <H5SheetModal
-        open={activeModal === "allLessons"}
-        title={t("profileAllLessonsTitle")}
-        onClose={() => setActiveModal(null)}
-      >
-        {orderedLessons.length > 0 ? (
-          <div className="th5-profile-list-card">
-            {orderedLessons.map((lesson) => renderLessonRow(lesson, true))}
-          </div>
-        ) : (
-          <p className="th5-sub">{t("profileNoRecentLessons")}</p>
-        )}
-      </H5SheetModal>
-
-      {/* All Textbook Progress Sheet Modal */}
-      <H5SheetModal
-        open={activeModal === "allPhotos"}
-        title={t("profileAllProgressTitle")}
-        onClose={() => setActiveModal(null)}
-      >
-        {studentReports.length > 0 ? (
-          <div className="th5-stack">
-            {studentReports.map((report) => {
-              const lesson = lessons.find((item) => item.id === report.lessonId);
-              const photoIdx = report.screenshot
-                ? lightboxImages.indexOf(report.screenshot)
-                : -1;
-              return (
-                <article key={report.id} className="th5-profile-modal-card">
-                  <div className="th5-profile-progress-head">
-                    <div>
-                      <h3>
-                        {report.material}
-                        {report.to
-                          ? ` · ${formatStudentProgress(report.to)}`
-                          : ""}
-                      </h3>
-                      <p className="th5-caption">
-                        {formatShortDate(lesson?.date || report.date)}
-                        {lesson?.time ? ` ${lesson.time}` : ""}
-                        {teacher?.name ? ` · ${teacher.name}` : ""}
-                      </p>
-                    </div>
-                  </div>
-                  {report.screenshot ? (
-                    <button
-                      type="button"
-                      className="th5-profile-photo-clean"
-                      aria-label={t("tapToZoom")}
-                      onClick={() =>
-                        setLightboxIndex(photoIdx >= 0 ? photoIdx : 0)
-                      }
-                    >
-                      <img src={report.screenshot} alt={report.material} />
-                    </button>
-                  ) : null}
-                  {lesson ? (
-                    <button
-                      type="button"
-                      className="th5-plainlink th5-profile-inline-link"
-                      onClick={() => {
-                        setActiveModal(null);
-                        go(`/lessons/${lesson.id}`);
-                      }}
-                    >
-                      {t("view")} ›
-                    </button>
-                  ) : null}
-                </article>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="th5-sub">{t("noProgressYet")}</p>
-        )}
-      </H5SheetModal>
-
-      {/* Lightbox rendered last so z-index: 60 overlays any active sheet modal */}
+      {/* Lightbox rendered last so z-index: 60 overlays content cleanly */}
       <ImageLightbox
         images={lightboxIndex !== null ? lightboxImages : undefined}
         initialIndex={lightboxIndex ?? 0}

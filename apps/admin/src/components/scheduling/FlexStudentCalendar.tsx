@@ -117,8 +117,7 @@ export function FlexStudentCalendar({
         studentOrg.team !== "待分配" &&
         t.team === studentOrg.team &&
         t.group === studentOrg.group;
-      const ageOk = student.age == null || student.age >= 16 || t.categories.includes("少儿");
-      return sameOrg && ageOk && !teacherFit(data, student, t).blocked.length;
+      return sameOrg && !teacherFit(data, student, t).blocked.length;
     };
     return data.teachers
       .filter(
@@ -359,7 +358,7 @@ export function FlexStudentCalendar({
           onClickCapture={event => {
             if (suppressClick.current) {event.stopPropagation(); suppressClick.current = false;}
           }}
-          style={{ gridTemplateRows: "44px repeat(48,48px)", gridTemplateColumns: `64px repeat(${dates.length},minmax(70px,1fr))` }}
+          style={{ gridTemplateRows: "44px repeat(48,48px)", gridTemplateColumns: `64px repeat(${dates.length},minmax(104px,1fr))` }}
         >
           {box && <div className="schedule-selection-box" style={box}/>}
           <div className="fixed-calendar-head">时间</div>
@@ -462,6 +461,7 @@ export function FlexStudentCalendar({
                   disabled={teacherReview}
                   draggable={!teacherReview && !preview && can("schedule.create")}
                   aria-label={`${s.date} ${s.time} ${teacherReview ? "待确认 " + student?.name : "待保存 " + data.teachers.find(t => t.id === s.teacherId)?.name}`}
+                  title={`${s.date} ${s.time} · ${teacherReview ? student?.name || "" : data.teachers.find(t => t.id === s.teacherId)?.name || "请选择老师"} · ${s.material} · ${teacherReview ? "待确认" : "待保存"}`}
                   style={{
                     gridColumn: dates.indexOf(s.date) + 2,
                     gridRow: "2 / -1",
@@ -508,6 +508,7 @@ export function FlexStudentCalendar({
                 onClick={() => setViewedLesson(l.id)}
                 key={l.id}
                 className={`fixed-course flex-booked ${sharesCell(l.date, l.time, l.duration) ? "beside-slot" : ""}`}
+                title={`${l.date} ${l.time} · ${!teacherId ? data.teachers.find((t) => t.id === l.teacherId)?.name : data.students.find(s => s.id === l.studentId)?.name} · 已排课`}
 
                 style={{
                   gridColumn: dates.indexOf(l.date) + 2,
@@ -571,7 +572,7 @@ export function FlexStudentCalendar({
           title={teacherId ? "确认本节教材与老师" : "选择授课老师"}
           pastTeachers={lessons.filter(l => l.status === "已完成").map(l => l.teacherId)}
           plannedTeachers={slots.map(s => s.teacherId)}
-          unboundTeachers={data.teachers.filter(t => t.status !== "已离职" && (!teacherId || t.id === teacherId) &&
+          unboundTeachers={data.teachers.filter(t => t.status === "在职" && !t.offboarding && (!teacherId || t.id === teacherId) &&
             teacherSchedulingAccountIssue(t) && (!student || !materialMatchIssue(data, student, t, material)))}
           initialTeacher={slots[editor.index]?.teacherId}
           onRemove={editor.index < 0 ? undefined : () => {

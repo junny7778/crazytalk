@@ -6,6 +6,9 @@ import { scanMissingCheckInAlerts } from "../../../packages/shared/src/checkIn";
 import { hasPostClassPhoto, requiresPostClassPhoto } from "../../../packages/shared/src/lessonAttendance";
 import { rulesForPeriod } from "../../../packages/shared/src/halfMonthPayroll";
 import { endTime } from "../../../packages/shared/src/seed";
+import { processDueTeacherOffboardings } from "../../../packages/shared/src/teacherOffboard";
+import { getStudentScheduleProgress } from "../../../packages/shared/src/scheduling";
+import { queueClassInChanges } from "./integrations/outbox";
 
 export async function settleCompletedLessons() {
   return database.$transaction(
@@ -52,7 +55,39 @@ export async function settleCompletedLessons() {
           }).data;
         }
       }
-      let after = scanMissingCheckInAlerts(autoSettleLessons(updated, now), now);
+      let after = scanMissingCheckInAlerts(
+        processDueTeacherOffboardings(
+          autoSettleLessons(updated, now),
+          now,
+          getStudentScheduleProgress,
+        ),
+        now,
+      );
+      const offboardedNow = after.teachers.filter((afterTeacher) => {
+        const beforeTeacher = before.teachers.find(
+          (item) => item.id === afterTeacher.id,
+        );
+        return (
+          beforeTeacher?.status !== "已离职" && afterTeacher.status === "已离职"
+        );
+      });
+      if (offboardedNow.length) {
+        await queueClassInChanges(tx, updated, after);
+        for (const teacher of offboardedNow) {
+          const dbTeacherAccount = await tx.account.findFirst({
+            where: { teacherId: teacher.id },
+          });
+          if (dbTeacherAccount) {
+            await tx.account.update({
+              where: { id: dbTeacherAccount.id },
+              data: { enabled: false },
+            });
+            await tx.session.deleteMany({
+              where: { accountId: dbTeacherAccount.id },
+            });
+          }
+        }
+      }
       const cancelMinutes = rulesForPeriod(after).studentCancelMinutes;
       for (const lesson of after.lessons) {
         if (!requiresPostClassPhoto(lesson, cancelMinutes)) continue;

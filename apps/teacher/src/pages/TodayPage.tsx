@@ -32,7 +32,6 @@ export function TodayPage() {
   } = useTeacherPortal();
 
   const [pendingOpen, setPendingOpen] = useState(false);
-  const [noticeOpen, setNoticeOpen] = useState(false);
 
   const todayLessons = lessons.filter(
     (item) => item.date === DEMO_TODAY && item.status !== "已取消",
@@ -90,7 +89,7 @@ export function TodayPage() {
         <button
           type="button"
           className="th5-lav"
-          onClick={() => setNoticeOpen(true)}
+          onClick={() => go("/announcements")}
         >
           <span className="th5-sheeticon">
             <Megaphone size={18} />
@@ -158,32 +157,6 @@ export function TodayPage() {
             <div className="th5-empty">
               <CheckCheck size={28} />
               <h3>{t("allLessonsClosed")}</h3>
-            </div>
-          )}
-        </div>
-      </H5SheetModal>
-
-      {/* Announcements Bottom Sheet */}
-      <H5SheetModal
-        open={noticeOpen}
-        title={t("systemAnnouncements")}
-        onClose={() => setNoticeOpen(false)}
-      >
-        <div className="th5-stack">
-          {announcements.length ? (
-            announcements.map((item) => (
-              <article key={item.id} className="th5-block th5-peach">
-                <small className="th5-muted">
-                  {item.publishedAt.slice(0, 10)} · {item.createdBy}
-                </small>
-                <h3 className="th5-spaced">{item.title}</h3>
-                <p className="th5-sub th5-spaced">{item.body}</p>
-              </article>
-            ))
-          ) : (
-            <div className="th5-empty">
-              <Megaphone size={28} />
-              <h3>{t("noAnnouncementsYet")}</h3>
             </div>
           )}
         </div>

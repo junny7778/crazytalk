@@ -1,4 +1,11 @@
-import { isOpsRole, type Account, type CatalogEntry, type DemoState, type Student } from "./model";
+import {
+  isOpsRole,
+  isTeacherAccount,
+  type Account,
+  type CatalogEntry,
+  type DemoState,
+  type Student,
+} from "./model";
 
 export function scopeLabel(_catalog: CatalogEntry[], scope: string) {
   return scope;
@@ -37,10 +44,35 @@ export function assignSampleTeams(data: DemoState) {
     account.team ||= team;
     account.group ||= group;
   }
-  for (const account of data.accounts) account.scope = account.roleId === "admin" || account.scope === "全部" ? "全部" : account.scope === "本队" ? "本队" : "本组";
-  for (const role of data.roles) role.scope = role.id === "admin" ? "全部" : "本组";
+  for (const account of data.accounts) {
+    if (isTeacherAccount(account)) {
+      account.scope = "本人";
+      continue;
+    }
+    account.scope = account.roleId === "admin" || account.scope === "全部" ? "全部" : account.scope === "本队" ? "本队" : "本组";
+  }
+  for (const role of data.roles) {
+    if (role.id === "teacher") {
+      role.scope = "本人";
+      continue;
+    }
+    role.scope = role.id === "admin" ? "全部" : "本组";
+  }
   (data.importedBatches ??= []).push(batch);
   return true;
+}
+
+export function migrateTmTeacherAccountPermission(data: DemoState): boolean {
+  const batch = "tm-teacher-account-permission-v1";
+  if (data.importedBatches?.includes(batch)) return false;
+  let changed = false;
+  const tmRole = data.roles.find((role) => role.id === "tm");
+  if (tmRole && !tmRole.permissions.includes("teacher.account")) {
+    tmRole.permissions = [...tmRole.permissions, "teacher.account"];
+    changed = true;
+  }
+  (data.importedBatches ??= []).push(batch);
+  return changed || true;
 }
 
 const defaultDemoTeacherTeams: Record<string, readonly [string, string]> = {

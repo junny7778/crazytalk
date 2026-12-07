@@ -53,7 +53,7 @@ export function tone(
     status,
   )
     ? "success"
-    : ["待确认", "待处理", "等待判定", "培训中", "请假中", "待审批"].includes(
+    : ["待确认", "待处理", "等待判定", "培训中", "请假中", "待审批", "待离职"].includes(
           status,
         )
       ? "warning"

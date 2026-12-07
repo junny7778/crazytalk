@@ -39,7 +39,9 @@ export function ScheduleOverview({
       ? `学员当前为${student.status}，不可新增排课`
       : teacher?.status === "已离职"
         ? "老师已离职，不可新增排课"
-        : "";
+        : teacher?.status === "待离职" || teacher?.offboarding
+          ? "老师已发起离职，不可新增排课"
+          : "";
   const accountIssue = student ? schedulingBookingIssue(data,student.id) : teacher ? teacherSchedulingAccountIssue(teacher) : "";
   const noCredits = !!credits && credits.available < 1;
   const hint = blocked || (noCredits ? "可用课时不足，无法新增排课。" : credits?.error);

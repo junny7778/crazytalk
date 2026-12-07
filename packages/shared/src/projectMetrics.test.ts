@@ -30,6 +30,11 @@ it("缺席可消课，取消不计出勤；未配置目标与 0 分母分别保�
     actual: null,
     note: "",
   });
+  expect(projectMetrics(d, s, "2026-11").target).toBeNull();
+  const project = d.catalog.find((p) => p.type === "项目" && p.name === s.project)!;
+  const channel = d.catalog.find((c) => c.type === "渠道" && c.name === s.channel)!;
+  project.channelIds = [channel.id];
+  project.monthlyLessons = 12;
   expect(projectMetrics(d, s, "2026-11").target).toBe(12);
 });
 

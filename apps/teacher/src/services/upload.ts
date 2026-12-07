@@ -1,8 +1,14 @@
 import { businessHeaders, businessMode } from "@crazytalk/shared/react";
 
 const MAX_DIMENSION = 1600;
-const JPEG_QUALITY = 0.82;
+const IMAGE_QUALITY = 0.82;
 const MAX_BYTES = 5 * 1024 * 1024;
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "image/webp",
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+]);
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -22,15 +28,19 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+function canvasToBlob(
+  canvas: HTMLCanvasElement,
+  mime: string,
+  quality: number,
+): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
       (blob) => {
         if (blob) resolve(blob);
         else reject(new Error("图片压缩失败"));
       },
-      "image/jpeg",
-      JPEG_QUALITY,
+      mime,
+      quality,
     );
   });
 }
@@ -62,7 +72,13 @@ export async function compressLessonImage(file: File): Promise<{ blob: Blob; dat
     canvas.width = width;
     canvas.height = height;
     ctx.drawImage(img, 0, 0, width, height);
-    const blob = await canvasToBlob(canvas);
+    let blob = await canvasToBlob(canvas, "image/webp", IMAGE_QUALITY).catch(() => null);
+    if (!blob || blob.type !== "image/webp") {
+      blob = await canvasToBlob(canvas, "image/jpeg", IMAGE_QUALITY);
+    }
+    if (scale === 1 && ALLOWED_UPLOAD_MIMES.has(file.type) && blob.size >= file.size) {
+      return { blob: file, dataUrl: sourceUrl };
+    }
     const dataUrl = await blobToDataUrl(blob);
     return { blob, dataUrl };
   } catch {
@@ -78,12 +94,13 @@ export async function uploadLessonProgressPhoto(file: File): Promise<string> {
   if (!businessMode()) {
     return dataUrl;
   }
+  const contentType = ALLOWED_UPLOAD_MIMES.has(blob.type) ? blob.type : "image/jpeg";
   const response = await fetch("/api/files/raw", {
     method: "POST",
     credentials: "same-origin",
     headers: {
       ...businessHeaders(),
-      "Content-Type": "image/jpeg",
+      "Content-Type": contentType,
     },
     body: blob,
   });

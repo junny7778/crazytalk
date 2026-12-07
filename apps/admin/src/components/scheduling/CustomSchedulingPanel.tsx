@@ -156,7 +156,7 @@ export function CustomSchedulingPanel({
       {student && (
         <SchedulingAccountNotice key={student.id} student={student} />
       )}
-      {student && !teacher && data.teachers.filter(t=>t.status!=="已离职" && teacherSchedulingAccountIssue(t) && t.materialIds?.includes(materialId)).map(t=><div key={t.id} className="stack"><button className="flex-teacher-choice" disabled>{t.name} · 未绑定 ClassIn</button><TeacherSchedulingAccountNotice teacher={t}/></div>)}
+      {student && !teacher && data.teachers.filter(t=>t.status==="在职" && !t.offboarding && teacherSchedulingAccountIssue(t) && t.materialIds?.includes(materialId)).map(t=><div key={t.id} className="stack"><button className="flex-teacher-choice" disabled>{t.name} · 未绑定 ClassIn</button><TeacherSchedulingAccountNotice teacher={t}/></div>)}
       {!teacherReview && <fieldset
         disabled={busy || preview || !can("schedule.create")}
         className="schedule-custom-settings"

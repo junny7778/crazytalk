@@ -9,6 +9,8 @@ import {
   isOpsRole,
   matchingSurveyOptions,
   maxSurveyInterests,
+  normalizeStudentLevel,
+  studentLevelOption,
   studentSurveyDetails,
   studentSurveyInterests,
   studentProfileSchema,
@@ -147,7 +149,7 @@ export default function StudentProfileEditor({
         "foreignTeacherExperience",
         "materialIds",
         "preferences",
-        ...(!hasReports ? (["material", "unit"] as const) : []),
+        ...(!hasReports ? (["material"] as const) : []),
       ];
       const changed = keys.filter(
         (key) => JSON.stringify(profile[key]) !== JSON.stringify(initialProfile.current[key]),
@@ -296,8 +298,8 @@ export default function StudentProfileEditor({
               <Choice
                 label="口语基础"
                 options={matchingSurveyOptions.level}
-                value={matchingSurveyOptions.level.find((option) => option.slice(0, 2) === draft.level) ?? draft.level}
-                onChange={(level) => patch({ level: level.slice(0, 2) })}
+                value={studentLevelOption(draft.level) || draft.level}
+                onChange={(level) => patch({ level: normalizeStudentLevel(level) })}
               />
             </Field>
             <Field label="小孩性格">
@@ -376,6 +378,23 @@ export default function StudentProfileEditor({
         </section>
         <section>
           <h3>服务归属</h3>
+          {(!data.catalog.some((item) => item.type === "渠道" && item.enabled) ||
+            !data.catalog.some((item) => item.type === "项目" && item.enabled)) &&
+            can("org.manage") && (
+              <div className="row wrap" style={{ marginBottom: 8 }}>
+                <small className="muted">尚未维护渠道或项目目录。</small>
+                <button
+                  type="button"
+                  className="text-link"
+                  onClick={() => {
+                    onClose();
+                    navigate("/settings?tab=org");
+                  }}
+                >
+                  前往维护项目与渠道
+                </button>
+              </div>
+            )}
           <div className="student-profile-fields">
             <Field label="渠道">
               <Choice
@@ -415,6 +434,14 @@ export default function StudentProfileEditor({
                 ...(chosen && (!student || !hasReports) ? { material: chosen.name } : {}),
               });
             }}
+            onManageMaterials={
+              can("basics.manage")
+                ? () => {
+                    onClose();
+                    navigate("/settings?tab=basics&catalog=教材");
+                  }
+                : undefined
+            }
           />
           {student && hasReports && (
             <small className="muted">已有课后进度，更换教材仅影响后续新排课程，不影响历史课程记录。</small>
@@ -455,12 +482,6 @@ export default function StudentProfileEditor({
                 <input
                   value={draft.material}
                   onChange={(event) => patch({ material: event.target.value })}
-                />
-              </Field>
-              <Field label="起始单元／页码">
-                <input
-                  value={draft.unit}
-                  onChange={(event) => patch({ unit: event.target.value })}
                 />
               </Field>
             </div>

@@ -3,10 +3,9 @@ import StudentClasses from "../components/StudentClasses";
 import ProfileCard from "../components/ProfileCard";
 import { studentProfileCard, type ProfileCardContent } from "../../../../packages/shared/src/profileCards";
 import {rosterValues} from "../lib/customerRoster";
-import { matchingSurveyOptions, studentOrganization, studentSurveyDetails } from "@crazytalk/shared";
+import { matchingSurveyOptions, studentOrganization } from "@crazytalk/shared";
 import {SurveyLink} from "../components/StudentSurvey";
 import StudentClassIn from "../components/StudentClassIn";
-import { formatStudentProgress } from "@crazytalk/shared";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Copy, ChevronDown } from "lucide-react";
@@ -27,7 +26,6 @@ import {
   StudentActionModal,
   type StudentAction,
 } from "../components/StudentActions";
-import StudentTasks from "../components/StudentTasks";
 import StudentCourses from "../components/StudentCourses";
 import { StudentLessonDrawer } from "../components/StudentLessonDrawer";
 import StudentService from "../components/StudentService";
@@ -169,6 +167,9 @@ export default function StudentDetail() {
     )
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time))[0];
   const events = data.events.filter((item) => item.studentId === student.id);
+  const completedLessonCount = data.lessons.filter(
+    (item) => item.studentId === student.id && item.status === "已完成",
+  ).length;
   const summary = getStudentSummary(data, student.id);
   const currentTeacher = summary.teacher.name || "暂未安排老师";
   const canManageService =
@@ -184,7 +185,6 @@ export default function StudentDetail() {
     name: "学生中文名",
     firstLessonDate: "首次上课日期",
   };
-  const surveyDetails = studentSurveyDetails(student);
   const displayedValue = (
     key: Parameters<typeof studentFieldValue>[1],
   ): ReactNode => {
@@ -195,12 +195,6 @@ export default function StudentDetail() {
         return student.age != null
           ? `${student.age} 岁`
           : matchingSurveyOptions.ageGroup.some((option) => option === student.ageText) ? null : student.ageText;
-      case "ageGroup":
-      case "membershipDuration":
-      case "listeningHours":
-      case "preferredLessonTime":
-      case "learningNotes":
-        return surveyDetails[key];
       case "teacherName":
         return currentTeacher;
       case "material":
@@ -257,6 +251,69 @@ export default function StudentDetail() {
     } catch {
       toast("复制未成功，请选中内容复制", { tone: "error" });
     }
+  }
+  const currentStudent = student;
+  const basicGroup = studentOverviewFieldGroups.find(
+    (group) => group.title === "学生基本信息",
+  );
+  const otherOverviewGroups = studentOverviewFieldGroups.filter(
+    (group) => group.title !== "学生基本信息",
+  );
+  function renderOverviewPanel(group: (typeof studentOverviewFieldGroups)[number]) {
+    return (
+      <Panel key={group.title} title={group.title}>
+        <Details
+          entries={group.fields
+            .concat(
+              group.title === "学生基本信息" && can("field.student_phone")
+                ? [{ key: "email", label: "邮箱" }]
+                : [],
+            )
+            .filter(
+              (field) =>
+                field.key !== "sourceSequence" &&
+                (field.key !== "legacyComplaints" ||
+                  can("feedback.view")),
+            )
+            .map((field): [string, ReactNode] => {
+              const value = displayedValue(field.key);
+              if (field.key === "phone" && currentStudent.phone)
+                return [
+                  field.label,
+                  <span className="student-copy-value">
+                    <span>
+                      {can("field.student_phone") && showPhone
+                        ? currentStudent.phone
+                        : `****${currentStudent.phone.slice(-4)}`}
+                    </span>
+                    {can("field.student_phone") && (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => setShowPhone(!showPhone)}
+                        >
+                          {showPhone ? "隐藏" : "显示"}
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          aria-label="复制手机号"
+                          onClick={() =>
+                            void copy(currentStudent.phone, "手机号")
+                          }
+                        >
+                          <Copy size={13} />
+                        </Button>
+                      </>
+                    )}
+                  </span>,
+                ];
+              return [fieldLabels[field.key] || field.label, value];
+            })}
+        />
+      </Panel>
+    );
   }
   return (
     <div className="stack student-detail">
@@ -424,14 +481,12 @@ export default function StudentDetail() {
           }
         />
         <StatCard
-          label="教材进度"
+          label="当前教材"
           title="查看学习进度"
-          value={
-            formatStudentProgress(summary.progress.unit) || "尚未记录学习进度"
-          }
+          value={summary.progress.material || "未绑定教材"}
           note={
-            <CardNote label="当前教材">
-              {summary.progress.material || "尚未填写"}
+            <CardNote label="累计已完成">
+              {completedLessonCount} 节
             </CardNote>
           }
           onClick={() => setTab("courses")}
@@ -442,78 +497,11 @@ export default function StudentDetail() {
       </div>
       {tab === "profile" && (
         <>
-          <ClassInOperationFeedback studentId={student.id}/><div className="profile-service-grid"><SurveyLink key={"survey-"+student.id} student={student}/><StudentClassIn key={student.id} student={student}/></div><StudentClasses studentId={student.id}/>
-          {studentOverviewFieldGroups
-            .filter(
-              (group) =>
-                !["换老师记录", "月度上课情况", "课中相关"].includes(
-                  group.title,
-                ),
-            )
-            .sort((a, b) => {
-              const order = [
-                "学生基本信息",
-                "学习特点与偏好",
-                "上课偏好与备注",
-                "订单与续课",
-                "教学安排",
-              ];
-              return order.indexOf(a.title) - order.indexOf(b.title);
-            })
-            .map((group) => (
-              <Panel key={group.title} title={group.title}>
-                <Details
-                  entries={group.fields
-                    .concat(
-                      group.title === "学生基本信息" && can("field.student_phone")
-                        ? [{ key: "email", label: "邮箱" }]
-                        : [],
-                    )
-                    .filter(
-                      (field) =>
-                        field.key !== "sourceSequence" &&
-                        (field.key !== "legacyComplaints" ||
-                          can("feedback.view")),
-                    )
-                    .map((field): [string, ReactNode] => {
-                      const value = displayedValue(field.key);
-                      if (field.key === "phone" && student.phone)
-                        return [
-                          field.label,
-                          <span className="student-copy-value">
-                            <span>
-                              {can("field.student_phone") && showPhone
-                                ? student.phone
-                                : `****${student.phone.slice(-4)}`}
-                            </span>
-                            {can("field.student_phone") && (
-                              <>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  onClick={() => setShowPhone(!showPhone)}
-                                >
-                                  {showPhone ? "隐藏" : "显示"}
-                                </Button>
-                                <Button
-                                  size="xs"
-                                  variant="ghost"
-                                  aria-label="复制手机号"
-                                  onClick={() =>
-                                    void copy(student.phone, "手机号")
-                                  }
-                                >
-                                  <Copy size={13} />
-                                </Button>
-                              </>
-                            )}
-                          </span>,
-                        ];
-                      return [fieldLabels[field.key] || field.label, value];
-                    })}
-                />
-              </Panel>
-            ))}
+          <ClassInOperationFeedback studentId={student.id}/>
+          {basicGroup && renderOverviewPanel(basicGroup)}
+          <div className="profile-service-grid"><SurveyLink key={"survey-"+student.id} student={student}/><StudentClassIn key={student.id} student={student}/></div>
+          <StudentClasses studentId={student.id}/>
+          {otherOverviewGroups.map((group) => renderOverviewPanel(group))}
         </>
       )}
       {tab === "courses" && (
@@ -527,33 +515,6 @@ export default function StudentDetail() {
             }
             onChangeTeacher={() => openAction("changeTeacher")}
           />
-          {student.monthlyRecords.length > 0 && (
-            <details className="student-history">
-              <summary>历史月度记录</summary>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>月份</th>
-                      <th>月应上课</th>
-                      <th>实际上课</th>
-                      <th>说明</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {student.monthlyRecords.map((item) => (
-                      <tr key={item.id}>
-                        <td>{item.month || "未填写"}</td>
-                        <td>{item.planned ?? "未填写"}</td>
-                        <td>{item.actual ?? "未填写"}</td>
-                        <td>{item.note || "未填写"}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </details>
-          )}
         </>
       )}
       {tab === "service" && (
@@ -580,21 +541,6 @@ export default function StudentDetail() {
           : tab === "service" ? [["回访记录", ["首三节课回访","二次回访","首月回访"]]]
           : tab === "credits" ? [["续费记录", ["停课日期","拉群日期（充值）","套餐共用","续费次数","应跟进月份","续费套餐","续费跟进日期","续费状态","实际续费日期","不续费原因"]]] : []
         ).map(([title, keys]) => <Panel key={String(title)} title={String(title)}><Details entries={(keys as string[]).map(k=>[k,rosterValues(student,data)[k] || "未填写"])}/></Panel>)
-      )}
-      {tab === "tasks" && (
-        <>
-          <StudentTasks
-            student={student}
-            onOpenLesson={openLesson}
-            onOpenFeedback={openFeedback}
-            onProcessLesson={(lessonId) => openAction("reschedule", lessonId)}
-            onOpenService={() => {
-              setTab("service");
-              const latest = events.find((event) => event.type === "退费");
-              if (latest) openRecord({ kind: "event", id: latest.id });
-            }}
-          />
-        </>
       )}
       {operationsOpen && (
         <Drawer

@@ -1,5 +1,10 @@
 import MaterialPicker from "../../components/MaterialPicker";
-import { teacherOffboardImpact, publicTeacherTags } from "@crazytalk/shared";
+import {
+  teacherOffboardPreview,
+  canNotifyOffboardStudent,
+  isUnstartedBooking,
+  publicTeacherTags,
+} from "@crazytalk/shared";
 import ProfileCard from "../../components/ProfileCard";
 import {
   teacherProfileCard,
@@ -12,7 +17,6 @@ import { organizationView } from "@crazytalk/shared";
 import ListPagination, { useListPage } from "../../components/ListPagination";
 import TeacherAttendance from "../../components/TeacherAttendance";
 import TeacherFeedback from "../../components/TeacherFeedback";
-import { formatStudentProgress } from "@crazytalk/shared";
 import TeacherSchedule from "../../components/TeacherSchedule";
 import { DatePicker } from "@crazytalk/ui";
 import DataTransferButton from "../../components/DataTransferButton";
@@ -35,13 +39,14 @@ import {
   Download,
 } from "lucide-react";
 import ClassInLinkForm from "../../components/ClassInLinkForm";
+import TeacherPortalAccountCard from "../../components/TeacherPortalAccountCard";
 import {
   isDemoTeacherMedia,
   removeDemoTeacherMedia,
   storeDemoTeacherMedia,
   useTeacherMediaSource,
 } from "../../lib/demoTeacherMedia";
-import { businessMode, useDemo } from "@crazytalk/shared/react";
+import { businessMode, businessRequest, useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
   configureBusinessClock,
@@ -67,6 +72,7 @@ import {
   SearchInput,
   StatCard,
   Tabs,
+  Tooltip,
 } from "@crazytalk/ui";
 import { exportCsv, tone, useBusinessAction } from "./common";
 import {
@@ -186,7 +192,7 @@ function TeacherPhoto({
   );
 }
 export default function Teachers() {
-  const { data: allData, can, act } = useDemo();
+  const { data: allData, can, act, roleId, accountId, preview: rolePreview } = useDemo();
   const run = useBusinessAction();
   const navigate = useNavigate();
   const { id } = useParams();
@@ -197,7 +203,7 @@ export default function Teachers() {
     params.get("status") ??
     (legacyView === "可排课"
       ? "在职"
-      : ["在职", "已离职"].includes(legacyView)
+      : ["在职", "待离职", "已离职"].includes(legacyView)
         ? legacyView
         : "");
   const training =
@@ -349,6 +355,15 @@ export default function Teachers() {
   const [payrollEndDate, setPayrollEndDate] = useState(DEMO_TODAY);
   const [offboardBusy, setOffboardBusy] = useState(false);
   const offboardSubmitting = useRef(false);
+  const [remoteOffboardPreview, setRemoteOffboardPreview] = useState<ReturnType<typeof teacherOffboardPreview> | null>(null);
+  const [editOffboardOpen, setEditOffboardOpen] = useState(false);
+  const [editEffectiveDate, setEditEffectiveDate] = useState(DEMO_TODAY);
+  const [editOffboardReason, setEditOffboardReason] = useState("");
+  const [editOffboardBusy, setEditOffboardBusy] = useState(false);
+  const [cancelOffboardOpen, setCancelOffboardOpen] = useState(false);
+  const [cancelOffboardReason, setCancelOffboardReason] = useState("");
+  const [cancelOffboardBusy, setCancelOffboardBusy] = useState(false);
+  const [noticeBusyId, setNoticeBusyId] = useState<string | null>(null);
   const [start, setStart] = useState(addDays(DEMO_TODAY, 1));
   const [end, setEnd] = useState(addDays(DEMO_TODAY, 7));
   const [reason, setReason] = useState("");
@@ -427,13 +442,30 @@ export default function Teachers() {
       key: "availability",
       label: "可授课时间",
       defaultVisible: true,
-      render: (t: Teacher) => (
-        <>
-          <span style={{ whiteSpace: "pre-line" }}>
-            {availabilitySummary(t)}
-          </span>
-        </>
-      ),
+      render: (t: Teacher) => {
+        const summary = availabilitySummary(t);
+        const segments = summary.split("；");
+        return (
+          <Tooltip
+            title="可授课时间"
+            disabled={!t.availability.length}
+            content={
+              <div className="teacher-availability-tooltip-list">
+                {segments.map((segment, index) => (
+                  <div
+                    key={`${index}-${segment}`}
+                    className="teacher-availability-tooltip-item"
+                  >
+                    {segment}
+                  </div>
+                ))}
+              </div>
+            }
+          >
+            <span className="teacher-availability-summary">{summary}</span>
+          </Tooltip>
+        );
+      },
     },
     {
       key: "needConfirm",
@@ -497,6 +529,23 @@ export default function Teachers() {
       render: (t: Teacher) =>
         `${data.feedback.filter((f) => f.teacherId === t.id && f.rating === "差评" && f.date >= addDays(DEMO_TODAY, -6) && f.date <= DEMO_TODAY).length} 条`,
     },
+    {
+      key: "portalAccount",
+      label: "老师端账号",
+      defaultVisible: false,
+      render: (t: Teacher) => {
+        const portalAccount = allData.accounts.find((a) => a.teacherId === t.id);
+        return (
+          <Badge
+            tone={
+              !portalAccount ? "neutral" : portalAccount.enabled ? "success" : "warning"
+            }
+          >
+            {!portalAccount ? "未开通" : portalAccount.enabled ? "已启用" : "已停用"}
+          </Badge>
+        );
+      },
+    },
   ];
   const visibleColumns = columns.filter(
     (column) => columnVisibility[column.key] ?? column.defaultVisible,
@@ -514,11 +563,79 @@ export default function Teachers() {
     setParams(p);
   };
   const teacherFeedback = data.feedback.filter((f) => f.teacherId === id);
-  const teacherStudents = data.students.filter((s) => s.teacherId === id);
+  const unstartedByStudent = new Map<string, number>();
+  for (const lesson of data.lessons) {
+    if (lesson.teacherId === id && isUnstartedBooking(lesson)) {
+      unstartedByStudent.set(
+        lesson.studentId,
+        (unstartedByStudent.get(lesson.studentId) ?? 0) + 1,
+      );
+    }
+  }
+  const noticeStudentIds = new Set(
+    (teacher?.offboarding?.studentNotices ?? []).map((n) => n.studentId),
+  );
+  const teacherStudents = data.students
+    .filter(
+      (s) =>
+        s.teacherId === id ||
+        unstartedByStudent.has(s.id) ||
+        noticeStudentIds.has(s.id),
+    )
+    .sort((a, b) => {
+      const aNotice = teacher?.offboarding?.studentNotices.find(
+        (n) => n.studentId === a.id,
+      );
+      const bNotice = teacher?.offboarding?.studentNotices.find(
+        (n) => n.studentId === b.id,
+      );
+      const aPending = aNotice && !aNotice.notified ? 1 : 0;
+      const bPending = bNotice && !bNotice.notified ? 1 : 0;
+      if (aPending !== bPending) return bPending - aPending;
+      return (
+        (unstartedByStudent.get(b.id) ?? 0) - (unstartedByStudent.get(a.id) ?? 0)
+      );
+    });
+  const currentAccount = accountId
+    ? allData.accounts.find((a) => a.id === accountId)
+    : undefined;
+  const canNotifyStudent = (student: (typeof data.students)[number]) => {
+    if (rolePreview) return false;
+    if (currentAccount) {
+      return canNotifyOffboardStudent(allData, currentAccount, student);
+    }
+    return roleId === "admin" && !accountId;
+  };
   const upcoming = data.lessons.filter(
     (l) => l.teacherId === id && l.date >= DEMO_TODAY && l.status === "未开始",
   );
-  const offboardImpact = teacherOffboardImpact(data, id || "");
+  const localOffboardPreview = teacherOffboardPreview(allData, id || "");
+  const offboardPreview =
+    businessMode() && remoteOffboardPreview
+      ? remoteOffboardPreview
+      : localOffboardPreview;
+  useEffect(() => {
+    if (!offboard || !id || !businessMode()) {
+      setRemoteOffboardPreview(null);
+      return;
+    }
+    let cancelled = false;
+    void businessRequest(
+      `/teachers/${encodeURIComponent(id)}/offboard-preview`,
+    )
+      .then((res) => {
+        if (!cancelled)
+          setRemoteOffboardPreview(
+            res as ReturnType<typeof teacherOffboardPreview>,
+          );
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteOffboardPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [offboard, id]);
   const affected = upcoming.filter((l) => l.date >= start && l.date <= end);
   const filtered = data.teachers.filter(
     (t) =>
@@ -549,7 +666,7 @@ export default function Teachers() {
     id: `t${Date.now()}`,
     name: "",
     photo: defaultPhotos[0],
-    so: "BigBrains",
+    so: data.catalog.find((c) => c.type === "SO" && c.enabled)?.name || "",
     accent: "B+",
     level: "T1",
     categories: ["少儿"],
@@ -711,7 +828,7 @@ export default function Teachers() {
                     请假
                   </Button>
                 )}
-                {can("teacher.offboard") && teacher.status !== "已离职" && (
+                {can("teacher.offboard") && teacher.status === "在职" && (
                   <Button
                     variant="ghost"
                     className="teacher-offboard-action"
@@ -776,8 +893,90 @@ export default function Teachers() {
                   <dt>队内组别</dt>
                   <dd>{teacher.group || "待分配"}</dd>
                 </div>
+                {(teacher.offboarding || teacher.payrollEndDate) && (
+                  <div>
+                    <dt>离职生效时间</dt>
+                    <dd>
+                      {teacher.offboarding?.effectiveDate || teacher.payrollEndDate}
+                      （薪资结算截止）
+                    </dd>
+                  </div>
+                )}
+                {teacher.offboarding?.reason && (
+                  <div>
+                    <dt>离职原因</dt>
+                    <dd>{teacher.offboarding.reason}</dd>
+                  </div>
+                )}
               </dl>
             </section>
+            {teacher.status === "待离职" && teacher.offboarding && (() => {
+              const ob = teacher.offboarding;
+              const todayStr = businessMode() ? configureBusinessClock() : DEMO_TODAY;
+              const totalCount = ob.totalNoticeCount ?? ob.studentNotices.length;
+              const doneCount =
+                ob.notifiedNoticeCount ??
+                ob.studentNotices.filter((n) => n.notified).length;
+              const overdue = ob.status === "pending_notice" && todayStr > ob.effectiveDate;
+              return (
+                <div
+                  className={`notice${ob.status === "pending_notice" ? " notice-danger" : ""}`}
+                  style={{ marginTop: 16 }}
+                >
+                  <AlertTriangle size={18} />
+                  <div className="stack-xs" style={{ flex: 1 }}>
+                    <strong>
+                      {ob.status === "pending_notice"
+                        ? `离职申请处理中 · 待教务通知学员（已通知 ${doneCount}/${totalCount} 位）`
+                        : `离职申请已生效 · 待到期（将于 ${ob.effectiveDate} 结束后正式离职并停用账号）`}
+                    </strong>
+                    <span>
+                      离职生效及薪资结算截止时间：{ob.effectiveDate}（含当天） · 原因：{ob.reason} · 该老师已停止参与排课。
+                    </span>
+                    {overdue && (
+                      <span>
+                        已超过原定离职生效时间（{ob.effectiveDate}），请督促相关教务在「学员」列表中尽快勾选「老师离职通知」，或调整离职生效时间。
+                      </span>
+                    )}
+                    <div className="row wrap" style={{ marginTop: 8 }}>
+                      {ob.status === "pending_notice" && (
+                        <Button
+                          size="sm"
+                          variant="primary"
+                          onClick={() => update("tab", "students")}
+                        >
+                          查看学员通知进度
+                        </Button>
+                      )}
+                      {can("teacher.offboard") && (
+                        <>
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setEditEffectiveDate(ob.effectiveDate);
+                              setEditOffboardReason(ob.reason);
+                              setEditOffboardOpen(true);
+                            }}
+                          >
+                            修改生效时间
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setCancelOffboardReason("");
+                              setCancelOffboardOpen(true);
+                            }}
+                          >
+                            撤销离职申请
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
             <section className="teacher-detail-section">
               <h3>教学信息</h3>
               <dl className="teacher-profile-grid" aria-label="教学信息">
@@ -859,9 +1058,14 @@ export default function Teachers() {
               <p style={{ whiteSpace: "pre-wrap" }}>{teacher.notes || "未填写"}</p>
             </section>
           </Panel>
-          {businessMode() && <Panel title="ClassIn 账号" action={can("teacher.edit") && <Button variant="primary" size="sm" onClick={()=>setClassInOpen(true)}>{teacher.classInUid ? "编辑关联" : "关联账号"}</Button>}>
+          <Panel title="ClassIn 账号" action={can("teacher.edit") && <Button variant="primary" size="sm" onClick={()=>setClassInOpen(true)}>{teacher.classInUid ? "编辑关联" : "关联账号"}</Button>}>
             <dl className="profile-summary-fields"><div><dt>关联状态</dt><dd><Badge tone={teacher.classInUid ? "success" : "neutral"}>{teacher.classInUid ? "已关联" : "待绑定"}</Badge></dd></div><div><dt>注册账号</dt><dd>{teacher.classInAccount || "—"}</dd></div><div><dt>ClassIn UID</dt><dd>{teacher.classInUid || "—"}</dd></div></dl>
-          </Panel>}
+          </Panel>
+          <TeacherPortalAccountCard
+            teacher={teacher}
+            account={allData.accounts.find((item) => item.teacherId === teacher.id)}
+            canManage={can("teacher.account")}
+          />
           {classInOpen && <Modal open width={480} title="关联 ClassIn 账号" onClose={()=>setClassInOpen(false)}>
             <ClassInLinkForm targetId={teacher.id} name={teacher.name} role="teacher" phone={teacher.classInAccount || teacher.phone} uid={teacher.classInUid} onSave={async(uid,account)=>{await act({type:"teacher.save",teacher:{...teacher,classInUid:uid,classInAccount:account || (uid===teacher.classInUid ? teacher.classInAccount : "")}});setClassInOpen(false);}}/>
           </Modal>}
@@ -1028,38 +1232,120 @@ export default function Teachers() {
               ) : tab === "schedule" ? (
                 <TeacherSchedule key={teacher.id} teacherId={teacher.id} />
               ) : tab === "students" ? (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>学员</th>
-                        <th>项目</th>
-                        <th>负责教务</th>
-                        <th>教材</th>
-                        <th>学习进度</th>
-                        <th>状态</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {teacherStudents.map((s) => (
-                        <tr key={s.id}>
-                          <td>
-                            <Link to={`/students/${s.id}`}>{s.name}</Link>
-                          </td>
-                          <td>{s.project || "—"}</td>
-                          <td>{s.owner || "—"}</td>
-                          <td>{s.material || "—"}</td>
-                          <td>{formatStudentProgress(s.unit) || "—"}</td>
-                          <td>
-                            <Badge tone="success">{s.status}</Badge>
-                          </td>
+                <div className="stack">
+                  {teacher.offboarding &&
+                    (teacher.offboarding.totalNoticeCount ??
+                      teacher.offboarding.studentNotices.length) > 0 && (() => {
+                      const ob = teacher.offboarding!;
+                      const totalCount =
+                        ob.totalNoticeCount ?? ob.studentNotices.length;
+                      const doneCount =
+                        ob.notifiedNoticeCount ??
+                        ob.studentNotices.filter((n) => n.notified).length;
+                      const hasMaskedOthers = ob.studentNotices.some(
+                        (n) => !data.students.some((s) => s.id === n.studentId),
+                      );
+                      return (
+                        <div className="notice">
+                          <AlertTriangle size={18} />
+                          <span>
+                            离职生效时间：{ob.effectiveDate} · 「老师离职通知」进度：已通知{" "}
+                            {doneCount} / {totalCount} 位有未结束课程的学员。
+                            {hasMaskedOthers
+                              ? "（含其他教务组学员待通知进度，仅对应负责教务/教务组长/管理员可操作）"
+                              : ""}
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>学员</th>
+                          <th>项目</th>
+                          <th>负责教务</th>
+                          <th>教材</th>
+                          <th>未结束课程</th>
+                          <th>剩余课时</th>
+                          <th>状态</th>
+                          {teacher.offboarding && <th>老师离职通知</th>}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {!teacherStudents.length && (
-                    <EmptyState title="还没有名下学员" />
-                  )}
+                      </thead>
+                      <tbody>
+                        {teacherStudents.map((s) => {
+                          const unstartedCount = unstartedByStudent.get(s.id) ?? 0;
+                          const notice = teacher.offboarding?.studentNotices.find(
+                            (n) => n.studentId === s.id,
+                          );
+                          const canCheckNotice =
+                            Boolean(notice) &&
+                            canNotifyStudent(s) &&
+                            teacher.offboarding?.status === "pending_notice";
+                          return (
+                            <tr key={s.id}>
+                              <td>
+                                <Link to={`/students/${s.id}`}>{s.name}</Link>
+                              </td>
+                              <td>{s.project || "—"}</td>
+                              <td>{s.owner || "—"}</td>
+                              <td>{s.material || "—"}</td>
+                              <td>
+                                {unstartedCount > 0
+                                  ? `${unstartedCount} 节`
+                                  : notice
+                                    ? `${notice.initialUnstartedLessons} 节`
+                                    : "0 节"}
+                              </td>
+                              <td>{s.balance}</td>
+                              <td>
+                                <Badge tone="success">{s.status}</Badge>
+                              </td>
+                              {teacher.offboarding && (
+                                <td>
+                                  {notice ? (
+                                    <label className="row gap-8">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`老师离职通知 ${s.name}`}
+                                        checked={notice.notified}
+                                        disabled={
+                                          !canCheckNotice || noticeBusyId === s.id
+                                        }
+                                        onChange={async (e) => {
+                                          setNoticeBusyId(s.id);
+                                          try {
+                                            await run({
+                                              type: "teacher.offboard.notifyStudent",
+                                              teacherId: teacher.id,
+                                              studentId: s.id,
+                                              notified: e.target.checked,
+                                            });
+                                          } finally {
+                                            setNoticeBusyId(null);
+                                          }
+                                        }}
+                                      />
+                                      <span>
+                                        {notice.notified
+                                          ? `已通知${notice.notifiedBy ? `（${notice.notifiedBy}）` : ""}`
+                                          : "未通知"}
+                                      </span>
+                                    </label>
+                                  ) : (
+                                    <span className="muted">无需通知</span>
+                                  )}
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                    {!teacherStudents.length && (
+                      <EmptyState title="还没有名下学员" />
+                    )}
+                  </div>
                 </div>
               ) : tab === "attendance" ? (
                 <TeacherAttendance key={teacher.id} teacherId={teacher.id} />
@@ -1228,7 +1514,7 @@ export default function Teachers() {
                 }}
               >
                 <option value="">全部任职状态</option>
-                {["在职", "已离职"].map((value) => (
+                {["在职", "待离职", "已离职"].map((value) => (
                   <option key={value} value={value}>
                     {value}
                   </option>
@@ -1588,7 +1874,7 @@ export default function Teachers() {
                     <Field label="在职状态">
                       <Select
                         value={edit.status}
-                        disabled={edit.status === "已离职"}
+                        disabled={edit.status !== "在职"}
                         onValueChange={(value) => {
                           const status = (["在职"] as const).find(
                             (item) => item === value,
@@ -1596,8 +1882,11 @@ export default function Teachers() {
                           if (status) setEdit({ ...edit, status });
                         }}
                       >
-                        {["在职", "已离职"].map((status) => (
-                          <option key={status} disabled={status === "已离职"}>
+                        {(edit.status === "待离职"
+                          ? ["在职", "待离职", "已离职"]
+                          : ["在职", "已离职"]
+                        ).map((status) => (
+                          <option key={status} disabled={status !== "在职"}>
                             {status}
                           </option>
                         ))}
@@ -1612,12 +1901,28 @@ export default function Teachers() {
                           setEdit({ ...edit, so: value })
                         }
                       >
+                        {!data.catalog.some((c) => c.type === "SO" && c.enabled) && (
+                          <option value="">请先在设置中新增 SO</option>
+                        )}
                         {data.catalog
                           .filter((c) => c.type === "SO" && c.enabled)
                           .map((c) => (
                             <option key={c.id}>{c.name}</option>
                           ))}
                       </Select>
+                      {!data.catalog.some((c) => c.type === "SO" && c.enabled) &&
+                        can("basics.manage") && (
+                          <button
+                            type="button"
+                            className="text-link"
+                            onClick={() => {
+                              setEdit(null);
+                              navigate("/settings?tab=basics&catalog=SO");
+                            }}
+                          >
+                            前往设置维护 SO
+                          </button>
+                        )}
                     </Field>
                     <Field label="负责 TM">
                       <Select
@@ -1692,7 +1997,22 @@ export default function Teachers() {
                     </Field>
                   </div>
                   <h3 className="teacher-form-section-title">教学信息</h3>
-                  <Field label="可授教材"><MaterialPicker label="可授教材" catalog={data.catalog} value={edit.materialIds || []} onChange={materialIds => setEdit({...edit, materialIds})}/></Field>
+                  <Field label="可授教材">
+                    <MaterialPicker
+                      label="可授教材"
+                      catalog={data.catalog}
+                      value={edit.materialIds || []}
+                      onChange={materialIds => setEdit({...edit, materialIds})}
+                      onManageMaterials={
+                        can("basics.manage")
+                          ? () => {
+                              setEdit(null);
+                              navigate("/settings?tab=basics&catalog=教材");
+                            }
+                          : undefined
+                      }
+                    />
+                  </Field>
                   <Field label="能教的类别" required>
                     <div className="row wrap">
                       {["少儿", "成人", "商务", "雅思", "零基础", "托福"].map(
@@ -2187,20 +2507,29 @@ export default function Teachers() {
         open={offboard && !!teacher}
         onClose={() => { if (!offboardSubmitting.current) setOffboard(false); }}
         title={`办理 ${teacher?.name} 离职`}
-        width={440}
+        width={460}
         footer={
           <>
             <Button disabled={offboardBusy} onClick={() => setOffboard(false)}>取消</Button>
             <Button
               variant="danger-solid"
-              disabled={!reason.trim() || !payrollEndDate || teacher?.status === "已离职"}
+              disabled={!reason.trim() || !payrollEndDate || teacher?.status !== "在职"}
               loading={offboardBusy}
               onClick={async () => {
                 if (!teacher || offboardSubmitting.current) return;
                 offboardSubmitting.current = true;
                 setOffboardBusy(true);
                 try {
-                  await run({type:"teacher.offboard",teacherId:teacher.id,reason,payrollEndDate}, () => setOffboard(false));
+                  await run(
+                    {
+                      type: "teacher.offboard",
+                      teacherId: teacher.id,
+                      reason,
+                      effectiveDate: payrollEndDate,
+                      payrollEndDate,
+                    },
+                    () => setOffboard(false),
+                  );
                 } finally {
                   offboardSubmitting.current = false;
                   setOffboardBusy(false);
@@ -2213,32 +2542,144 @@ export default function Teachers() {
         }
       >
         <div className="stack">
-          <div className={`notice${offboardImpact.students.length || offboardImpact.lessons.length ? " notice-danger" : ""}`}>
+          <div className={`notice${offboardPreview.totalStudentCount || offboardPreview.unstartedLessonCount ? " notice-danger" : ""}`}>
             <AlertTriangle size={18} />
             <span>
-              {offboardImpact.lessons.length
-                ? `该老师有 ${offboardImpact.students.length} 位学员，合计 ${offboardImpact.lessons.length} 节待上课程。离职后，相关课程将全部取消，请提前通知相关学员。`
-                : offboardImpact.students.length
-                  ? `该老师有 ${offboardImpact.students.length} 位学员需要继续上课，目前暂无待上课程。离职后将解除相关教学安排，请提前通知相关学员。`
-                  : "老师离职后将无法再安排上课，目前该老师没有需要继续上课的学员。"}
+              {offboardPreview.unstartedLessonCount
+                ? `该老师有 ${offboardPreview.noticeStudentCount} 位学员，合计 ${offboardPreview.unstartedLessonCount} 节未结束已排课程。发起后将通知相关教务，待教务在「学员」列表中全部勾选「老师离职通知」后离职申请生效。`
+                : offboardPreview.boundOnlyStudentCount
+                  ? `该老师有 ${offboardPreview.boundOnlyStudentCount} 位已绑定学员，目前暂无未结束已排课程（无需提前勾选通知）。确认后离职申请将直接生效，到达离职生效时间后正式离职并解除绑定。`
+                  : "老师发起离职后将立即无法参与排课，目前该老师没有未结束已排课程或需要跟进的学员。"}
             </span>
           </div>
-          <Field label="计薪结束时间" required>
+          <Field label="离职生效时间" required>
             <DatePicker
-              aria-label="计薪结束时间"
-              min={DEMO_TODAY}
+              aria-label="离职生效时间"
+              min={businessMode() ? configureBusinessClock() : DEMO_TODAY}
               required
               disabled={offboardBusy}
               value={payrollEndDate}
               onValueChange={setPayrollEndDate}
             />
           </Field>
-          <small>确认后老师立即离职。固定课时底薪计至所选日期（含当天）。</small>
+          <small>
+            离职生效时间同时等于薪资结算截止时间（含当天）。发起离职后老师立即停止排课，生效日及之前既有课程照常进行，到期后正式离职并停用老师端账号。
+          </small>
           <Field label="离职原因" required>
             <textarea
               disabled={offboardBusy}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
+            />
+          </Field>
+        </div>
+      </Modal>
+      <Modal
+        open={editOffboardOpen && !!teacher?.offboarding}
+        onClose={() => { if (!editOffboardBusy) setEditOffboardOpen(false); }}
+        title={`修改 ${teacher?.name} 离职生效时间`}
+        width={440}
+        footer={
+          <>
+            <Button disabled={editOffboardBusy} onClick={() => setEditOffboardOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              disabled={!editEffectiveDate || editOffboardBusy}
+              loading={editOffboardBusy}
+              onClick={async () => {
+                if (!teacher) return;
+                setEditOffboardBusy(true);
+                try {
+                  await run(
+                    {
+                      type: "teacher.offboard.update",
+                      teacherId: teacher.id,
+                      effectiveDate: editEffectiveDate,
+                      reason: editOffboardReason.trim() || undefined,
+                    },
+                    () => setEditOffboardOpen(false),
+                  );
+                } finally {
+                  setEditOffboardBusy(false);
+                }
+              }}
+            >
+              保存离职生效时间
+            </Button>
+          </>
+        }
+      >
+        <div className="stack">
+          <Field label="离职生效时间" required>
+            <DatePicker
+              aria-label="修改离职生效时间"
+              min={businessMode() ? configureBusinessClock() : DEMO_TODAY}
+              required
+              disabled={editOffboardBusy}
+              value={editEffectiveDate}
+              onValueChange={setEditEffectiveDate}
+            />
+          </Field>
+          <small>
+            离职生效时间同时作为薪资结算截止时间（含当天）。若申请已确认生效且日期提前，系统将同步取消新日期之后的未开始课程。
+          </small>
+          <Field label="离职原因">
+            <textarea
+              disabled={editOffboardBusy}
+              value={editOffboardReason}
+              onChange={(e) => setEditOffboardReason(e.target.value)}
+            />
+          </Field>
+        </div>
+      </Modal>
+      <Modal
+        open={cancelOffboardOpen && !!teacher?.offboarding}
+        onClose={() => { if (!cancelOffboardBusy) setCancelOffboardOpen(false); }}
+        title={`撤销 ${teacher?.name} 离职申请`}
+        width={440}
+        footer={
+          <>
+            <Button disabled={cancelOffboardBusy} onClick={() => setCancelOffboardOpen(false)}>取消</Button>
+            <Button
+              variant="danger-solid"
+              loading={cancelOffboardBusy}
+              onClick={async () => {
+                if (!teacher) return;
+                setCancelOffboardBusy(true);
+                try {
+                  await run(
+                    {
+                      type: "teacher.offboard.cancel",
+                      teacherId: teacher.id,
+                      reason: cancelOffboardReason.trim() || undefined,
+                    },
+                    () => setCancelOffboardOpen(false),
+                  );
+                } finally {
+                  setCancelOffboardBusy(false);
+                }
+              }}
+            >
+              确认撤销离职
+            </Button>
+          </>
+        }
+      >
+        <div className="stack">
+          <div className={`notice${teacher?.offboarding?.status === "scheduled" ? " notice-danger" : ""}`}>
+            <AlertTriangle size={18} />
+            <span>
+              {teacher?.offboarding?.status === "scheduled"
+                ? "该离职申请已确认生效，原生效时间之后的课程已被取消。撤销后老师将恢复在职与排课资格，但已取消课程不会自动恢复，需由教务重新排课。"
+                : "撤销后老师将立即恢复「在职」状态与排课资格，已生成的教务离职通知待办将自动关闭，并同步通知老师端。"}
+            </span>
+          </div>
+          <Field label="撤销说明">
+            <textarea
+              disabled={cancelOffboardBusy}
+              placeholder="选填，将同步通知老师"
+              value={cancelOffboardReason}
+              onChange={(e) => setCancelOffboardReason(e.target.value)}
             />
           </Field>
         </div>

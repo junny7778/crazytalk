@@ -1,4 +1,5 @@
 import type { DemoState, Student, Teacher } from "./model";
+import { normalizeStudentLevel } from "./studentSurvey";
 
 export type TeacherCardFields = { name:string; specialties:string; certificates:string; education:string; experience:string; message:string };
 export type ProfileCardContent = { title: string; text: string; photo?: string; teacher?:TeacherCardFields };
@@ -22,14 +23,15 @@ const interestNotes: [RegExp, string][] = [
 ];
 export function studentProfileCard(student: Student, lessons: DemoState["lessons"]): ProfileCardContent {
   const first = lessons.filter(l => l.studentId === student.id && l.status !== "已取消").sort((a,b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`))[0];
-  const age = student.age != null ? `${student.age} years old` : (student.ageGroup ?? student.ageText).replace(/幼儿/g,"Young child").replace(/少儿/g,"Child").replace(/大童/g,"Older child").replace(/岁/g," years");
+  const age = student.age != null ? `${student.age} years old` : (student.ageGroup || student.ageText).replace(/幼儿/g,"Young child").replace(/少儿/g,"Child").replace(/大童/g,"Older child").replace(/岁/g," years");
+  const level = normalizeStudentLevel(student.level);
   const personality = /内向|慢热/.test(student.personality) ? "Slow to warm up. Use a gentle voice, be patient and build rapport first." : /活泼|外向|自来熟/.test(student.personality) ? "Outgoing. Encourage expression and keep activities focused." : "To be completed by the coordinator.";
   const interests = interestNotes.filter(([pattern]) => pattern.test(student.interests || "")).map(([,note])=>note);
   return {title: "Student profile", text: [
     `Name: ${student.chineseName || student.name}${student.englishName ? ` (${student.englishName})` : ""}\nID: ${student.id}`,
     `Gender: ${{男:"Boy",女:"Girl"}[student.gender] || "Not provided"}\nAge: ${age || "Not provided"}`,
     `Textbook: ${student.material || "To be confirmed"}\nFirst class: ${first ? `${first.date} ${first.time}` : student.firstLessonDate || "Not scheduled"}`,
-    `Oral level: ${student.level || "Not provided"}\n${levelNotes[student.level] || "Teaching guidance: to be completed by the coordinator."}`,
+    `Oral level: ${level || "Not provided"}\n${levelNotes[level] || "Teaching guidance: to be completed by the coordinator."}`,
     `Previous experience with foreign teachers: ${{有:"Yes",无:"None",没有:"None"}[student.foreignTeacherExperience] || "Not provided"}`,
     `Teaching notes: ${personality}`, `Interests and icebreakers:\n${interests.join("\n") || "To be completed by the coordinator."}`,
     ...(student.interests ? [`Original interests (coordinator review): ${student.interests}`] : []),

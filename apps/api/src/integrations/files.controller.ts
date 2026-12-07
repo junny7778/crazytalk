@@ -1,4 +1,4 @@
-import { Body, Controller, Get, NotFoundException, Param, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, NotFoundException, Param, Post, Query, Req, Res } from "@nestjs/common";
 import { createWriteStream, createReadStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
@@ -8,9 +8,40 @@ import { resolve } from "node:path";
 import { z } from "zod";
 import { requireIdentity } from "../auth";
 import { scopeState } from "../../../../packages/shared/src/access";
-import { database, readState } from "../store";
+import { database, readStateReadOnly } from "../store";
 import { randomUUID } from "node:crypto";
 import { attachmentOss, newAttachmentBucket } from "./attachment-oss";
+
+const THUMB_PROCESS = "image/resize,w_480,m_lfit/quality,q_80/format,webp";
+const MAX_VISIBLE_FILES_CACHE = 200;
+const FILE_URL_RE = /\/api\/files\/([a-zA-Z0-9_-]+)/g;
+const visibleFilesCache = new Map<string, Set<string>>();
+
+function extractFileIds(value: unknown, ids: Set<string>): void {
+  if (typeof value === "string") {
+    if (!value.includes("/api/files/")) return;
+    FILE_URL_RE.lastIndex = 0;
+    for (const match of value.matchAll(FILE_URL_RE)) {
+      if (match[1]) ids.add(match[1]);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) extractFileIds(item, ids);
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const item of Object.values(value)) extractFileIds(item, ids);
+  }
+}
+
+function cacheVisibleFiles(key: string, ids: Set<string>) {
+  if (visibleFilesCache.size >= MAX_VISIBLE_FILES_CACHE) {
+    const oldest = visibleFilesCache.keys().next().value;
+    if (oldest !== undefined) visibleFilesCache.delete(oldest);
+  }
+  visibleFilesCache.set(key, ids);
+}
 
 const uploadSchema = z.object({ data: z.string().regex(/^data:((image\/(png|jpeg|webp|gif)|video\/(mp4|webm)|application\/pdf));base64,[A-Za-z0-9+/]+=*$/) });
 @Controller("files")
@@ -75,44 +106,94 @@ export class FilesController {
     return { id, url: "/api/files/" + id };
   }
 
-  private async openAttachment(path: string, range?: { start: number; end: number }): Promise<Readable> {
-    if (!path.startsWith("oss://")) return createReadStream(path, range);
+  private async openAttachment(
+    path: string,
+    range?: { start: number; end: number },
+    process?: string,
+  ): Promise<{ stream: Readable; contentType?: string; contentLength?: number }> {
+    if (!path.startsWith("oss://")) return { stream: createReadStream(path, range) };
     const locator = new URL(path);
     const client = await attachmentOss(locator.hostname);
     const headers = range ? { Range: "bytes=" + range.start + "-" + range.end } : undefined;
-    const { stream, res } = await client.getStream(locator.pathname.slice(1), { headers });
+    const { stream, res } = await client.getStream(locator.pathname.slice(1), {
+      headers,
+      ...(process ? { process } : {}),
+    });
     if (!(stream instanceof Readable) || (range && res.status !== 206)) {
       if (stream instanceof Readable) stream.destroy();
       throw new Error("OSS did not return the requested attachment stream");
     }
-    return stream;
+    const resHeaders = res.headers as Record<string, string | string[] | undefined>;
+    const rawType = resHeaders["content-type"];
+    const rawLength = resHeaders["content-length"];
+    const contentType = Array.isArray(rawType) ? rawType[0] : rawType;
+    const lengthStr = Array.isArray(rawLength) ? rawLength[0] : rawLength;
+    const parsedLength = lengthStr !== undefined ? Number(lengthStr) : undefined;
+    return {
+      stream,
+      contentType,
+      contentLength: Number.isFinite(parsedLength) ? parsedLength : undefined,
+    };
   }
 
   @Get(":id")
-  async read(@Req() request: IncomingMessage, @Param("id") id: string, @Res() response: ServerResponse) {
+  async read(
+    @Req() request: IncomingMessage,
+    @Param("id") id: string,
+    @Query("thumb") thumb: string | undefined,
+    @Res() response: ServerResponse,
+  ) {
     const identity = await requireIdentity(request);
     const file = await database.attachment.findUnique({ where: { id } });
     if (!file) throw new NotFoundException();
     if (file.ownerId !== identity.accountId) {
-      const visible = scopeState(await readState(), identity);
-      if (!JSON.stringify(visible).includes("/api/files/" + id)) throw new NotFoundException();
+      const state = await readStateReadOnly();
+      const cacheKey = `${state.revision}:${identity.accountId}:${identity.roleId}:${identity.teacherId ?? ""}:${identity.name}`;
+      let visibleIds = visibleFilesCache.get(cacheKey);
+      if (!visibleIds) {
+        visibleIds = new Set<string>();
+        extractFileIds(scopeState(state, identity), visibleIds);
+        cacheVisibleFiles(cacheKey, visibleIds);
+      }
+      if (!visibleIds.has(id)) throw new NotFoundException();
     }
-    response.setHeader("Content-Type", file.mime);
     response.setHeader("X-Content-Type-Options", "nosniff");
-    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Cache-Control", "private, max-age=600, immutable");
+    response.setHeader("Vary", "Cookie");
     const range = request.headers.range;
     response.setHeader("Accept-Ranges", "bytes");
     if (range) {
+      response.setHeader("Content-Type", file.mime);
       const match = /^bytes=(\d+)-(\d*)$/.exec(range);
       if (!match) { response.writeHead(416, { "Content-Range": "bytes */" + file.size }); response.end(); return; }
       const start = Number(match[1]), end = match[2] ? Math.min(Number(match[2]), file.size - 1) : file.size - 1;
       if (start > end || start >= file.size) { response.writeHead(416, { "Content-Range": "bytes */" + file.size }); response.end(); return; }
-      const stream = await this.openAttachment(file.path, { start, end });
+      const { stream } = await this.openAttachment(file.path, { start, end });
       response.writeHead(206, { "Content-Range": "bytes " + start + "-" + end + "/" + file.size, "Content-Length": end - start + 1 });
       await pipeline(stream, response);
       return;
     }
-    const stream = await this.openAttachment(file.path);
+    const useThumb =
+      thumb === "1" &&
+      file.path.startsWith("oss://") &&
+      file.mime.startsWith("image/") &&
+      file.mime !== "image/gif";
+    if (useThumb) {
+      try {
+        const opened = await this.openAttachment(file.path, undefined, THUMB_PROCESS);
+        response.setHeader("Content-Type", opened.contentType || file.mime);
+        if (opened.contentLength !== undefined) {
+          response.setHeader("Content-Length", opened.contentLength);
+        }
+        await pipeline(opened.stream, response);
+        return;
+      } catch (error) {
+        if (response.headersSent) throw error;
+        process.stderr.write(`Thumbnail transform fallback for ${id}: ${error instanceof Error ? error.message : String(error)}\n`);
+      }
+    }
+    response.setHeader("Content-Type", file.mime);
+    const { stream } = await this.openAttachment(file.path);
     response.setHeader("Content-Length", file.size);
     await pipeline(stream, response);
   }

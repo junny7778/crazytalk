@@ -14,6 +14,10 @@ const en = {
   showPassword: "Show password",
   hidePassword: "Hide password",
   accountHelpCaption: "For account help, contact your TM.",
+  sessionExpiredError: "Your session has expired. Please sign in again.",
+  teacherPortalOnlyError: "Please sign in with a teacher account.",
+  adminSessionOnTeacherPortalError:
+    "You are currently signed in to an admin account. Please sign in with a teacher account.",
 
   // Bottom 5-Tab Navigation
   tabToday: "Today",
@@ -212,7 +216,9 @@ const en = {
   studentFeedbackShortRule: "Min 80 words · one per cycle",
   profileFeedbackHistoryTitle: "Feedback history",
   profileRecentLessonsTitle: "Recent & upcoming lessons",
-  profileAllLessonsTitle: "All recent lessons",
+  profileAllLessonsTitle: "All lessons",
+  filterLessonsPast: "Past",
+  profileViewLessonLink: "Lesson",
   profileNoRecentLessons: "No recent lessons yet.",
   profileLevelPrefix: "Level",
   profileExperienceLabel: "Foreign teacher exp.",
@@ -396,6 +402,13 @@ const en = {
   signOutConfirmTitle: "Sign out?",
   signOutConfirmDesc: "You can sign back in with your teacher account.",
   signOutDemoNotice: "Demo mode stays signed in locally.",
+  offboardingCardTitle: "Offboarding status",
+  offboardingStatusPendingNotice: "Pending student notices",
+  offboardingStatusScheduled: "Scheduled",
+  offboardingStatusCompleted: "Offboarded",
+  offboardingEffectiveLabel: "Effective & payroll cutoff",
+  offboardingReasonLabel: "Reason",
+  offboardingProgressPre: "Student notices ",
 };
 
 export default en;

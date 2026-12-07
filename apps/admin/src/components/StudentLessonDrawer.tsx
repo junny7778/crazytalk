@@ -8,7 +8,6 @@ import {
 } from "lucide-react";
 import { operationsNow } from "@crazytalk/shared";
 import ClassInOperationFeedback from "./ClassInOperationFeedback";
-import { formatStudentProgress } from "@crazytalk/shared";
 import { useEffect, useRef, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
@@ -18,7 +17,6 @@ import {
   canChangeStudentLesson,
   teacherName,
   lessonSchema,
-  canSubmitLessonReport,
   adminCancellationAbsenceTag,
   isAwaitingAttendanceReceipt,
   studentCancellationLeadMinutes,
@@ -229,7 +227,7 @@ export function StudentLessonDrawer({
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [pickedLessonId, setPickedLessonId] = useState<string | null>(lessonId);
   const [editing, setEditing] = useState<
-    "correct" | "cancel" | "report" | "incident" | null
+    "correct" | "cancel" | "incident" | null
   >(null);
   const [incidentReason, setIncidentReason] = useState("学员缺席");
   const [incidentMinutes, setIncidentMinutes] = useState("");
@@ -238,9 +236,6 @@ export function StudentLessonDrawer({
   const [deduct, setDeduct] = useState(true);
   const [units, setUnits] = useState("");
   const [reason, setReason] = useState("");
-  const [reportMaterial, setReportMaterial] = useState("");
-  const [reportFrom, setReportFrom] = useState("");
-  const [reportTo, setReportTo] = useState("");
   const [cancelKind, setCancelKind] = useState("学员请假");
   const [waiverMode, setWaiverMode] = useState<
     "none" | "entitlement" | "leader_override"
@@ -465,14 +460,7 @@ export function StudentLessonDrawer({
               ? ""
               : String(lesson.confirmedUnits)));
   function requestClose(action: "close" | "back") {
-    if (
-      dirty ||
-      (editing === "report" &&
-        (reason.trim() ||
-          reportMaterial !== report?.material ||
-          reportFrom !== report?.from ||
-          reportTo !== report?.to))
-    ) {
+    if (dirty) {
       setDiscard(action);
       return;
     }
@@ -494,32 +482,6 @@ export function StudentLessonDrawer({
   }
   async function save() {
     if (!lesson || !editing || saving) return;
-    if (editing === "report") {
-      if (!report) return;
-      if (!reportMaterial.trim() || !reportTo.trim() || !reason.trim()) {
-        setError("请填写教材、结束页码和更正原因");
-        return;
-      }
-      setError("");
-      setSaving(true);
-      try {
-        await act({
-          type: "report.correct",
-          id: report.id,
-          material: reportMaterial,
-          from: reportFrom,
-          to: reportTo,
-          reason,
-        });
-        toast("教材进度已更正");
-        setEditing(null);
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : "保存未完成，请重试");
-      } finally {
-        setSaving(false);
-      }
-      return;
-    }
     setError("");
     if (editing === "incident") {
       const timedIncident = incidentReason === "老师迟到" || incidentReason === "老师早退";
@@ -673,9 +635,7 @@ export function StudentLessonDrawer({
                   variant={editing === "cancel" ? "danger-solid" : "primary"}
                   onClick={save}
                 >
-                  {saving ? (editing === "cancel" ? "正在取消课程" : "正在保存") : editing === "report"
-                    ? "保存教材进度"
-                    : editing === "cancel"
+                  {saving ? (editing === "cancel" ? "正在取消课程" : "正在保存") : editing === "cancel"
                       ? "确认取消课程"
                       : editing === "incident"
                         ? "提交异常登记"
@@ -986,35 +946,6 @@ export function StudentLessonDrawer({
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
                   placeholder="填写核实情况、沟通依据或后续处理建议"
-                />
-              </Field>
-            </section>
-          )}
-          {editing === "report" && (
-            <section {...(saving ? {inert:""}: {})} className="sc-editor">
-              <h3>更正教材进度</h3>
-              <Field label="更正教材" required>
-                <input
-                  value={reportMaterial}
-                  onChange={(event) => setReportMaterial(event.target.value)}
-                />
-              </Field>
-              <Field label="起始页码／章节">
-                <input
-                  value={reportFrom}
-                  onChange={(event) => setReportFrom(event.target.value)}
-                />
-              </Field>
-              <Field label="结束页码／章节" required>
-                <input
-                  value={reportTo}
-                  onChange={(event) => setReportTo(event.target.value)}
-                />
-              </Field>
-              <Field label="进度更正原因" required>
-                <textarea
-                  value={reason}
-                  onChange={(event) => setReason(event.target.value)}
                 />
               </Field>
             </section>
@@ -1345,14 +1276,6 @@ export function StudentLessonDrawer({
                         />
                       </button>
                     ) : null}
-                    {report.to ? (
-                      <p>
-                        {report.from
-                          ? `${formatStudentProgress(report.from)} → `
-                          : ""}
-                        {formatStudentProgress(report.to)}
-                      </p>
-                    ) : null}
                     <p className="muted">
                       {report.date} · {teacherName(data, report.teacherId)}
                     </p>
@@ -1363,22 +1286,6 @@ export function StudentLessonDrawer({
                     )}
                     {report.rating > 0 && <p>评分：{report.rating} 分</p>}
                     {report.comment && <p>{report.comment}</p>}
-                    {can("lesson.correct") && canSubmitLessonReport(lesson) && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => {
-                          setEditing("report");
-                          setReportMaterial(report.material);
-                          setReportFrom(report.from);
-                          setReportTo(report.to);
-                          setReason("");
-                          setError("");
-                        }}
-                      >
-                        更正教材进度
-                      </Button>
-                    )}
                   </div>
                 ) : (
                   <p className="muted">尚未上传本节教材进度图</p>

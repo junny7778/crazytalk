@@ -117,6 +117,7 @@ export function withDemoSchedulingSamples(before: DemoState): DemoState {
     const days = weekend ? [6, 0] : i % 2 ? [2, 4] : [1, 3];
     const student = studentSchema.parse({
       ...emptyStudentProfile(), id, name, chineseName: name, englishName, age,
+      level: (["L1", "L2", "L3"] as const)[i % 3],
       owner: owner.name, ownerAccountId: owner.id, project: "K12", channel: "ToC",
       createdAt: date, purchaseDate: date, material, materialIds,
       balance: units, totalUnits: units, orderStatus: "正常",

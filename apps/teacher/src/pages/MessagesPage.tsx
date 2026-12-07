@@ -5,6 +5,7 @@ import {
   CheckCheck,
   GraduationCap,
   Inbox,
+  UserMinus,
   Wallet,
 } from "lucide-react";
 import { useToast } from "@crazytalk/ui";
@@ -46,8 +47,17 @@ export function MessagesPage() {
     if (targetPath) go(targetPath);
   }
 
-  function categoryIcon(category: string, targetPath?: string) {
-    if (targetPath?.includes("/lessons")) return <Camera size={18} />;
+  function categoryIcon(
+    category: string,
+    targetPath?: string,
+    relatedId?: string,
+  ) {
+    if (relatedId?.startsWith("offboard")) return <UserMinus size={18} />;
+    if (
+      relatedId?.startsWith("missing-photo:") ||
+      targetPath?.endsWith("/close")
+    )
+      return <Camera size={18} />;
     if (category === "payroll" || targetPath?.includes("/pay"))
       return <Wallet size={18} />;
     if (category === "training" || targetPath?.includes("/training"))
@@ -96,6 +106,54 @@ export function MessagesPage() {
         ))}
       </div>
 
+      {teacher?.offboarding ? (() => {
+        const ob = teacher.offboarding;
+        const total = ob.totalNoticeCount ?? ob.studentNotices.length;
+        const done =
+          ob.notifiedNoticeCount ??
+          ob.studentNotices.filter((n) => n.notified).length;
+        const statusLabel =
+          ob.status === "pending_notice"
+            ? t("offboardingStatusPendingNotice")
+            : ob.status === "scheduled"
+              ? t("offboardingStatusScheduled")
+              : t("offboardingStatusCompleted");
+        const tagClass =
+          ob.status === "pending_notice"
+            ? "th5-tag warn"
+            : ob.status === "scheduled"
+              ? "th5-tag info"
+              : "th5-tag bad";
+        return (
+          <section
+            className="th5-card th5-peach th5-spaced"
+            aria-label={t("offboardingCardTitle")}
+          >
+            <div className="th5-spread">
+              <div className="row gap-8">
+                <UserMinus size={18} />
+                <h3>{t("offboardingCardTitle")}</h3>
+              </div>
+              <span className={tagClass}>{statusLabel}</span>
+            </div>
+            <p className="th5-sub">
+              {t("offboardingEffectiveLabel")}：{ob.effectiveDate}
+            </p>
+            {ob.reason ? (
+              <p className="th5-sub">
+                {t("offboardingReasonLabel")}：{ob.reason}
+              </p>
+            ) : null}
+            {ob.status === "pending_notice" && total > 0 ? (
+              <p className="th5-sub">
+                {t("offboardingProgressPre")}
+                {done}/{total}
+              </p>
+            ) : null}
+          </section>
+        );
+      })() : null}
+
       <div className="th5-stack th5-spaced">
         {filtered.length ? (
           filtered.map((msg) => {
@@ -108,7 +166,7 @@ export function MessagesPage() {
                 onClick={() => openMessage(msg.id, msg.readAt, msg.targetPath)}
               >
                 <span className={`th5-sheeticon ${unread ? "" : "lav"}`}>
-                  {categoryIcon(msg.category, msg.targetPath)}
+                  {categoryIcon(msg.category, msg.targetPath, msg.relatedId)}
                 </span>
                 <div>
                   <div className="th5-spread">

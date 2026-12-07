@@ -9,7 +9,7 @@ it("拒绝旧版字段布局和缺失业务列的文件", async () => {
 });
 
 import { emptyStudentProfile, splitRosterName, transition } from "@crazytalk/shared";
-import { parseCustomerRoster, rosterHeaders } from "./customerRoster";
+import { parseCustomerRoster, rosterHeaders, rosterValues } from "./customerRoster";
 
 it("从原表拆分中英文名，保留原文与同一行的多个姓名", () => {
   for (const [raw, chineseName, englishName] of [
@@ -23,6 +23,29 @@ it("从原表拆分中英文名，保留原文与同一行的多个姓名", () =
   sheet.addRow(rosterHeaders.map(h => h === "学生" ? "Ma高展豪 CT10001 Jensen" : ""));
   const row = parseCustomerRoster(sheet, createSeed())!.rows[0];
   expect(row).toMatchObject({name:"高展豪", chineseName:"高展豪", englishName:"Jensen", roster:{fields:{学生:"Ma高展豪 CT10001 Jensen"}}});
+});
+
+it("花名册导入与导出统一等级为 L1/L2/L3，年龄优先读取 ageGroup 后兜底 ageText", () => {
+  const sheet = new Workbook().addWorksheet("学生");
+  sheet.addRow([]); sheet.addRow(rosterHeaders);
+  sheet.addRow(rosterHeaders.map((h) => h === "学生" ? "张三" : h === "基础" ? "L1(入门)能自我介绍能说简单句子" : ""));
+  sheet.addRow(rosterHeaders.map((h) => h === "学生" ? "李四" : h === "基础" ? "L0(零基础)" : ""));
+  sheet.addRow(rosterHeaders.map((h) => h === "学生" ? "王五" : h === "基础" ? "A2" : ""));
+  const parsed = parseCustomerRoster(sheet, createSeed())!;
+  expect(parsed.rows.map((r) => r.level)).toEqual(["L1", "", ""]);
+  expect(parsed.warnings.some((w) => w.includes("L0(零基础)"))).toBe(true);
+  expect(parsed.warnings.some((w) => w.includes("A2"))).toBe(true);
+
+  const seed = createSeed();
+  const baseStudent = seed.students[0];
+  expect(rosterValues({ ...baseStudent, age: null, ageGroup: "", ageText: "少儿(6-9岁)", level: "A2" }, seed)).toMatchObject({
+    年龄: "少儿(6-9岁)",
+    基础: "",
+  });
+  expect(rosterValues({ ...baseStudent, age: null, ageGroup: "大童 (10-12岁+)", ageText: "少儿(6-9岁)", level: "L3(中级)能表达观点" }, seed)).toMatchObject({
+    年龄: "大童 (10-12岁+)",
+    基础: "L3",
+  });
 });
 
 it("新建使用中文名，单填英文名会被拒绝", () => {

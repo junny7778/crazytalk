@@ -21,7 +21,7 @@ const router = createBrowserRouter([
   {
     path: "*",
     element: import.meta.env.MODE === "business"
-      ? <BusinessProvider loginPage={BusinessLogin} failureScreen={LoadingFailureScreen} loadingScreen={<LoadingScreen message="正在加载业务数据…" />}><App /></BusinessProvider>
+      ? <BusinessProvider portal="admin" loginPage={BusinessLogin} failureScreen={LoadingFailureScreen} loadingScreen={<LoadingScreen message="正在加载业务数据…" />}><App /></BusinessProvider>
       : <DemoProvider><App /></DemoProvider>,
   },
 ]);

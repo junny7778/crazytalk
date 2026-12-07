@@ -5,6 +5,7 @@ import "dotenv/config";
 import { verifyIntake } from "./integrations/intake.integration";
 import { verifyScopedScheduling } from "./scope.integration";
 import { verifyWorkflows } from "./workflow.integration";
+import { verifyTeacherAccounts } from "./teacher-account.integration";
 import { rm } from "node:fs/promises";
 import { verifyFileStreaming } from "./integrations/files.integration";
 import { strict as assert } from "node:assert";
@@ -65,7 +66,7 @@ async function main() {
       CLASSIN_SECRET: "test",
       CLASSIN_DATA_DIRECTORY: ".data/" + schema,
       UPLOAD_DIRECTORY: ".data/" + schema + "/uploads",
-      BUSINESS_ORIGIN: "http://127.0.0.1:5175",
+      BUSINESS_ORIGIN: "http://127.0.0.1:5175,http://127.0.0.1:5176",
     },
     stdio: "pipe",
   });
@@ -129,6 +130,16 @@ async function main() {
     });
     if (process.argv.includes("--payroll")) {
       await verifyHalfMonthPayroll("http://127.0.0.1:3191", headers, verification);
+      return;
+    }
+    if (process.argv.includes("--teacher-account-only")) {
+      await verifyTeacherAccounts(
+        "http://127.0.0.1:3191",
+        headers,
+        verification,
+        state,
+        password,
+      );
       return;
     }
     const teacherBootstrap = spawn(
@@ -556,6 +567,13 @@ async function main() {
       "PASS password change rejects old password, role change reflected in current session, administrator reset revokes sessions\n",
     );
     await verifyScopedScheduling("http://127.0.0.1:3191", headers, verification);
+    await verifyTeacherAccounts(
+      "http://127.0.0.1:3191",
+      headers,
+      verification,
+      state,
+      password,
+    );
     const wrongOrigin = await fetch("http://127.0.0.1:3191/api/commands", {
       method: "POST",
       headers: { ...headers, origin: "http://example.invalid" },

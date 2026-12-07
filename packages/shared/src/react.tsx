@@ -6,6 +6,7 @@ export { businessRequest, businessMode, businessHeaders, businessAccountId, wait
 import { sharedBalanceGroup } from "./packageBalances";
 import { withScopedReservations } from "./scheduleCredits";
 import { studentInScope, scopeLabel } from "./organization";
+import { canNotifyOffboardStudent } from "./teacherOffboard";
 import {
   createContext,
   useContext,
@@ -104,9 +105,25 @@ function useLocalDemo() {
       if ("studentId" in command && command.studentId && !ids.has(command.studentId)) throw new Error("学员不在当前数据范围内");
       if ("id" in command && command.type.startsWith("student.") && !ids.has(command.id)) throw new Error("学员不在当前数据范围内");
     }
-    if(activeAccount?.roleId==="tm" && command.type==="teacher.save"){
-      const existing=data.teachers.find(t=>t.id===command.teacher.id);
-      if(existing?.tmAccountId!==activeAccount.id || command.teacher.tmAccountId!==activeAccount.id)throw new Error("只能编辑本人负责的老师");
+    if (
+      activeAccount?.roleId === "tm" &&
+      (command.type === "teacher.save" ||
+        command.type === "teacher.account.create" ||
+        command.type === "teacher.account.status")
+    ) {
+      const targetTeacherId =
+        command.type === "teacher.save" ? command.teacher.id : command.teacherId;
+      const existing = data.teachers.find((t) => t.id === targetTeacherId);
+      if (
+        existing?.tmAccountId !== activeAccount.id ||
+        (command.type === "teacher.save" &&
+          command.teacher.tmAccountId !== activeAccount.id)
+      )
+        throw new Error(
+          command.type === "teacher.save"
+            ? "只能编辑本人负责的老师"
+            : "只能操作本人负责的老师",
+        );
     }
     if (command.type === "order.join" && command.bindAccountId && !can("classin_account.link"))
       throw new Error("你没有关联 ClassIn 账号的权限");
@@ -130,9 +147,19 @@ function useLocalDemo() {
       )
         throw new Error("你没有修改老师可用时间的权限");
     }
+    if (command.type === "teacher.offboard.notifyStudent") {
+      if (access.roleId === "tm" || access.roleId === "teacher") {
+        throw new Error("只有负责教务、教务组长或管理员可勾选老师离职通知");
+      }
+      const student = data.students.find((item) => item.id === command.studentId);
+      if (!student) throw new Error("找不到这位学员");
+      if (activeAccount && !canNotifyOffboardStudent(data, activeAccount, student)) {
+        throw new Error("只能为本人或本组负责的学员勾选老师离职通知");
+      }
+    }
     const permission = command.type === "catalog.save" && ["项目", "渠道"].includes(command.entry.type)
       ? "org.manage" : commandPermissions[command.type];
-    if (permission && !can(permission))
+    if (command.type !== "teacher.offboard.notifyStudent" && permission && !can(permission))
       throw new Error("你没有执行这个操作的权限");
     const operator = activeAccount?.name ||
       data.accounts.find(
@@ -140,7 +167,11 @@ function useLocalDemo() {
       )?.name ||
       role?.name ||
       "教务";
-    const result = demoRepository.execute({ ...command, operator });
+    const result = demoRepository.execute({
+      ...command,
+      operator,
+      operatorAccountId: activeAccount?.id,
+    });
     queryClient.setQueryData(["demo"], demoRepository.read());
     return result;
   }
@@ -173,13 +204,44 @@ function useLocalDemo() {
           ),
         };
   const managedTeacherIds=new Set(data.teachers.filter(t=>t.tmAccountId===activeAccount?.id).map(t=>t.id));
-  const visible=activeAccount?.roleId==="tm" ? {...scopedData,
-    teachers:scopedData.teachers.filter(t=>managedTeacherIds.has(t.id)),
-    lessons:scopedData.lessons.filter(l=>managedTeacherIds.has(l.teacherId)),
-    feedback:scopedData.feedback.filter(f=>managedTeacherIds.has(f.teacherId)),
-    payroll:scopedData.payroll.filter(p=>managedTeacherIds.has(p.teacherId)),
-    leaves:scopedData.leaves.filter(l=>managedTeacherIds.has(l.teacherId))
-  } : scopedData;
+  const maskTeacherOffboarding = (teacher: typeof data.teachers[number]) => {
+    if (!teacher.offboarding) return teacher;
+    const notices = teacher.offboarding.studentNotices ?? [];
+    return {
+      ...teacher,
+      offboarding: {
+        ...teacher.offboarding,
+        totalNoticeCount: notices.length,
+        notifiedNoticeCount: notices.filter((n) => n.notified).length,
+        studentNotices:
+          scope === "全部"
+            ? notices
+            : notices.map((notice) =>
+                ids.has(notice.studentId)
+                  ? notice
+                  : { ...notice, studentName: "其他组学员" },
+              ),
+      },
+    };
+  };
+  const visible =
+    activeAccount?.roleId === "tm"
+      ? {
+          ...scopedData,
+          teachers: (scope === "全部" ? data.teachers : scopedData.teachers)
+            .filter((t) => managedTeacherIds.has(t.id))
+            .map(maskTeacherOffboarding),
+          lessons: scopedData.lessons.filter((l) => managedTeacherIds.has(l.teacherId)),
+          feedback: scopedData.feedback.filter((f) => managedTeacherIds.has(f.teacherId)),
+          payroll: scopedData.payroll.filter((p) => managedTeacherIds.has(p.teacherId)),
+          leaves: scopedData.leaves.filter((l) => managedTeacherIds.has(l.teacherId)),
+        }
+      : scope === "全部"
+        ? scopedData
+        : {
+            ...scopedData,
+            teachers: scopedData.teachers.map(maskTeacherOffboarding),
+          };
   return {
     teacherId: undefined,
     data: withScopedReservations(data, visible),
@@ -238,6 +300,10 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "teacher.save": "teacher.edit",
   "teacher.leave": "teacher.leave",
   "teacher.offboard": "teacher.offboard",
+  "teacher.offboard.update": "teacher.offboard",
+  "teacher.offboard.cancel": "teacher.offboard",
+  "teacher.account.create": "teacher.account",
+  "teacher.account.status": "teacher.account",
   "role.save": "role.manage",
   "role.delete": "role.manage",
   "account.save": "account.manage",

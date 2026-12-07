@@ -27,7 +27,7 @@ export function MePage() {
   return (
     <TabShell title={t("meTitle")}>
       <div className="th5-profilecard th5-card th5-mehead">
-        <Avatar name={teacher?.name || "T"} src={teacher?.photo} size={58} />
+        <Avatar name={teacher?.name || "T"} src={teacher?.photo} size={74} />
         <div>
           <p className="th5-kicker">{t("teacherRoleKicker")}</p>
           <h2>{teacher?.name || "Teacher"}</h2>

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, BookOpen, Clock3, Fingerprint } from "lucide-react";
 import { useToast } from "@crazytalk/ui";
-import { checkInWindowStatus, DEMO_TODAY, operationsNow } from "@crazytalk/shared";
+import { checkInWindowStatus, DEMO_TODAY, formatBeijingClock, operationsNow } from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
 
 function formatCountdown(remainingMs: number): string {
@@ -145,7 +145,7 @@ export function CheckInCard() {
     subTitle = targetLesson
       ? `${studentName} · ${targetLesson.material}`
       : "";
-    const clockTime = liveStatus.record?.checkedInAt?.slice(11, 16) || "";
+    const clockTime = formatBeijingClock(liveStatus.record?.checkedInAt);
     noteText = isLate
       ? `${clockTime ? `${clockTime} ` : ""}${t("checkInCheckedLateDesc")}${firstLesson?.time || ""}`
       : `${clockTime ? `${clockTime} ` : ""}${t("checkInCheckedOnTimeDesc")}`;

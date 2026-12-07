@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { useSearchParams } from "react-router-dom";
+import { formatBeijingDateTime } from "@crazytalk/shared";
 import {
   businessMode,
   businessRequest,
@@ -151,7 +152,7 @@ export default function ClassInSyncManagement({
               <tbody>
                 {page.rows.map((row) => (
                   <tr key={row.id}>
-                    <td>{row.time.replace("T", " ").slice(0, 19)}</td>
+                    <td>{formatBeijingDateTime(row.time)}</td>
                     <td>{row.object}</td>
                     <td>{row.action}</td>
                     <td>{row.result}</td>

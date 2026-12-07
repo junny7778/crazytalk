@@ -30,6 +30,7 @@ async function main() {
       name: account.name,
       phone: login,
       roleId: "teacher",
+      teacherId,
       scope: "本人",
       enabled: true,
     });

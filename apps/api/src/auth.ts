@@ -41,9 +41,11 @@ export function assertOrigin(req: IncomingMessage) {
   )
     throw new ForbiddenException("请求来源无效");
 }
-export async function requireIdentity(req: IncomingMessage, write = false) {
+export async function optionalIdentity(req: IncomingMessage) {
+  const token = sessionToken(req);
+  if (!token) return null;
   const session = await database.session.findUnique({
-    where: { id: tokenHash(sessionToken(req)) },
+    where: { id: tokenHash(token) },
     include: { account: true },
   });
   if (
@@ -51,12 +53,7 @@ export async function requireIdentity(req: IncomingMessage, write = false) {
     session.expiresAt.getTime() <= Date.now() ||
     !session.account.enabled
   )
-    throw new UnauthorizedException("请登录");
-  if (write) {
-    assertOrigin(req);
-    if (req.headers["x-csrf-token"] !== session.csrfToken)
-      throw new ForbiddenException("请求校验失败");
-  }
+    return null;
   return {
     accountId: session.account.id,
     roleId: session.account.roleId,
@@ -64,4 +61,14 @@ export async function requireIdentity(req: IncomingMessage, write = false) {
     name: session.account.name,
     csrfToken: session.csrfToken,
   };
+}
+export async function requireIdentity(req: IncomingMessage, write = false) {
+  const identity = await optionalIdentity(req);
+  if (!identity) throw new UnauthorizedException("请登录");
+  if (write) {
+    assertOrigin(req);
+    if (req.headers["x-csrf-token"] !== identity.csrfToken)
+      throw new ForbiddenException("请求校验失败");
+  }
+  return identity;
 }

@@ -1,4 +1,4 @@
-export { configureDemoClock, DEMO_NOW, isDemoClockEnabled, operationsNow } from "./clock";
+export { configureDemoClock, DEMO_NOW, isDemoClockEnabled, operationsNow, formatBeijingClock, formatBeijingDateTime } from "./clock";
 export * from "./model";
 export * from "./domain";
 export * from "./availability";
@@ -29,11 +29,18 @@ export * from "./studentSurvey";
 export * from "./studentNames";
 export { sharedBalanceGroup, sharedClassIn, schedulingAccountIssue, accountBalanceAlignmentIssue, accountBalanceReviewIssue, getStudentCancelEntitlement, type StudentCancelEntitlement } from "./packageBalances";
 
-export { accountPasswordHint, accountPasswordSchema } from "./accountPassword";
+export {
+  accountPasswordHint,
+  accountPasswordSchema,
+  teacherLoginSchema,
+  generateCompliantPassword,
+  maskLoginIdentifier,
+} from "./accountPassword";
 
 export * from "./teacherTags";
 
 export * from "./teacherOffboard";
+export { isUnstartedBooking } from "./classInChanges";
 
 export * from "./materials";
 export * from "./halfMonthPayroll";

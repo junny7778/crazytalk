@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { CalendarDays, CircleAlert } from "lucide-react";
-import { DEMO_TODAY, formatDate, personAttendance } from "@crazytalk/shared";
+import { DEMO_TODAY, formatBeijingClock, formatDate, personAttendance } from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SubpageShell } from "../layouts/H5Layouts";
 import { MonthSwitcher } from "../components/MonthSwitcher";
@@ -211,7 +211,7 @@ export function AttendancePage() {
                   </div>
                   <p className="th5-sub">
                     {chk.checkedInAt
-                      ? chk.checkedInAt.slice(11, 16)
+                      ? formatBeijingClock(chk.checkedInAt)
                       : t("notRecorded")}
                   </p>
                 </div>

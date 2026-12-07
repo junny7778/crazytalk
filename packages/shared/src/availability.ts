@@ -5,6 +5,8 @@ const minuteOf = (time: string) => {
   const [hour, minute] = time.split(":").map(Number);
   return hour * 60 + minute;
 };
+// Weekly grid stores row 48 (24:00) as "23:59"; treat end-of-day as 1440 minutes.
+const endMinuteOf = (time: string) => (time === "23:59" ? 24 * 60 : minuteOf(time));
 export function isScheduleDate(date: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const timestamp = Date.parse(`${date}T12:00:00+08:00`);
@@ -97,10 +99,47 @@ export function availableMinutesOnDate(
         total +
         Math.max(
           0,
-          minuteOf(slot.end) - Math.max(minuteOf(slot.start), afterMinute),
+          endMinuteOf(slot.end) - Math.max(minuteOf(slot.start), afterMinute),
         ),
       0,
     );
+}
+
+/**
+ * Count full 30-minute schedulable slots for a teacher on a given date after merging contiguous ranges.
+ */
+export function availableSlotsOnDate(
+  teacher: Teacher,
+  date: string,
+  afterMinute = 0,
+): number {
+  if (!isScheduleDate(date)) return 0;
+  const effective = effectiveScheduleOn(teacher, date);
+  if (!effective.active) return 0;
+  const day = new Date(`${date}T12:00:00+08:00`).getUTCDay();
+  const intervals = effective.slots
+    .filter((slot) => slot.day === day)
+    .map(
+      (slot): [number, number] => [
+        Math.max(minuteOf(slot.start), afterMinute),
+        endMinuteOf(slot.end),
+      ],
+    )
+    .filter(([start, end]) => end > start)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: [number, number][] = [];
+  for (const [start, end] of intervals) {
+    const prev = merged[merged.length - 1];
+    if (prev && start <= prev[1]) {
+      prev[1] = Math.max(prev[1], end);
+    } else {
+      merged.push([start, end]);
+    }
+  }
+  return merged.reduce(
+    (slots, [start, end]) => slots + Math.floor((end - start) / 30),
+    0,
+  );
 }
 
 export function availabilitySummary(teacher: Teacher): string {

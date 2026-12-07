@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Student } from "./model";
+import type { DemoState, Student } from "./model";
 
 const gender = ["男", "女"] as const;
 const ageGroup = ["幼儿 (3-5岁)", "少儿(6-9岁)", "大童 (10-12岁+)"] as const;
@@ -13,6 +13,32 @@ const times = ["上午（9:00-12:00）", "下午（14:00-18:00）", "晚上（18
 
 export const matchingSurveyOptions = { gender, ageGroup, level, personality, interests, membership, listening, experience, times };
 export const maxSurveyInterests = 3;
+
+export const STUDENT_LEVELS = ["L1", "L2", "L3"] as const;
+export type StudentLevel = (typeof STUDENT_LEVELS)[number];
+export const studentLevelSchema = z.enum(["", ...STUDENT_LEVELS]);
+
+export function normalizeStudentLevel(value?: string | null): "" | StudentLevel {
+  const match = value?.trim().match(/^L([123])(?:$|\b)/i);
+  return match ? (`L${match[1]}` as StudentLevel) : "";
+}
+
+export function studentLevelOption(value?: string | null): (typeof level)[number] | "" {
+  const normalized = normalizeStudentLevel(value);
+  return normalized ? (level.find((option) => option.startsWith(normalized)) ?? "") : "";
+}
+
+const studentLevelMigrationBatch = "student-levels-l1-l3-v1";
+
+export function migrateStudentLevels(data: DemoState): boolean {
+  if (data.importedBatches?.includes(studentLevelMigrationBatch)) return false;
+  for (const student of data.students) {
+    const normalized = normalizeStudentLevel(student.level);
+    if (normalized !== student.level) student.level = normalized;
+  }
+  (data.importedBatches ??= []).push(studentLevelMigrationBatch);
+  return true;
+}
 
 export const matchingSurveyAnswers = z.object({
   chineseName: z.string().trim().min(1, "请填写学员中文名"),
@@ -51,7 +77,10 @@ export function studentSurveyDetails(student: Student) {
   const original = student.surveyOriginal;
   const matching = original && "chineseName" in original ? original : undefined;
   return {
-    ageGroup: student.ageGroup ?? ageGroup.find((option) => option === student.ageText) ?? matching?.ageGroup ?? "",
+    ageGroup:
+      student.ageGroup ||
+      ageGroup.find((option) => option === student.ageText) ||
+      (student.ageGroup === undefined ? matching?.ageGroup ?? "" : ""),
     membershipDuration: student.membershipDuration ?? matching?.membership ?? "",
     listeningHours: student.listeningHours ?? matching?.listening ?? "",
     preferredLessonTime: student.preferredLessonTime ?? times.find((option) => option === original?.times) ?? "",
@@ -65,7 +94,7 @@ export function studentSurveyPrefill(student: Student): StudentSurveyPrefill {
     chineseName: student.chineseName || student.name,
     gender: gender.find((option) => option === student.gender) ?? "",
     ageGroup: details.ageGroup,
-    level: level.find((option) => option === student.level || option.slice(0, 2) === student.level) ?? "",
+    level: studentLevelOption(student.level),
     personality: personality.find((option) => option === student.personality) ?? "",
     interests: studentSurveyInterests(student.interests),
     membership: details.membershipDuration,

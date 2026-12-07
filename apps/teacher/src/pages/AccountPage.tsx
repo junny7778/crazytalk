@@ -66,7 +66,7 @@ export function AccountPage() {
   return (
     <SubpageShell title={t("accountTitle")} fallback="/me">
       <div className="th5-profilecard th5-card th5-mehead">
-        <Avatar name={teacher?.name || "T"} src={teacher?.photo} size={56} />
+        <Avatar name={teacher?.name || "T"} src={teacher?.photo} size={50} />
         <div>
           <h2>{teacher?.name || "Teacher"}</h2>
           <small className="th5-muted">

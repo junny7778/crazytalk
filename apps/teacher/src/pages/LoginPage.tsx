@@ -23,6 +23,16 @@ export function TeacherLoginPage({
   const [showPassword, setShowPassword] = useState(false);
 
   const dict = lang === "zh" ? zh : en;
+  const displayError =
+    lang === "en"
+      ? error === zh.sessionExpiredError
+        ? dict.sessionExpiredError
+        : error === zh.teacherPortalOnlyError
+          ? dict.teacherPortalOnlyError
+          : error === zh.adminSessionOnTeacherPortalError
+            ? dict.adminSessionOnTeacherPortalError
+            : error
+      : error;
   const toggleLang = (next: "zh" | "en") => {
     setLang(next);
     if (typeof window !== "undefined") {
@@ -104,9 +114,9 @@ export function TeacherLoginPage({
                 </div>
               </label>
 
-              {error ? (
+              {displayError ? (
                 <p role="alert" className="th5-error">
-                  {error}
+                  {displayError}
                 </p>
               ) : null}
 

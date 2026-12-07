@@ -1,7 +1,7 @@
 import { CourseViewSwitch, CourseWeekNavigation } from "./CourseCalendarControls";
 import { DatePicker } from "@crazytalk/ui";
 import { formatCutoffOption, formatStudentProgress } from "@crazytalk/shared";
-import { useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
@@ -14,16 +14,17 @@ import {
   lessonConflictLabel,
   type Student,
   type Lesson,
+  type Report,
 } from "@crazytalk/shared";
 import { Badge, Button, EmptyState, Field, Modal, Panel, Select, useToast } from "@crazytalk/ui";
-import { ChevronLeft, ChevronRight, CalendarDays, List } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, CalendarDays, Copy, ImageOff, List } from "lucide-react";
 import {
   lessonEnd,
   lessonCharge,
   reportSubmittedAt,
   StudentLessonDrawer,
 } from "./StudentLessonDrawer";
-import { ImageLightbox } from "./ImageLightbox";
+import { ImageLightbox, type LightboxItem } from "./ImageLightbox";
 import "./student-courses.css";
 import "./weekly-calendar.css";
 import { CalendarStatusLegend, calendarLessonStatus } from "./CalendarStatusLegend";
@@ -38,6 +39,31 @@ function timeMinutes(time: string) {
   return hour * 60 + minute;
 }
 const statuses = ["未开始", "待确认", "已完成", "缺席", "已取消"];
+const PROGRESS_PAGE_SIZE = 8;
+const FEEDBACK_INITIAL_COUNT = 2;
+const FEEDBACK_LOAD_STEP = 4;
+
+function parseFeedbackParagraphs(
+  content: string,
+): { heading: string | null; body: string }[] {
+  const lines = content
+    .split(/\r?\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) return [{ heading: null, body: content }];
+  return lines.map((line) => {
+    const match = line.match(/^(\d+\.\s+[^:\n]{2,48}[:：])\s*(.*)$/);
+    if (match) {
+      return { heading: match[1], body: match[2] };
+    }
+    return { heading: null, body: line };
+  });
+}
+
+function thumbnailUrl(url: string): string {
+  if (!url.startsWith("/api/files/")) return url;
+  return url.includes("?") ? `${url}&thumb=1` : `${url}?thumb=1`;
+}
 
 export default function StudentCourses({
   student,
@@ -67,8 +93,50 @@ export default function StudentCourses({
   );
   const monthlyDetailsId = useId();
   const [showAllMonthly, setShowAllMonthly] = useState(false);
-  const [showAllProgress, setShowAllProgress] = useState(false);
-  const [lightbox, setLightbox] = useState<{ src: string; caption?: string } | null>(null);
+  const [visibleProgressCount, setVisibleProgressCount] = useState(PROGRESS_PAGE_SIZE);
+  const [visibleFeedbackCount, setVisibleFeedbackCount] = useState(FEEDBACK_INITIAL_COUNT);
+  const [copiedFeedbackId, setCopiedFeedbackId] = useState<string | null>(null);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  useEffect(() => {
+    setVisibleProgressCount(PROGRESS_PAGE_SIZE);
+    setVisibleFeedbackCount(FEEDBACK_INITIAL_COUNT);
+    setCopiedFeedbackId(null);
+    setLightboxIndex(null);
+  }, [student.id]);
+  useEffect(
+    () => () => {
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current);
+      }
+    },
+    [],
+  );
+  const studentFeedbacks = useMemo(
+    () =>
+      (data.studentFeedbacks ?? [])
+        .filter((sf) => sf.studentId === student.id)
+        .slice()
+        .sort(
+          (a, b) =>
+            b.period.localeCompare(a.period) ||
+            b.updatedAt.localeCompare(a.updatedAt),
+        ),
+    [data.studentFeedbacks, student.id],
+  );
+  const visibleFeedbacks = studentFeedbacks.slice(0, visibleFeedbackCount);
+  function handleCopyFeedback(id: string, content: string) {
+    void navigator.clipboard?.writeText(content).catch(() => undefined);
+    setCopiedFeedbackId(id);
+    if (copyFeedbackTimerRef.current !== null) {
+      window.clearTimeout(copyFeedbackTimerRef.current);
+    }
+    copyFeedbackTimerRef.current = window.setTimeout(() => {
+      setCopiedFeedbackId((current) => (current === id ? null : current));
+      copyFeedbackTimerRef.current = null;
+    }, 2000);
+    toast("已复制学习情况反馈");
+  }
   const summary = getStudentSummary(data, student.id, month);
   const monthlyLessons = (
     monthlyMode === "actual"
@@ -81,9 +149,6 @@ export default function StudentCourses({
     setMonthlyMode(monthlyMode === mode ? null : mode);
     setShowAllMonthly(false);
   }
-  const historicalMonths = student.monthlyRecords.filter(
-    (record) => record.month === month,
-  );
   const openCourse = (id: string) =>
     onOpenLesson ? onOpenLesson(id) : setLessonId(id);
   const [view, setView] = useState<"list" | "calendar">("list");
@@ -135,18 +200,89 @@ export default function StudentCourses({
         ) + 1,
       )
     : 18;
-  const reports = data.reports
-    .filter((report) => report.studentId === student.id)
-    .sort((a, b) => {
-      const aLesson = lessons.find((lesson) => lesson.id === a.lessonId);
-      const bLesson = lessons.find((lesson) => lesson.id === b.lessonId);
-      return `${bLesson?.date || b.date}${bLesson?.time || ""}`.localeCompare(
-        `${aLesson?.date || a.date}${aLesson?.time || ""}`,
-      );
-    });
-  const latestReportLesson = reports[0]
-    ? lessons.find((lesson) => lesson.id === reports[0].lessonId)
-    : undefined;
+  const reports = useMemo(
+    () =>
+      data.reports
+        .filter((report) => report.studentId === student.id)
+        .slice()
+        .sort((a, b) => {
+          const aLesson = lessons.find((lesson) => lesson.id === a.lessonId);
+          const bLesson = lessons.find((lesson) => lesson.id === b.lessonId);
+          return `${bLesson?.date || b.date} ${bLesson?.time || ""}`.localeCompare(
+            `${aLesson?.date || a.date} ${aLesson?.time || ""}`,
+          );
+        }),
+    [data.reports, lessons, student.id],
+  );
+  const progressItems = useMemo(() => {
+    const reportByLessonId = new Map<string, Report>();
+    for (const report of reports) {
+      if (report.lessonId && !reportByLessonId.has(report.lessonId)) {
+        reportByLessonId.set(report.lessonId, report);
+      }
+    }
+    const items: Array<{
+      id: string;
+      lesson?: Lesson;
+      report?: Report;
+      sortKey: string;
+    }> = [];
+    for (const lesson of lessons) {
+      const report = reportByLessonId.get(lesson.id);
+      const isTaught =
+        Boolean(report) ||
+        lesson.status === "已完成" ||
+        lesson.status === "待确认";
+      if (!isTaught) continue;
+      items.push({
+        id: lesson.id,
+        lesson,
+        report,
+        sortKey: `${lesson.date} ${lesson.time}`,
+      });
+    }
+    const lessonIds = new Set(lessons.map((lesson) => lesson.id));
+    for (const report of reports) {
+      if (!report.lessonId || !lessonIds.has(report.lessonId)) {
+        items.push({
+          id: report.id,
+          report,
+          sortKey: `${report.date} 00:00`,
+        });
+      }
+    }
+    items.sort((a, b) => b.sortKey.localeCompare(a.sortKey));
+    return items;
+  }, [lessons, reports]);
+  const completedLessonCount = useMemo(
+    () => lessons.filter((lesson) => lesson.status === "已完成").length,
+    [lessons],
+  );
+  const photoGalleryItems = useMemo<Array<LightboxItem & { itemId: string }>>(
+    () =>
+      progressItems.flatMap((item) => {
+        const screenshot = item.report?.screenshot;
+        if (!screenshot) return [];
+        const material =
+          item.report?.material || item.lesson?.material || "教材未填写";
+        const when = item.lesson
+          ? `${item.lesson.date} ${item.lesson.time}`
+          : item.report!.date;
+        const teacher = teacherName(
+          data,
+          item.lesson?.teacherId || item.report!.teacherId,
+        );
+        return [
+          {
+            itemId: item.id,
+            src: screenshot,
+            caption: `${material} · ${when} · ${teacher}`,
+          },
+        ];
+      }),
+    [data, progressItems],
+  );
+  const latestPhotoItemId = photoGalleryItems[0]?.itemId ?? null;
   function courseLabel(lesson: Lesson) {
     return `${lesson.date} ${lesson.time} ${teacherName(data, lesson.teacherId)} ${lesson.duration}分钟 ${lesson.status}`;
   }
@@ -589,263 +725,306 @@ export default function StudentCourses({
                 )}
               </section>
             )}
-            {historicalMonths.length > 0 && (
-              <details className="student-history">
-                <summary>
-                  查看该月历史导入数据 ·{" "}
-                  {historicalMonths
-                    .map(
-                      (record) =>
-                        `应上 ${record.planned === null ? "未提供" : `${record.planned} 节`}，实上 ${record.actual === null ? "未提供" : `${record.actual} 节`}`,
-                    )
-                    .join("；")}
-                </summary>
-                {historicalMonths.map((record) => (
-                  <div className="inset" key={record.id}>
-                    <p>月份：{record.month}</p>
-                    <p>
-                      月应上课：
-                      {record.planned === null
-                        ? "未提供"
-                        : `${record.planned} 节`}
-                    </p>
-                    <p>
-                      实际上课：
-                      {record.actual === null
-                        ? "未提供"
-                        : `${record.actual} 节`}
-                    </p>
-                    {record.note && <p>{record.note}</p>}
-                  </div>
-                ))}
-              </details>
-            )}
           </Panel>
-          <Panel title="教材与学习进度">
-            {(() => {
-              const latestWithPhoto = reports.find((r) => r.screenshot);
-              const latestPhotoLesson = latestWithPhoto
-                ? lessons.find((l) => l.id === latestWithPhoto.lessonId)
-                : latestReportLesson;
-              return (
-                <div className="sc-progress-summary">
-                  {latestWithPhoto?.screenshot ? (
-                    <button
-                      type="button"
-                      style={{
-                        border: 0,
-                        background: "transparent",
-                        padding: 0,
-                        textAlign: "left",
-                        cursor: "zoom-in",
-                      }}
-                      onClick={() =>
-                        setLightbox({
-                          src: latestWithPhoto.screenshot!,
-                          caption: `${latestWithPhoto.material} · ${
-                            latestPhotoLesson
-                              ? `${latestPhotoLesson.date} ${latestPhotoLesson.time}`
-                              : latestWithPhoto.date
-                          } · ${teacherName(data, latestWithPhoto.teacherId)}`,
-                        })
-                      }
-                    >
-                      <img
-                        src={latestWithPhoto.screenshot}
-                        alt="最新教材进度图"
-                        style={{
-                          width: "100%",
-                          maxWidth: 360,
-                          maxHeight: 220,
-                          objectFit: "cover",
-                          borderRadius: 12,
-                          border: "1px solid var(--ct-gray-200)",
-                          display: "block",
-                        }}
-                      />
-                    </button>
-                  ) : null}
-                  <div className="row between wrap">
-                    <div>
-                      <span className="muted">当前学到：</span>
-                      <strong>
-                        {summary.progress.material || "教材未填写"}
-                        {summary.progress.unit
-                          ? ` / ${formatStudentProgress(summary.progress.unit)}`
-                          : latestWithPhoto?.screenshot
-                            ? "（已上传最新教材进度图）"
-                            : " / 尚未记录学习进度"}
-                      </strong>
-                    </div>
-                    {latestPhotoLesson && (
+          <Panel
+            title="教材与学习进度"
+            action={
+              <span className="muted">累计已完成 {completedLessonCount} 节</span>
+            }
+          >
+            {progressItems.length ? (
+              <>
+                <div className="sc-progress-grid">
+                  {progressItems.slice(0, visibleProgressCount).map((item, index) => {
+                    const { lesson, report } = item;
+                    const material =
+                      report?.material || lesson?.material || "教材未填写";
+                    const progressText = report?.to
+                      ? `${report.from ? `${formatStudentProgress(report.from)} → ` : ""}${formatStudentProgress(report.to)}`
+                      : "";
+                    const when = lesson
+                      ? `${lesson.date} ${lesson.time}`
+                      : report!.date;
+                    const teacher = teacherName(
+                      data,
+                      lesson?.teacherId || report!.teacherId,
+                    );
+                    const galleryIdx = report?.screenshot
+                      ? photoGalleryItems.findIndex((g) => g.itemId === item.id)
+                      : -1;
+                    const footNote = report?.recordedAt
+                      ? `提交于 ${reportSubmittedAt(report.recordedAt)}`
+                      : report
+                        ? `记录日期 ${report.date}`
+                        : lesson?.status || "";
+                    return (
+                      <article key={item.id} className="sc-progress-card">
+                        <div className="sc-progress-cover">
+                          {index === 0 ? (
+                            <span className="sc-progress-latest-badge">
+                              最新进度
+                            </span>
+                          ) : null}
+                          {report?.screenshot ? (
+                            <button
+                              type="button"
+                              className="sc-progress-thumb-btn"
+                              onClick={() =>
+                                setLightboxIndex(galleryIdx >= 0 ? galleryIdx : 0)
+                              }
+                            >
+                              <img
+                                src={thumbnailUrl(report.screenshot)}
+                                alt={
+                                  item.id === latestPhotoItemId
+                                    ? "最新教材进度图"
+                                    : "当节教材结束页"
+                                }
+                                loading="lazy"
+                                decoding="async"
+                              />
+                            </button>
+                          ) : (
+                            <div className="sc-progress-placeholder">
+                              <ImageOff size={20} aria-hidden="true" />
+                              <span>暂未上传教材进度图</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="sc-progress-card-body">
+                          <div className="sc-progress-card-head">
+                            <strong>{when}</strong>
+                            <span className="sc-progress-teacher">{teacher}</span>
+                          </div>
+                          <p className="sc-progress-material">
+                            {material}
+                            {progressText ? ` / ${progressText}` : ""}
+                          </p>
+                          {report?.comment ? (
+                            <p className="sc-progress-comment" title={report.comment}>
+                              {report.comment}
+                            </p>
+                          ) : null}
+                          <div className="sc-progress-card-foot">
+                            <small className="muted">
+                              {report?.rating && report.rating > 0
+                                ? `${report.rating} 分 · `
+                                : ""}
+                              {footNote}
+                            </small>
+                            {lesson ? (
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => openCourse(lesson.id)}
+                              >
+                                查看课程
+                              </Button>
+                            ) : null}
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+                {progressItems.length > PROGRESS_PAGE_SIZE ? (
+                  <div className="sc-progress-more">
+                    {visibleProgressCount < progressItems.length ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setVisibleProgressCount(
+                              (current) => current + PROGRESS_PAGE_SIZE,
+                            )
+                          }
+                        >
+                          展开更多（剩余{" "}
+                          {progressItems.length - visibleProgressCount} 节）
+                        </Button>
+                        {visibleProgressCount > PROGRESS_PAGE_SIZE ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setVisibleProgressCount(PROGRESS_PAGE_SIZE)
+                            }
+                          >
+                            收起记录
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : (
                       <Button
-                        size="xs"
+                        size="sm"
                         variant="ghost"
-                        onClick={() => openCourse(latestPhotoLesson.id)}
+                        onClick={() =>
+                          setVisibleProgressCount(PROGRESS_PAGE_SIZE)
+                        }
                       >
-                        查看对应课程
+                        收起记录
                       </Button>
                     )}
                   </div>
-                </div>
-              );
-            })()}
-            <h3 className="sc-progress-heading">逐节教材进度墙</h3>
-            {reports.length ? (
-              <div className="sc-progress-list">
-                {(showAllProgress ? reports : reports.slice(0, 5)).map(
-                  (report) => {
-                    const lesson = lessons.find(
-                      (item) => item.id === report.lessonId,
-                    );
-                    return (
-                      <article key={report.id}>
-                        <div className="row between">
-                          <strong>
-                            {lesson
-                              ? `${lesson.date} ${lesson.time}`
-                              : report.date}{" "}
-                            · {teacherName(data, report.teacherId)}
-                          </strong>
-                          {lesson && (
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              onClick={() => openCourse(lesson.id)}
-                            >
-                              查看课程
-                            </Button>
-                          )}
-                        </div>
-                        <p>
-                          {report.material}
-                          {report.to ? (
-                            <>
-                              {" / "}
-                              {report.from
-                                ? `${formatStudentProgress(report.from)} → `
-                                : ""}
-                              {formatStudentProgress(report.to)}
-                            </>
-                          ) : null}
-                        </p>
-                        {report.screenshot && (
-                          <button
-                            type="button"
-                            style={{
-                              border: 0,
-                              background: "transparent",
-                              padding: 0,
-                              cursor: "zoom-in",
-                            }}
-                            onClick={() =>
-                              setLightbox({
-                                src: report.screenshot!,
-                                caption: `${report.material} · ${
-                                  lesson ? `${lesson.date} ${lesson.time}` : report.date
-                                } · ${teacherName(data, report.teacherId)}`,
-                              })
-                            }
-                          >
-                            <img
-                              src={report.screenshot}
-                              width={220}
-                              alt="当节教材结束页"
-                              style={{
-                                borderRadius: 10,
-                                border: "1px solid var(--ct-gray-200)",
-                                display: "block",
-                              }}
-                            />
-                          </button>
-                        )}
-                        {report.comment && <p>{report.comment}</p>}
-                        <small>
-                          {report.rating > 0 ? `${report.rating} 分 · ` : ""}
-                          {report.recordedAt
-                            ? `提交于 ${reportSubmittedAt(report.recordedAt)}`
-                            : `记录日期 ${report.date}`}
-                        </small>
-                      </article>
-                    );
-                  },
-                )}
-                {reports.length > 5 && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setShowAllProgress(!showAllProgress)}
-                  >
-                    {showAllProgress
-                      ? "收起记录"
-                      : `查看更多，共 ${reports.length} 条`}
-                  </Button>
-                )}
-              </div>
+                ) : null}
+              </>
             ) : (
               <p className="muted">
-                暂无逐节学习记录，老师提交下课打卡图片后将显示在这里。
+                暂无已授课记录，课程结束后将按课节展示教材进度。
               </p>
             )}
           </Panel>
-          <Panel title="学习情况反馈">
-            {(() => {
-              const items = (data.studentFeedbacks ?? [])
-                .filter((sf) => sf.studentId === student.id)
-                .slice()
-                .sort(
-                  (a, b) =>
-                    b.period.localeCompare(a.period) ||
-                    b.updatedAt.localeCompare(a.updatedAt),
-                );
-              if (!items.length) {
-                return (
-                  <p className="muted">
-                    暂无老师提交的学习情况反馈，老师按半月周期提交后将展示在这里。
-                  </p>
-                );
-              }
-              return (
-                <div className="sc-progress-list">
-                  {items.map((sf) => (
-                    <article key={sf.id} className="inset" style={{ padding: 14 }}>
-                      <div className="row between wrap" style={{ marginBottom: 8 }}>
-                        <div className="row" style={{ gap: 8 }}>
-                          <Badge tone="info">
-                            {formatCutoffOption(sf.period, "zh")}
-                          </Badge>
-                          <Badge tone="neutral">{sf.cutoffLabel}</Badge>
-                          <strong>
-                            {sf.tutorName} · {sf.office}
-                          </strong>
+          <Panel
+            title="学习情况反馈"
+            action={
+              studentFeedbacks.length ? (
+                <span className="muted sc-feedback-count">
+                  共 {studentFeedbacks.length} 份反馈
+                </span>
+              ) : undefined
+            }
+          >
+            {studentFeedbacks.length ? (
+              <>
+                <div className="sc-feedback-list">
+                  {visibleFeedbacks.map((sf, index) => {
+                    const isLatest = index === 0;
+                    const isCopied = copiedFeedbackId === sf.id;
+                    const paragraphs = parseFeedbackParagraphs(sf.content);
+                    return (
+                      <article
+                        key={sf.id}
+                        className={`sc-feedback-card${isLatest ? " is-latest" : ""}`}
+                      >
+                        <header className="sc-feedback-card-head">
+                          <div className="sc-feedback-card-title-group">
+                            <div className="sc-feedback-period-row">
+                              <strong className="sc-feedback-period-zh">
+                                {formatCutoffOption(sf.period, "zh")}
+                              </strong>
+                              {sf.cutoffLabel ? (
+                                <span className="sc-feedback-period-en">
+                                  {sf.cutoffLabel}
+                                </span>
+                              ) : null}
+                              {isLatest ? (
+                                <span className="sc-feedback-latest-tag">
+                                  最新反馈
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="sc-feedback-tutor-meta">
+                              <span>{sf.tutorName}</span>
+                              {sf.office ? (
+                                <>
+                                  <span
+                                    className="sc-feedback-dot"
+                                    aria-hidden="true"
+                                  >
+                                    ·
+                                  </span>
+                                  <span>{sf.office}</span>
+                                </>
+                              ) : null}
+                            </div>
+                          </div>
+                          <div className="sc-feedback-card-actions">
+                            <span className="sc-feedback-words">
+                              {sf.wordCount} words
+                            </span>
+                            <Button
+                              size="xs"
+                              variant="secondary"
+                              className={`sc-feedback-copy-btn${isCopied ? " is-copied" : ""}`}
+                              onClick={() =>
+                                handleCopyFeedback(sf.id, sf.content)
+                              }
+                            >
+                              {isCopied ? (
+                                <Check size={13} />
+                              ) : (
+                                <Copy size={13} />
+                              )}
+                              {isCopied ? "已复制" : "复制反馈"}
+                            </Button>
+                          </div>
+                        </header>
+                        <div className="sc-feedback-card-body">
+                          {paragraphs.map((para, pIndex) => (
+                            <p key={pIndex} className="sc-feedback-para">
+                              {para.heading ? (
+                                <>
+                                  <span className="sc-feedback-para-label">
+                                    {para.heading}
+                                  </span>{" "}
+                                  <span className="sc-feedback-para-text">
+                                    {para.body}
+                                  </span>
+                                </>
+                              ) : (
+                                para.body
+                              )}
+                            </p>
+                          ))}
                         </div>
-                        <div className="row" style={{ gap: 8 }}>
-                          <span className="muted">{sf.wordCount} words</span>
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => {
-                              void navigator.clipboard
-                                ?.writeText(sf.content)
-                                .catch(() => undefined);
-                              toast("已复制学习情况反馈");
-                            }}
-                          >
-                            复制反馈
-                          </Button>
-                        </div>
-                      </div>
-                      <p style={{ whiteSpace: "pre-wrap", lineHeight: 1.6 }}>
-                        {sf.content}
-                      </p>
-                      <small className="muted">
-                        提交于 {reportSubmittedAt(sf.updatedAt || sf.submittedAt)}
-                      </small>
-                    </article>
-                  ))}
+                        <footer className="sc-feedback-card-foot">
+                          <small className="sc-feedback-submitted">
+                            提交于{" "}
+                            {reportSubmittedAt(sf.updatedAt || sf.submittedAt)}
+                          </small>
+                        </footer>
+                      </article>
+                    );
+                  })}
                 </div>
-              );
-            })()}
+                {studentFeedbacks.length > FEEDBACK_INITIAL_COUNT ? (
+                  <div className="sc-feedback-more">
+                    {visibleFeedbackCount < studentFeedbacks.length ? (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() =>
+                            setVisibleFeedbackCount(
+                              (current) => current + FEEDBACK_LOAD_STEP,
+                            )
+                          }
+                        >
+                          展开更多（剩余{" "}
+                          {studentFeedbacks.length - visibleFeedbackCount} 份）
+                        </Button>
+                        {visibleFeedbackCount > FEEDBACK_INITIAL_COUNT ? (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() =>
+                              setVisibleFeedbackCount(FEEDBACK_INITIAL_COUNT)
+                            }
+                          >
+                            收起记录
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setVisibleFeedbackCount(FEEDBACK_INITIAL_COUNT)
+                        }
+                      >
+                        收起记录
+                      </Button>
+                    )}
+                  </div>
+                ) : null}
+              </>
+            ) : (
+              <p className="muted">
+                暂无老师提交的学习情况反馈，老师按半月周期提交后将展示在这里。
+              </p>
+            )}
           </Panel>
         </>
       )}
@@ -855,9 +1034,10 @@ export default function StudentCourses({
         onReschedule={onReschedule}
       />
       <ImageLightbox
-        src={lightbox?.src ?? null}
-        caption={lightbox?.caption}
-        onClose={() => setLightbox(null)}
+        items={lightboxIndex !== null ? photoGalleryItems : undefined}
+        initialIndex={lightboxIndex ?? 0}
+        src={lightboxIndex !== null ? photoGalleryItems[lightboxIndex]?.src ?? null : null}
+        onClose={() => setLightboxIndex(null)}
       />
       <Modal
         open={materialModalOpen}

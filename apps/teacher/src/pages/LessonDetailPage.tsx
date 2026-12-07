@@ -13,6 +13,7 @@ import {
   canEditReportInPayPeriod,
   formatDate,
   isTeacherStudentAbsent,
+  normalizeStudentLevel,
   requiresPostClassPhoto,
 } from "@crazytalk/shared";
 import { Avatar, useToast } from "@crazytalk/ui";
@@ -236,7 +237,7 @@ export function LessonDetailPage() {
               </span>
             </div>
             <p className="th5-sub">
-              {student.level ? `${student.level} · ` : ""}
+              {normalizeStudentLevel(student.level) ? `${normalizeStudentLevel(student.level)} · ` : ""}
               {student.id}
             </p>
           </div>

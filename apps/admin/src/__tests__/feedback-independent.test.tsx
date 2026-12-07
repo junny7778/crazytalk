@@ -193,7 +193,7 @@ describe("独立反馈验收：关键边界", () => {
         ?.screenshots,
     ).toEqual([]);
   });
-  it("导出保持当前25列顺序，客服进度/结果与两类TM字段独立输出", async () => {
+  it("导出保持当前24列顺序（移除重复学员 ID 列），客服进度/结果与两类TM字段独立输出", async () => {
     const record = demoRepository.read().feedback[0];
     demoRepository.execute({
       type: "feedback.customer",
@@ -222,7 +222,6 @@ describe("独立反馈验收：关键边界", () => {
       "当前渠道",
       "教务",
       "学员 ID",
-      "学员 ID",
       "学员名称",
       "反馈阶段",
       "反馈等级",
@@ -242,9 +241,9 @@ describe("独立反馈验收：关键边界", () => {
       "TM处理日期",
       "TM跟进记录",
     ]);
-    const row = rows.find((r) => r[18] === "客服原始备注")!;
-    expect(row).toHaveLength(25);
-    expect(row.slice(17)).toEqual([
+    const row = rows.find((r) => r[17] === "客服原始备注")!;
+    expect(row).toHaveLength(24);
+    expect(row.slice(16)).toEqual([
       "已处理",
       "客服原始备注",
       "处理失败",

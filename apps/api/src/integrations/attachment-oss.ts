@@ -15,6 +15,11 @@ export function newAttachmentBucket() {
   return OSS_BUCKET;
 }
 
+const clientCache = new Map<
+  string,
+  { accessKeyId: string; securityToken: string; client: OSS }
+>();
+
 export async function attachmentOss(bucket: string) {
   const region = process.env.OSS_REGION;
   if (!region) throw new Error("Set OSS_REGION to read OSS attachments");
@@ -22,7 +27,15 @@ export async function attachmentOss(bucket: string) {
   if (!accessKeyId || !accessKeySecret || !securityToken) {
     throw new Error("The ECS instance role did not provide temporary OSS credentials");
   }
-  return new OSS({
+  const cached = clientCache.get(bucket);
+  if (
+    cached &&
+    cached.accessKeyId === accessKeyId &&
+    cached.securityToken === securityToken
+  ) {
+    return cached.client;
+  }
+  const client = new OSS({
     bucket,
     region: "oss-" + region,
     internal: true,
@@ -32,4 +45,6 @@ export async function attachmentOss(bucket: string) {
     accessKeySecret,
     stsToken: securityToken,
   });
+  clientCache.set(bucket, { accessKeyId, securityToken, client });
+  return client;
 }

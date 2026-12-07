@@ -12,7 +12,10 @@ export function operationFailure(type: string, reason: string) {
   const prefix =
     type === "teacher.offboard"
       ? "老师已离职，部分课程尚未取消，请到课程列表查看"
-      : type === "lesson.changeTeacher"
+      : type === "teacher.offboard.notifyStudent" ||
+          type === "teacher.offboard.update"
+        ? "离职申请已生效，部分课程尚未取消，请到课程列表查看"
+        : type === "lesson.changeTeacher"
       ? "原老师部分课程尚未取消，暂时无法重新排课"
       : type === "lesson.schedule"
         ? "部分课程未排成，请在课程列表查看"
@@ -82,7 +85,9 @@ export async function commandOperationResult(
   return {
     status: "completed",
     message:
-      type === "teacher.offboard"
+      type === "teacher.offboard" ||
+      type === "teacher.offboard.notifyStudent" ||
+      type === "teacher.offboard.update"
         ? command.message
         : type === "lesson.changeTeacher"
         ? "原预约已全部取消，可以重新选择老师和时间"

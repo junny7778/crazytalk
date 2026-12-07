@@ -21,9 +21,10 @@ import {
   stateSchema,
   teacherSchema,
 } from "../../../../packages/shared/src/model";
-import { DEMO_TODAY, type Command } from "@crazytalk/shared";
+import { addDays, availabilitySummary, DEMO_TODAY, type Command } from "@crazytalk/shared";
 import Teachers from "../pages/operations/Teachers";
 import TeacherApp from "../../../teacher/src/App";
+import App from "../App";
 
 function mount(path: string) {
   const result = render(
@@ -134,7 +135,7 @@ describe("老师课表视图", () => {
 });
 
 describe("老师列表显示列", () => {
-  it("老师名下学员的教材与学习进度分列，旧进度按统一格式展示", () => {
+  it("老师名下学员展示教材列且不再展示旧学习进度页码列", () => {
     const student = demoRepository
       .read()
       .students.find((item) => item.teacherId === "t1");
@@ -144,7 +145,8 @@ describe("老师列表显示列", () => {
     mount("/teachers/t1?tab=students");
     const row = screen.getByRole("link", {name: student.name}).closest("tr")!;
     expect(within(row).getByRole("cell", {name: "Power Up 3"})).toBeTruthy();
-    expect(within(row).getByRole("cell", {name: "Unit 1 / P4"})).toBeTruthy();
+    expect(screen.queryByRole("columnheader", {name: "学习进度"})).toBeNull();
+    expect(within(row).queryByText("Unit 1 / P4")).toBeNull();
   });
   it("独立展示等级，可切换列并恢复默认，筛选后保留列选择", async () => {
     mount("/teachers");
@@ -212,23 +214,25 @@ describe("老师详情资料与培训", () => {
     mount("/teachers/t1");
     await testAct(async () => { fireEvent.click(screen.getByRole("button", {name:"离职"})); });
     const dialog=within(screen.getByRole("dialog"));
-    const notice=dialog.getByText(scenario === "无学员" ? /目前该老师没有需要继续上课/ : scenario === "仅绑定" ? /1 位学员需要继续上课，目前暂无待上课程/ : /1 位学员，合计 2 节待上课程/).closest(".notice");
+    const notice=dialog.getByText(scenario === "无学员" ? /目前该老师没有未结束已排课程/ : scenario === "仅绑定" ? /有 1 位已绑定学员，目前暂无未结束已排课程/ : /有 1 位学员，合计 2 节未结束已排课程/).closest(".notice");
     expect(notice?.classList.contains("notice-danger")).toBe(scenario !== "无学员");
   });
 
-  it("老师离职仅填写原因即可确认，无需输入姓名", async () => {
+  it("老师离职仅填写原因即可确认，离职生效时间即薪资结算截止时间", async () => {
     mount("/teachers/t1");
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "离职" })); });
     const dialog = within(screen.getByRole("dialog"));
     expect(dialog.queryByText(/输入老师姓名/)).toBeNull();
-    expect((dialog.getByLabelText("计薪结束时间") as HTMLInputElement).value).toBe(DEMO_TODAY);
+    expect((dialog.getByLabelText("离职生效时间") as HTMLInputElement).value).toBe(DEMO_TODAY);
     const confirm = dialog.getByRole("button", { name: "确认离职" });
     expect(confirm.hasAttribute("disabled")).toBe(true);
     await testAct(async () => { fireEvent.change(dialog.getByRole("textbox", { name: /离职原因/ }), { target: { value: "个人原因" } }); });
     expect(confirm.hasAttribute("disabled")).toBe(false);
     await testAct(async () => { fireEvent.click(confirm); });
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(demoRepository.read().teachers.find(item => item.id === "t1")).toMatchObject({ status: "已离职", payrollEndDate: DEMO_TODAY });
+    const updated = demoRepository.read().teachers.find(item => item.id === "t1")!;
+    expect(updated).toMatchObject({ status: "待离职", payrollEndDate: DEMO_TODAY });
+    expect(updated.offboarding?.effectiveDate).toBe(DEMO_TODAY);
   });
   it.each([undefined, "/avatars/avatar-3.webp", "https://example.com/teacher.webp"])(
     "修改姓名保留当前头像并保存：%s",
@@ -771,6 +775,43 @@ it("业务版新建老师不显示ClassIn绑定，详情页独立入口绑定", 
   expect(binding.getByText(/请填写已注册的 ClassIn 手机号或邮箱/)).toBeTruthy();
 });
 
+it("mock 版老师详情页也展示 ClassIn 账号模块并可完成关联", async () => {
+  const target = demoRepository.read().teachers[0];
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+    ok: true,
+    json: async () => ({ uid: "90001234", addedToInstitution: false }),
+  } as Response);
+  try {
+    mount("/teachers/" + target.id);
+    expect(await screen.findByRole("heading", { name: "ClassIn 账号" })).toBeTruthy();
+    const linkBtn = screen.getByRole("button", { name: "关联账号" });
+    await testAct(async () => {
+      fireEvent.click(linkBtn);
+    });
+
+    const dialog = within(screen.getByRole("dialog", { name: "关联 ClassIn 账号" }));
+    fireEvent.change(dialog.getByLabelText("ClassIn 账号"), {
+      target: { value: "0063-9171234567" },
+    });
+    await testAct(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "确认关联" }));
+    });
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: "关联 ClassIn 账号" })).toBeNull(),
+    );
+    const updated = demoRepository.read().teachers.find((t) => t.id === target.id);
+    expect(updated).toMatchObject({
+      classInUid: "90001234",
+      classInAccount: "0063-9171234567",
+    });
+    expect(screen.getByText("已关联")).toBeTruthy();
+    expect(screen.getByText("90001234")).toBeTruthy();
+  } finally {
+    fetchMock.mockRestore();
+  }
+});
+
 it("新建老师默认在职，任职状态仅含在职和已离职", async () => {
   mount("/teachers");
   fireEvent.click(await screen.findByRole("button", {name:/新建老师/}));
@@ -806,4 +847,195 @@ it("可上课时间中的排课信息复用资料抽屉，取消不保存、保�
     if(previousScroll)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",previousScroll);
     else Reflect.deleteProperty(HTMLElement.prototype,"scrollIntoView");
   }
+});
+
+it("老师列表可授课时间列使用摘要截断类名并悬停展示自定义 UI 气泡", async () => {
+  const teachers = demoRepository.read().teachers;
+  const view = mount("/teachers");
+  await screen.findByText(teachers[0].name);
+  const cells = view.container.querySelectorAll(".teacher-availability-summary");
+  expect(cells.length).toBeGreaterThan(0);
+  teachers.slice(0, cells.length).forEach((teacher, index) => {
+    const expected = availabilitySummary(teacher);
+    expect(cells[index].textContent).toBe(expected);
+    expect(cells[index].getAttribute("title")).toBeNull();
+  });
+
+  const firstWithSlotsIdx = teachers
+    .slice(0, cells.length)
+    .findIndex((t) => t.availability.length > 0);
+  expect(firstWithSlotsIdx).toBeGreaterThanOrEqual(0);
+  const targetTeacher = teachers[firstWithSlotsIdx];
+  const targetCell = cells[firstWithSlotsIdx];
+
+  fireEvent.mouseEnter(targetCell);
+  const tooltip = await screen.findByRole("tooltip");
+  expect(tooltip.textContent).toContain("可授课时间");
+  for (const segment of availabilitySummary(targetTeacher).split("；")) {
+    expect(tooltip.textContent).toContain(segment);
+  }
+
+  fireEvent.mouseLeave(targetCell);
+  await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+});
+
+describe("老师离职两阶段流转与页面交互", () => {
+  it("教务铃铛展示离职通知并直达学员列表勾选，仅未结束课程学员显示勾选框，TM 不可代勾且可改期撤销", async () => {
+    const data = demoRepository.read();
+    const t1 = data.teachers.find((t) => t.id === "t1")!;
+    const tmAccount = data.accounts.find((a) => a.roleId === "tm" && a.enabled)!;
+    t1.tmAccountId = tmAccount.id;
+    const opsOwner = data.accounts.find(
+      (a) => a.roleId === "ops" && a.enabled && a.team && a.group,
+    )!;
+    tmAccount.team = opsOwner.team;
+    tmAccount.group = opsOwner.group;
+    data.students.forEach((s) => { s.teacherId = ""; s.teacherName = ""; });
+    const sLesson = data.students[0];
+    sLesson.owner = opsOwner.name;
+    sLesson.ownerAccountId = opsOwner.id;
+    const sBoundOnly = data.students[1];
+    sLesson.teacherId = "t1";
+    sLesson.teacherName = t1.name;
+    sLesson.status = "在读";
+    sBoundOnly.teacherId = "t1";
+    sBoundOnly.teacherName = t1.name;
+    sBoundOnly.status = "在读";
+    const sample = data.lessons[0];
+    data.lessons = [
+      {
+        ...sample,
+        id: "offboard-future-lesson",
+        studentId: sLesson.id,
+        teacherId: "t1",
+        date: "2099-01-05",
+        time: "19:00",
+        status: "未开始",
+        deducted: false,
+      },
+    ];
+    data.slotLocks = [];
+
+    const targetEffectiveDate = addDays(DEMO_TODAY, 10);
+    const updatedEffectiveDate = addDays(DEMO_TODAY, 12);
+
+    // 1. TM 发起离职（生效时间未来 10 天），且确认修改生效时间 / 撤销弹窗存在
+    demoRepository.execute({
+      type: "teacher.offboard",
+      teacherId: "t1",
+      effectiveDate: targetEffectiveDate,
+      reason: "个人安排",
+    });
+
+    // Render full App shell as admin -> bell should have indicator and open drawer with offboard notice + jump to /teachers/t1?tab=students
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <DemoProvider>
+          <ToastProvider>
+            <MemoryRouter initialEntries={["/teachers/t1"]}>
+              <App />
+            </MemoryRouter>
+          </ToastProvider>
+        </DemoProvider>
+      </QueryClientProvider>,
+    );
+
+    const bell = await screen.findByRole("button", { name: "通知" });
+    expect(bell.querySelector("i")).toBeTruthy();
+    await testAct(async () => {
+      fireEvent.click(bell);
+    });
+    const drawer = await screen.findByRole("dialog", { name: "通知" });
+    expect(within(drawer).getAllByText(new RegExp(`生效时间 ${targetEffectiveDate}`)).length).toBeGreaterThan(0);
+    await testAct(async () => {
+      fireEvent.click(within(drawer).getByRole("button", { name: "去勾选离职通知" }));
+    });
+
+    // Now on /teachers/t1?tab=students
+    const checkbox = await screen.findByRole("checkbox", {
+      name: `老师离职通知 ${sLesson.name}`,
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    expect(checkbox.disabled).toBe(false);
+    const boundRow = screen.getByRole("link", { name: sBoundOnly.name }).closest("tr")!;
+    expect(within(boundRow).getByText("无需通知")).toBeTruthy();
+
+    // Switch to TM role -> checkbox is disabled (TM cannot check off student notice), can modify effectiveDate
+    function TmRoleToggle() {
+      const { setRole } = sharedReact.useDemo();
+      return (
+        <div>
+          <button type="button" onClick={() => setRole("tm", false, tmAccount.id)}>
+            切到TM账号
+          </button>
+          <button type="button" onClick={() => setRole("admin")}>
+            切回管理员
+          </button>
+        </div>
+      );
+    }
+    cleanup();
+    const tmDemoView = render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <DemoProvider>
+          <ToastProvider>
+            <MemoryRouter initialEntries={["/teachers/t1?tab=students"]}>
+              <TmRoleToggle />
+              <Routes>
+                <Route path="/teachers/:id" element={<Teachers />} />
+              </Routes>
+            </MemoryRouter>
+          </ToastProvider>
+        </DemoProvider>
+      </QueryClientProvider>,
+    );
+    await testAct(async () => {
+      fireEvent.click(tmDemoView.getByRole("button", { name: "切到TM账号" }));
+    });
+    const tmCheckbox = (await screen.findByRole("checkbox", {
+      name: `老师离职通知 ${sLesson.name}`,
+    })) as HTMLInputElement;
+    expect(tmCheckbox.disabled).toBe(true);
+    expect(tmDemoView.getByText(/离职申请处理中/)).toBeTruthy();
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "修改生效时间" }));
+    });
+    const updateDialog = within(screen.getByRole("dialog", { name: /修改 .* 离职生效时间/ }));
+    await testAct(async () => {
+      fireEvent.change(updateDialog.getByLabelText("修改离职生效时间"), {
+        target: { value: updatedEffectiveDate },
+      });
+    });
+    await testAct(async () => {
+      fireEvent.click(updateDialog.getByRole("button", { name: "保存离职生效时间" }));
+    });
+    expect(demoRepository.read().teachers.find((t) => t.id === "t1")?.payrollEndDate).toBe(updatedEffectiveDate);
+
+    // Switch back to admin to check off student notice -> enters scheduled stage (2099-01-05 lesson cancelled)
+    await testAct(async () => {
+      fireEvent.click(tmDemoView.getByRole("button", { name: "切回管理员" }));
+    });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("checkbox", { name: `老师离职通知 ${sLesson.name}` }));
+    });
+    const afterNotify = demoRepository.read().teachers.find((t) => t.id === "t1")!;
+    expect(afterNotify.status).toBe("待离职");
+    expect(afterNotify.offboarding?.status).toBe("scheduled");
+    expect(demoRepository.read().lessons.find((l) => l.id === "offboard-future-lesson")?.status).toBe("已取消");
+
+    // TM can cancel offboarding before effective date passes
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "撤销离职申请" }));
+    });
+    const cancelDialog = within(screen.getByRole("dialog", { name: /撤销 .* 离职申请/ }));
+    expect(cancelDialog.getByText(/已取消课程不会自动恢复/)).toBeTruthy();
+    await testAct(async () => {
+      fireEvent.click(cancelDialog.getByRole("button", { name: "确认撤销离职" }));
+    });
+    expect(demoRepository.read().teachers.find((t) => t.id === "t1")?.status).toBe("在职");
+  });
 });

@@ -392,8 +392,8 @@ test("离职日历按可用空间展开，可选未来计薪日期并立即离�
   await page.getByRole("button", { name: "离职", exact: true }).click();
   const modal = page
     .getByRole("dialog")
-    .filter({ has: page.getByLabel("计薪结束时间") });
-  const field = modal.getByLabel("计薪结束时间");
+    .filter({ has: page.getByLabel("离职生效时间") });
+  const field = modal.getByLabel("离职生效时间");
   const initial = await field.inputValue();
   const offsetDate = (n: number) => {
     const date = new Date(initial + "T12:00:00Z");
@@ -418,7 +418,7 @@ test("离职日历按可用空间展开，可选未来计薪日期并立即离�
       (await readState()).teachers.find((t) => t.id === teacherId),
     )
     .toMatchObject({
-      status: "已离职",
+      status: "待离职",
       payrollEndDate: offsetDate(1),
     });
   await page.goto(origin + "/payroll");

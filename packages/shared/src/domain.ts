@@ -10,7 +10,7 @@ import {
   requiresPostClassPhoto,
 } from "./lessonAttendance";
 import { schedulingBookingIssue } from "./schedulingAccounts";
-import { matchingSurveyOptions, studentSurveyPrefill } from "./studentSurvey";
+import { matchingSurveyOptions, normalizeStudentLevel, studentSurveyPrefill } from "./studentSurvey";
 import { applyHalfMonthCommand, changeTeacherRate, rememberLessonPay, rulesForPeriod } from "./halfMonthPayroll";
 import { beijingDateString, checkInWindowStatus, formatEndClock, resolveCheckInRecipients } from "./checkIn";
 import { autoSettleLessons } from "./autoLessonSettlement";
@@ -21,7 +21,14 @@ import {
 } from "./studentFeedback";
 import { initializeTeacherNumbers, newTeacherNumber } from "./teacherNumbers";
 import { materialMatchIssue, studentMaterials } from "./materials";
-import { teacherOffboardImpact, refreshOffboardRebooking } from "./teacherOffboard";
+import {
+  cancelTeacherLessonsAfterEffectiveDate,
+  confirmTeacherOffboard,
+  finalizeTeacherOffboard,
+  pushOffboardTeacherMessage,
+  refreshOffboardRebooking,
+  teacherOffboardImpactDetails,
+} from "./teacherOffboard";
 import { getStudentScheduleProgress } from "./scheduling";
 import { isUnstartedBooking, cancelForRebooking } from "./classInChanges";
 import { migrateStudentOwners } from "./organization";
@@ -70,13 +77,17 @@ import {
   type TrainingCourse,
   type StudentFeedback,
   DEMO_TODAY,
+  schedulingNow,
   addDays,
   studentOrderStatus,
   serviceStatusForOrder,
   canSubmitLessonReport,
   isOpsRole,
   isSystemRole,
+  isTeacherAccount,
+  teacherRole,
 } from "./model";
+import { teacherLoginSchema } from "./accountPassword";
 import {
   isRegularTime,
   isScheduleDate,
@@ -91,6 +102,13 @@ const teacherIdentity = (name: string) =>
     .trim()
     .replace(/^T\.\s*/i, "")
     .toLowerCase();
+function parseStudentLevelInput(value: string): "" | "L1" | "L2" | "L3" {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  const normalized = normalizeStudentLevel(trimmed);
+  if (!normalized) throw new Error("学员等级仅支持 L1、L2、L3");
+  return normalized;
+}
 export function canChangeStudentLesson(student: Student | undefined, lesson: Lesson) {
   return !!student && !["停课", "结课", "退费"].includes(student.status)
     && lesson.status === "未开始" && lesson.date >= DEMO_TODAY;
@@ -130,6 +148,8 @@ export function isAvailable(
     reasons.push("请选择有效的上课时间和时长");
   else if (start % 30 !== 0) reasons.push("上课开始时间须为整点或半点");
   if (teacher.status === "已离职") reasons.push("老师已离职");
+  else if (teacher.status === "待离职" || teacher.offboarding)
+    reasons.push("老师已发起离职，不可参与排课");
   if (!timeOnly && data.rules.trainingRequired && !teacher.trained)
     reasons.push("老师尚未完成必修培训");
   if (!allowOutsideRegular && !isRegularTime(teacher, date, time, duration))
@@ -366,10 +386,12 @@ export function transition(
     studentId: string;
     title: string;
     owner?: string;
+    ownerAccountId?: string;
     dueDate?: string;
     note?: string;
     sourceType: NonNullable<DemoState["tasks"][number]["sourceType"]>;
     sourceId?: string;
+    teacherId?: string;
     lessonIds?: string[];
     rebooking?: DemoState["tasks"][number]["rebooking"];
   }) {
@@ -389,6 +411,7 @@ export function transition(
       studentId: input.studentId,
       title: input.title,
       owner: input.owner?.trim() || learner.owner || "待分配",
+      ownerAccountId: input.ownerAccountId ?? learner.ownerAccountId,
       dueDate: input.dueDate || "",
       note: input.note || "",
       status: "待处理" as const,
@@ -398,6 +421,7 @@ export function transition(
       createdBy: command.operator || "教务",
       sourceType: input.sourceType,
       sourceId: input.sourceId,
+      teacherId: input.teacherId,
       lessonIds: input.lessonIds,
       rebooking: input.rebooking,
     };
@@ -674,6 +698,7 @@ export function transition(
       const chineseName = command.student.chineseName.trim();
       if (!chineseName) throw new Error("请填写学生中文名");
       const profile = studentProfileSchema.parse({ ...command.student, chineseName, name: chineseName });
+      profile.level = parseStudentLevelInput(profile.level);
       if ((profile.materialIds?.length ?? 0) > 1) throw new Error("每位学员仅支持选择一本学习教材");
       if (profile.materialIds?.some(id => !data.catalog.some(c => c.id === id && c.type === "教材" && c.enabled))) throw new Error("请选择教材目录中启用的教材");
       const activeBookName = profile.materialIds?.[0]
@@ -705,6 +730,7 @@ export function transition(
         .partial()
         .strict()
         .parse(command.patch);
+      if (patch.level !== undefined) patch.level = parseStudentLevelInput(patch.level);
       for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
         if (
           JSON.stringify(existing[key]) !==
@@ -830,6 +856,7 @@ export function transition(
       if (profile.teacherId !== existing.teacherId)
         throw new Error("请通过换老师操作调整任课老师和后续课程");
       const safe = studentEditableSchema.parse(profile);
+      if (safe.level !== existing.level) safe.level = parseStudentLevelInput(safe.level);
       if (data.reports.some((report) => report.studentId === existing.id)) {
         safe.material = existing.material;
         safe.unit = existing.unit;
@@ -886,9 +913,11 @@ export function transition(
     }
     case "student.import": {
       if (command.batchId && data.importedBatches?.includes(command.batchId)) { message = "该批次已导入"; break; }
-      const profiles = command.students.map((value) =>
-        studentProfileSchema.parse(value),
-      );
+      const profiles = command.students.map((value) => {
+        const parsed = studentProfileSchema.parse(value);
+        parsed.level = normalizeStudentLevel(parsed.level);
+        return parsed;
+      });
       const keys = new Set<string>();
       for (const profile of profiles) {
         if (profile.importStudentId && !data.students.some(s => s.id === profile.importStudentId)) throw new Error("学员 ID 不存在，请核对");
@@ -1085,7 +1114,11 @@ export function transition(
       )
         throw new Error("已有课后进度，请更正对应课后记录");
       const existing = student(command.id);
-      Object.assign(existing, command.patch);
+      const patch =
+        command.patch.level !== undefined
+          ? { ...command.patch, level: parseStudentLevelInput(command.patch.level) }
+          : command.patch;
+      Object.assign(existing, patch);
       existing.name = existing.chineseName || existing.englishName || existing.name;
       event("修改资料", "更新了学员资料", command.id);
       break;
@@ -1145,7 +1178,7 @@ export function transition(
           s.name = answers.chineseName;
         }
         s.gender = answers.gender;
-        s.level = answers.level.slice(0, 2);
+        s.level = normalizeStudentLevel(answers.level);
         s.ageGroup = answers.ageGroup;
         s.membershipDuration = answers.membership;
         s.listeningHours = answers.listening;
@@ -1158,7 +1191,7 @@ export function transition(
         if (answers.experience || previousProfile.experience)
           s.foreignTeacherExperience = answers.experience === "没有" ? "无" : answers.experience;
       } else {
-        Object.assign(s, {age: answers.age, ageText: String(answers.age), level: answers.level,
+        Object.assign(s, {age: answers.age, ageText: String(answers.age), level: normalizeStudentLevel(answers.level),
           interests: answers.interests, foreignTeacherExperience: answers.experience, preferences: answers.needs});
         if (answers.material && !data.reports.some(r => r.studentId === s.id)) s.material = answers.material;
       }
@@ -1646,13 +1679,6 @@ export function transition(
           const blocked = teacherFit(data, s, t).blocked;
           if (blocked.length) throw new Error(blocked[0]);
         }
-        if (
-          !timeOnly &&
-          s.age != null &&
-          s.age < 16 &&
-          !t.categories.includes("少儿")
-        )
-          throw new Error("这位老师不接受少儿课程，请选择其他老师");
         const outside = !isRegularTime(
           t,
           slot.date,
@@ -1754,8 +1780,6 @@ export function transition(
       const s = student(l.studentId);
       const materialIssue = materialMatchIssue(data, s, t, l.material);
       if (materialIssue) throw new Error(materialIssue);
-      if (s.age != null && s.age < 16 && !t.categories.includes("少儿"))
-        throw new Error("这位老师不接受少儿课程，请选择其他老师");
       if (["停课", "结课", "退费"].includes(s.status))
         throw new Error("请先为学员办理复课，再安排课程");
       const outside = !isRegularTime(t, command.date, command.time, l.duration);
@@ -2325,8 +2349,15 @@ export function transition(
       record.tmResult = command.result;
       record.tmDate = command.date;
       record.tmNote = command.note;
-      if (record.rating === "好评" && ["处理成功", "判定无效"].includes(command.result)) {
+      const terminalTmResults = ["处理成功", "处理失败", "无需处理", "判定无效"];
+      if (
+        (record.rating === "好评" || record.status === "等待判定") &&
+        terminalTmResults.includes(command.result)
+      ) {
         record.status = "已完成";
+        if (record.customerProgress === "待TM判定") {
+          record.customerProgress = "已完成";
+        }
         for (const t of data.tasks) {
           if (t.sourceType === "feedback" && t.sourceId === record.id && t.status !== "已完成") {
             t.status = "已完成";
@@ -2521,7 +2552,9 @@ export function transition(
       delete parsedTeacher.data.payRateHistory;
       delete parsedTeacher.data.payModeHistory;
       delete parsedTeacher.data.payrollEndDate;
+      delete parsedTeacher.data.offboarding;
       delete parsedTeacher.data.pendingSchedule;
+      parsedTeacher.data.status = found ? found.status : "在职";
       if (found) {
         const currentDay = new Date(Date.parse(recordedAt) + 8 * 3600000).toISOString().slice(0, 10);
         if (found.payMode && parsedTeacher.data.payMode && found.payMode !== parsedTeacher.data.payMode) {
@@ -2592,8 +2625,16 @@ export function transition(
         }
       }
       parsedTeacher.data.teacherNumber = found?.teacherNumber || newTeacherNumber(data.teachers);
-      if (found) Object.assign(found, parsedTeacher.data);
-      else data.teachers.push(parsedTeacher.data);
+      if (found) {
+        const previousName = found.name;
+        Object.assign(found, parsedTeacher.data);
+        if (previousName !== parsedTeacher.data.name) {
+          const linkedAccount = data.accounts.find(
+            (account) => account.teacherId === parsedTeacher.data.id,
+          );
+          if (linkedAccount) linkedAccount.name = parsedTeacher.data.name;
+        }
+      } else data.teachers.push(parsedTeacher.data);
       const afterSchedule = JSON.stringify([
         parsedTeacher.data.availability,
         parsedTeacher.data.availabilityFrom,
@@ -2661,45 +2702,375 @@ export function transition(
     case "teacher.offboard": {
       const t = teacher(command.teacherId);
       if (t.status === "已离职") { message = "该老师已办理离职"; break; }
-      const payrollEndDate = businessDate(command.payrollEndDate ?? DEMO_TODAY);
-      if (payrollEndDate < DEMO_TODAY) throw new Error("计薪结束时间只能选择今天或之后的日期");
-      const impact = teacherOffboardImpact(data, t.id);
-      for (const course of impact.lessons) {
-        course.cancellation = { kind: "老师离职", at: recordedAt, responsibility: "平台", waived: true };
+      if (t.status === "待离职" || t.offboarding) {
+        throw new Error("该老师已在离职流程中，请直接修改离职生效时间或撤销申请");
       }
-      const related = data.students.filter(s => s.teacherId === t.id ||
-        impact.lessons.some(l => l.studentId === s.id) ||
-        data.slotLocks?.some(l => l.studentId === s.id && l.teacherId === t.id));
-      t.status = "已离职";
-      t.payrollEndDate = payrollEndDate;
-      if (t.payMode === "OP" && t.availability.length) {
-        t.payScheduleHistory ??= [];
-        t.payScheduleHistory.push({
-          from: t.availabilityFrom || t.startDate || "",
-          until: addDays(payrollEndDate, 1),
-          slots: t.availability,
+      const effectiveDate = businessDate(
+        command.effectiveDate ?? command.payrollEndDate ?? DEMO_TODAY,
+      );
+      if (effectiveDate < DEMO_TODAY) {
+        throw new Error("离职生效时间只能选择今天或之后的日期");
+      }
+      const reasonText = command.reason.trim();
+      if (!reasonText) throw new Error("请填写离职原因");
+      const nowMs = schedulingNow();
+      const impact = teacherOffboardImpactDetails(data, t.id, nowMs);
+      const studentNotices = impact.noticeStudents.map((s) => ({
+        studentId: s.id,
+        studentName: s.name,
+        owner: s.owner?.trim() || "待分配",
+        ownerAccountId: s.ownerAccountId,
+        initialUnstartedLessons: impact.lessons.filter(
+          (l) => l.studentId === s.id,
+        ).length,
+        notified: false,
+      }));
+      t.payrollEndDate = effectiveDate;
+      t.offboarding = {
+        status: studentNotices.length ? "pending_notice" : "scheduled",
+        effectiveDate,
+        reason: reasonText,
+        requestedAt: recordedAt,
+        requestedBy: command.operator || "TM",
+        requestedByAccountId: command.operatorAccountId,
+        studentNotices,
+      };
+      const ctx = {
+        nowMs,
+        today: DEMO_TODAY,
+        recordedAt,
+        operator: command.operator || "TM",
+        getProgress: getStudentScheduleProgress,
+      };
+      if (studentNotices.length > 0) {
+        t.status = "待离职";
+        for (const notice of studentNotices) {
+          const targetLessons = impact.lessons.filter(
+            (l) => l.studentId === notice.studentId,
+          );
+          addTask({
+            studentId: notice.studentId,
+            title: `老师 ${t.name} 发起离职（生效时间 ${effectiveDate}），请通知学员`,
+            owner: notice.owner,
+            ownerAccountId: notice.ownerAccountId,
+            teacherId: t.id,
+            sourceType: "teacher",
+            sourceId: `offboard-notice:${t.id}`,
+            lessonIds: targetLessons.map((l) => l.id),
+            note: `学员 ${notice.studentName} 在该老师名下有 ${targetLessons.length} 节未结束课程，离职生效时间 ${effectiveDate}，请通知学员后在老师学员列表勾选「老师离职通知」。`,
+          });
+        }
+        pushOffboardTeacherMessage(data, {
+          teacherId: t.id,
+          title: "离职申请已提交 / Offboarding Requested",
+          body: `您的离职申请已提交，离职生效及薪资结算截止时间为 ${effectiveDate}（含当天）。原因：${reasonText}。当前等待教务通知相关学员（共 ${studentNotices.length} 位），全部通知完成后离职申请生效。`,
+          recordedAt,
+          operator: command.operator || "TM",
+          relatedId: `offboard-request:${t.id}:${recordedAt}`,
         });
+        event(
+          "老师离职申请",
+          `${reasonText}，离职生效及薪资结算时间 ${effectiveDate}（含当天），待教务通知 ${studentNotices.length} 位学员`,
+          "",
+          t.id,
+        );
+        message = `已发起离职申请，已通知教务跟进 ${studentNotices.length} 位学员，老师已停止排课。`;
+        break;
       }
-      for (const s of related) {
-        const courseIds = cancelForRebooking(data, s.id, "老师离职，不扣学员课时", t.id);
-        if (s.teacherId === t.id) { s.teacherId = ""; s.teacherName = ""; }
-        s.teacherChanges.push({id:id(),date:DEMO_TODAY,fromTeacher:t.name,toTeacher:"待重新排课",reason:command.reason});
-        if (["停课", "结课", "退费"].includes(s.status)) continue;
-        const hasOtherTeacher = Boolean(s.teacherId) || data.lessons.some(l =>
-          l.studentId === s.id && l.teacherId !== t.id && isUnstartedBooking(l)) ||
-          data.slotLocks?.some(l => l.studentId === s.id && l.teacherId !== t.id);
-        s.status = hasOtherTeacher ? "在读" : "待排课";
-        const canceled = impact.lessons.filter(l => l.studentId === s.id);
-        const progress = s.scheduleIntent ? getStudentScheduleProgress(data, s.id, s.scheduleIntent) : undefined;
-        const durations = canceled.length ? canceled.map(l => l.duration) :
-          Array.from({length: Math.max(1, progress ? progress.requiredCount - progress.scheduledCount : 1)}, () => s.scheduleIntent?.duration ?? 25);
-        addTask({studentId:s.id, title:`原老师 ${t.name} 已离职，需要重新安排老师`,
-          sourceType:"teacher", sourceId:`offboard:${t.id}`, lessonIds:courseIds,
-          note:`需要重新安排 ${durations.length} 节课，请通知相关学员。`,
-          rebooking:{slots:durations.map(duration => ({duration}))}});
+      pushOffboardTeacherMessage(data, {
+        teacherId: t.id,
+        title: "离职申请已提交 / Offboarding Requested",
+        body: `您的离职申请已提交，离职生效及薪资结算截止时间为 ${effectiveDate}（含当天）。原因：${reasonText}。名下暂无未结束已排课程。`,
+        recordedAt,
+        operator: command.operator || "TM",
+        relatedId: `offboard-request:${t.id}:${recordedAt}`,
+      });
+      const outcome = confirmTeacherOffboard(data, t, ctx);
+      if (outcome.stage === "completed") {
+        const disabledAccount = data.accounts.some(
+          (account) => account.teacherId === t.id && !account.enabled,
+        );
+        message = impact.boundOnlyStudents.length
+          ? `已办理离职，相关教学安排已解除${disabledAccount ? "，老师端登录账号已同步停用" : ""}。`
+          : disabledAccount
+            ? "已办理离职，老师端登录账号已同步停用。"
+            : "已办理离职。";
+      } else {
+        message = `已发起离职申请（无需通知学员），将于 ${effectiveDate} 结束后正式离职，老师已停止排课。`;
       }
-      event("老师离职", `${command.reason}，计薪结束时间 ${payrollEndDate}（含当天）`, "", t.id);
-      message = related.length ? "已办理离职，相关教学安排已解除，待上课程已取消。" : "已办理离职。";
+      break;
+    }
+    case "teacher.offboard.notifyStudent": {
+      const t = teacher(command.teacherId);
+      if (t.status !== "待离职" || !t.offboarding) {
+        throw new Error("该老师当前不在待离职流程中");
+      }
+      if (t.offboarding.status !== "pending_notice") {
+        throw new Error("离职前置通知已全部完成，不可变更勾选状态");
+      }
+      const entry = t.offboarding.studentNotices.find(
+        (n) => n.studentId === command.studentId,
+      );
+      if (!entry) {
+        throw new Error("该学员不在本次老师离职通知清单中");
+      }
+      entry.notified = command.notified;
+      if (command.notified) {
+        entry.notifiedAt = recordedAt;
+        entry.notifiedBy = command.operator || "教务";
+        entry.notifiedByAccountId = command.operatorAccountId;
+      } else {
+        delete entry.notifiedAt;
+        delete entry.notifiedBy;
+        delete entry.notifiedByAccountId;
+      }
+      const noticeTask = data.tasks.find(
+        (task) =>
+          task.studentId === command.studentId &&
+          task.sourceType === "teacher" &&
+          task.sourceId === `offboard-notice:${t.id}`,
+      );
+      if (noticeTask) {
+        if (command.notified) {
+          noticeTask.status = "已完成";
+          noticeTask.result = "已通知学员老师离职";
+          noticeTask.completedAt = recordedAt;
+          noticeTask.completedBy = command.operator || "教务";
+        } else {
+          noticeTask.status = "待处理";
+          noticeTask.result = "";
+          noticeTask.completedAt = "";
+          noticeTask.completedBy = undefined;
+        }
+      }
+      event(
+        "老师离职通知",
+        `${command.notified ? "已通知" : "取消通知"}学员 ${entry.studentName}（老师离职生效时间 ${t.offboarding.effectiveDate}）`,
+        command.studentId,
+        t.id,
+      );
+      if (t.offboarding.studentNotices.every((n) => n.notified)) {
+        const outcome = confirmTeacherOffboard(data, t, {
+          nowMs: schedulingNow(),
+          today: DEMO_TODAY,
+          recordedAt,
+          operator: command.operator || "教务",
+          getProgress: getStudentScheduleProgress,
+        });
+        message =
+          outcome.stage === "completed"
+            ? "已完成全部学员离职通知，老师已正式离职并停用账号。"
+            : `已完成全部学员离职通知，离职申请已生效，将于 ${t.offboarding.effectiveDate} 结束后正式离职。`;
+      } else {
+        const done = t.offboarding.studentNotices.filter((n) => n.notified).length;
+        const total = t.offboarding.studentNotices.length;
+        message = command.notified
+          ? `已确认通知学员 ${entry.studentName}（离职通知进度 ${done}/${total}）`
+          : `已取消学员 ${entry.studentName} 的离职通知勾选`;
+      }
+      break;
+    }
+    case "teacher.offboard.update": {
+      const t = teacher(command.teacherId);
+      if (
+        t.status !== "待离职" ||
+        !t.offboarding ||
+        t.offboarding.status === "completed"
+      ) {
+        throw new Error("仅待离职状态的申请支持修改离职生效时间");
+      }
+      const effectiveDate = businessDate(command.effectiveDate);
+      if (effectiveDate < DEMO_TODAY) {
+        throw new Error("离职生效时间只能选择今天或之后的日期");
+      }
+      const periodOf = (date: string) =>
+        date.slice(0, 7) + (Number(date.slice(8, 10)) <= 15 ? "-1" : "-2");
+      const lockedPeriods = new Set(
+        (data.halfMonthPayroll ?? [])
+          .filter((item) => item.teacherId === t.id && item.status !== "待确认")
+          .map((item) => item.period),
+      );
+      const oldEffectiveDate = t.offboarding.effectiveDate;
+      if (
+        effectiveDate !== oldEffectiveDate &&
+        (lockedPeriods.has(periodOf(effectiveDate)) ||
+          lockedPeriods.has(periodOf(oldEffectiveDate)))
+      ) {
+        throw new Error("原定或目标离职生效时间所在半月工资单已确认或已发放，无法修改");
+      }
+      const nextReason = command.reason?.trim() || t.offboarding.reason;
+      t.offboarding.effectiveDate = effectiveDate;
+      t.offboarding.reason = nextReason;
+      t.payrollEndDate = effectiveDate;
+      for (const task of data.tasks) {
+        if (
+          task.sourceType === "teacher" &&
+          task.sourceId === `offboard-notice:${t.id}`
+        ) {
+          task.title = `老师 ${t.name} 发起离职（生效时间 ${effectiveDate}），请通知学员`;
+          const notice = t.offboarding.studentNotices.find(
+            (n) => n.studentId === task.studentId,
+          );
+          if (notice) {
+            task.note = `学员 ${notice.studentName} 在该老师名下有 ${notice.initialUnstartedLessons} 节未结束课程，离职生效时间 ${effectiveDate}，请通知学员后在老师学员列表勾选「老师离职通知」。`;
+          }
+        }
+      }
+      pushOffboardTeacherMessage(data, {
+        teacherId: t.id,
+        title: "离职生效时间已变更 / Offboarding Date Updated",
+        body: `您的离职生效及薪资结算截止时间已由 ${oldEffectiveDate} 调整为 ${effectiveDate}（含当天）。原因：${nextReason}。`,
+        recordedAt,
+        operator: command.operator || "TM",
+        relatedId: `offboard-updated:${t.id}:${recordedAt}`,
+      });
+      event(
+        "修改老师离职时间",
+        `离职生效时间由 ${oldEffectiveDate} 调整为 ${effectiveDate}（含当天）`,
+        "",
+        t.id,
+      );
+      if (t.offboarding.status === "scheduled") {
+        const ctx = {
+          nowMs: schedulingNow(),
+          today: DEMO_TODAY,
+          recordedAt,
+          operator: command.operator || "TM",
+          getProgress: getStudentScheduleProgress,
+        };
+        cancelTeacherLessonsAfterEffectiveDate(data, t, effectiveDate, ctx);
+        const hasLessonOnOrBefore = data.lessons.some(
+          (l) =>
+            l.teacherId === t.id &&
+            l.date <= effectiveDate &&
+            isUnstartedBooking(l, ctx.nowMs),
+        );
+        if (
+          DEMO_TODAY > effectiveDate ||
+          (DEMO_TODAY === effectiveDate && !hasLessonOnOrBefore)
+        ) {
+          finalizeTeacherOffboard(data, t, ctx);
+          message = `离职生效时间已调整为 ${effectiveDate}，已满足条件并正式离职。`;
+          break;
+        }
+      }
+      message = `离职生效及薪资结算时间已更新为 ${effectiveDate}`;
+      break;
+    }
+    case "teacher.offboard.cancel": {
+      const t = teacher(command.teacherId);
+      if (
+        t.status !== "待离职" ||
+        !t.offboarding ||
+        t.offboarding.status === "completed"
+      ) {
+        throw new Error("仅待离职状态的申请支持撤销");
+      }
+      const periodOf = (date: string) =>
+        date.slice(0, 7) + (Number(date.slice(8, 10)) <= 15 ? "-1" : "-2");
+      const locked = (data.halfMonthPayroll ?? []).some(
+        (item) =>
+          item.teacherId === t.id &&
+          item.period === periodOf(t.offboarding!.effectiveDate) &&
+          item.status !== "待确认",
+      );
+      if (locked && t.payMode === "OP") {
+        throw new Error("当前离职生效时间所在半月工资单已确认或已发放，无法撤销离职申请");
+      }
+      const prev = t.offboarding;
+      t.status = "在职";
+      delete t.offboarding;
+      delete t.payrollEndDate;
+      for (const task of data.tasks) {
+        if (
+          task.sourceType === "teacher" &&
+          task.sourceId === `offboard-notice:${t.id}` &&
+          task.status === "待处理"
+        ) {
+          task.status = "已完成";
+          task.result = "TM 已撤销老师离职申请";
+          task.completedAt = recordedAt;
+          task.completedBy = command.operator || "TM";
+        }
+      }
+      pushOffboardTeacherMessage(data, {
+        teacherId: t.id,
+        title: "离职申请已撤销 / Offboarding Cancelled",
+        body: `TM 已撤销您原定于 ${prev.effectiveDate} 生效的离职申请，您已恢复正常在职与排课资格。${command.reason?.trim() ? `说明：${command.reason.trim()}` : ""}`,
+        recordedAt,
+        operator: command.operator || "TM",
+        relatedId: `offboard-cancelled:${t.id}:${recordedAt}`,
+      });
+      event(
+        "撤销老师离职",
+        `已撤销原定 ${prev.effectiveDate} 生效的离职申请${command.reason?.trim() ? `（${command.reason.trim()}）` : ""}`,
+        "",
+        t.id,
+      );
+      message = "已撤销离职申请，老师已恢复在职及可排课状态";
+      break;
+    }
+    case "teacher.account.create": {
+      const t = teacher(command.teacherId);
+      if (t.status === "已离职") {
+        throw new Error("老师已离职，无法开通老师端登录账号");
+      }
+      if (data.accounts.some((account) => account.teacherId === t.id)) {
+        throw new Error("该老师已开通老师端登录账号，登录账号开通后不可修改");
+      }
+      const parsedLogin = teacherLoginSchema.safeParse(command.login);
+      if (!parsedLogin.success) {
+        throw new Error(parsedLogin.error.issues[0]?.message || "登录账号格式无效");
+      }
+      const login = parsedLogin.data;
+      if (
+        data.accounts.some(
+          (account) => account.phone.trim().toLowerCase() === login.toLowerCase(),
+        )
+      ) {
+        throw new Error("该登录账号已被其他账号使用，请更换");
+      }
+      if (!data.roles.some((role) => role.id === "teacher")) {
+        data.roles.push(teacherRole());
+      }
+      data.accounts.push({
+        id: id(),
+        name: t.name,
+        phone: login,
+        roleId: "teacher",
+        teacherId: t.id,
+        scope: "本人",
+        enabled: true,
+      });
+      event("老师账号", `开通老师端登录账号（${login}）`, "", t.id);
+      message = "老师端登录账号已开通";
+      break;
+    }
+    case "teacher.account.status": {
+      const t = teacher(command.teacherId);
+      const account = data.accounts.find((item) => item.teacherId === t.id);
+      if (!account) {
+        throw new Error("该老师尚未开通老师端登录账号");
+      }
+      if (command.enabled && t.status === "已离职") {
+        throw new Error("老师已离职，无法重新启用老师端登录账号");
+      }
+      if (account.enabled === command.enabled) {
+        message = command.enabled
+          ? "老师端登录账号已处于启用状态"
+          : "老师端登录账号已处于停用状态";
+        break;
+      }
+      account.enabled = command.enabled;
+      event(
+        "老师账号",
+        `${command.enabled ? "启用" : "停用"}老师端登录账号（${account.phone}）`,
+        "",
+        t.id,
+      );
+      message = command.enabled
+        ? "老师端登录账号已重新启用"
+        : "老师端登录账号已停用，当前登录态已失效";
       break;
     }
     case "halfPay.rules":
@@ -2710,22 +3081,12 @@ export function transition(
     case "halfPay.serious":
     case "halfPay.status":
       applyHalfMonthCommand(data, command, recordedAt);
-      if (command.type === "halfPay.status" && (command.status === "已确认" || command.status === "已发放")) {
-        pushTeacherMessage(
-          command.teacherId,
-          "payroll",
-          command.status === "已发放"
-            ? "薪资已发放 / Payroll Paid"
-            : "薪资单已确认 / Payroll Confirmed",
-          `${command.period} 半月薪资状态已更新为「${command.status}」，点击查看详情。`,
-          "/me/pay",
-          `pay:${command.teacherId}:${command.period}:${command.status}`,
-        );
-      }
       break;
     case "role.save": {
       if (command.role.id === "admin")
         throw new Error("超级管理员角色不能修改");
+      if (command.role.id === "teacher")
+        throw new Error("老师系统角色不能修改");
       if (!command.role.name.trim()) throw new Error("请填写角色名称");
       const r = data.roles.find((r) => r.id === command.role.id);
       if (r) Object.assign(r, command.role);
@@ -2742,10 +3103,16 @@ export function transition(
       break;
     }
     case "account.save": {
+      const a = data.accounts.find((a) => a.id === command.account.id);
+      if (
+        isTeacherAccount(command.account) ||
+        (a && isTeacherAccount(a))
+      ) {
+        throw new Error("老师端登录账号请在老师详情页管理");
+      }
       if (command.account.roleId === "admin" ? command.account.scope !== "全部" : !["全部", "本队", "本组"].includes(command.account.scope)) throw new Error("数据范围只能选择全部、本队或本组，管理员使用全部");
       if (!!command.account.team !== !!command.account.group?.trim()) throw new Error("队伍与队内组别需一起填写");
       if (["本队", "本组"].includes(command.account.scope) && !command.account.team) throw new Error("请先分配队伍与组别");
-      const a = data.accounts.find((a) => a.id === command.account.id);
       if (command.account.team && (!a || a.team !== command.account.team || a.group !== command.account.group)) {
         const team = data.catalog.find(c => c.type === "队伍" && c.name === command.account.team && c.enabled);
         if (!team || !data.catalog.some(c => c.type === "组别" && c.parentId === team.id && c.name === command.account.group && c.enabled))

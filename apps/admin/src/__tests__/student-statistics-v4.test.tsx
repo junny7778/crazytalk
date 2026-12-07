@@ -68,7 +68,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 describe("学员事件统计界面", () => {
-  it("明确年月的历史记录与零条课程明细分别展示，空值不冒充零", async () => {
+  it("不展示历史月度导入数据，只依据系统排课统计", async () => {
     const student = demoRepository.read().students[0];
     student.monthlyRecords = [
       {
@@ -95,18 +95,8 @@ describe("学员事件统计界面", () => {
     expect(
       screen.queryByRole("button", { name: "查看月应上课课程" }),
     ).toBeNull();
-    const history = screen
-      .getByText(/查看该月历史导入数据 · 应上 8 节，实上 未提供/)
-      .closest("details");
-    if (!history) throw new Error("未显示该月历史");
-    await testAct(async () => { fireEvent.click(within(history).getByText(/查看该月历史导入数据/)); });
-    expect(within(history).getByText("月应上课：8 节")).toBeTruthy();
-    expect(within(history).getByText("实际上课：未提供")).toBeTruthy();
-    expect(within(history).queryByText("年份未知")).toBeNull();
-    await testAct(async () => { fireEvent.change(screen.getByLabelText("统计月份"), {
-      target: { value: "2026-08" },
-    }); });
     expect(screen.queryByText(/查看该月历史导入数据/)).toBeNull();
+    expect(screen.queryByText("历史月度记录")).toBeNull();
   });
   it("购课摘要不混入补偿，也不把未知覆盖范围的历史与新记录直接相加", () => {
     const student = demoRepository.read().students[0];
@@ -163,7 +153,7 @@ describe("学员事件统计界面", () => {
       .getByRole("heading", { name: "教材与学习进度" })
       .closest("section");
     if (!panel) throw new Error("没有学习进度模块");
-    expect(within(panel).getByText("最新教材 / 24")).toBeTruthy();
+    expect(within(panel).getByText("最新教材 / 10 → 24")).toBeTruthy();
     expect(within(panel).queryByText("旧教材")).toBeNull();
   });
 

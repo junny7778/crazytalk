@@ -1,8 +1,7 @@
-import type { Student } from "@crazytalk/shared";
-const originalStudentMonth = "7月（原表，年份未注明）";
+import { normalizeStudentLevel, type Student } from "@crazytalk/shared";
 
 export type StudentField = {
-  key: keyof Student | "originalPlanned" | "originalActual";
+  key: keyof Student;
   label: string;
 };
 
@@ -48,13 +47,6 @@ export const studentFieldGroups: { title: string; fields: StudentField[] }[] = [
     ],
   },
   {
-    title: "月度上课情况",
-    fields: [
-      { key: "originalPlanned", label: "月应上课" },
-      { key: "originalActual", label: "7月实际" },
-    ],
-  },
-  {
     title: "课中相关",
     fields: [
       { key: "legacyComplaints", label: "投诉记录（次数）" },
@@ -72,45 +64,33 @@ export const studentFieldGroups: { title: string; fields: StudentField[] }[] = [
   },
 ];
 
-const surveyOverviewFields: Record<string, StudentField[]> = {
-  "学生基本信息": [{ key: "ageGroup", label: "年龄段" }],
-  "学习特点与偏好": [
-    { key: "level", label: "口语基础" },
-    { key: "interests", label: "兴趣爱好" },
-    { key: "membershipDuration", label: "加入体系时长" },
-    { key: "listeningHours", label: "听力输入总时长" },
-  ],
-};
-export const studentOverviewFieldGroups = [
-  ...studentFieldGroups.map((group) => ({
-    ...group,
-    fields: [...group.fields, ...(surveyOverviewFields[group.title] ?? [])],
-  })),
-  {
-    title: "上课偏好与备注",
-    fields: [
-      { key: "preferredLessonTime", label: "预选上课时段" },
-      { key: "learningNotes", label: "其他备注" },
-    ] satisfies StudentField[],
-  },
+export const studentProfileSurveyFields: StudentField[] = [
+  { key: "ageGroup", label: "年龄段" },
+  { key: "level", label: "口语基础" },
+  { key: "personality", label: "小孩性格" },
+  { key: "interests", label: "兴趣爱好" },
+  { key: "membershipDuration", label: "加入体系时长" },
+  { key: "listeningHours", label: "听力输入总时长" },
+  { key: "foreignTeacherExperience", label: "外教上课经验" },
+  { key: "preferredLessonTime", label: "预选上课时段" },
+  { key: "preferences", label: "喜欢的老师类型" },
+  { key: "learningNotes", label: "其他备注" },
 ];
+
+export const studentOverviewFieldGroups = studentFieldGroups.filter((group) =>
+  ["学生基本信息", "订单与续课", "教学安排"].includes(group.title),
+);
 
 export function studentFieldValue(
   student: Student,
   key: StudentField["key"],
 ): string | number | null {
-  if (key === "originalPlanned" || key === "originalActual") {
-    const month = student.monthlyRecords.find(
-      (record) => record.month === originalStudentMonth,
-    );
-    return key === "originalPlanned"
-      ? (month?.planned ?? null)
-      : (month?.actual ?? null);
-  }
   if (key === "age")
     return (
-      student.age === null ? (student.ageGroup ?? student.ageText) || null : `${student.age} 岁`
+      student.age === null ? (student.ageGroup || student.ageText) || null : `${student.age} 岁`
     );
+  if (key === "level")
+    return normalizeStudentLevel(student.level) || null;
   const value = student[key];
   return typeof value === "string" || typeof value === "number" ? value : null;
 }

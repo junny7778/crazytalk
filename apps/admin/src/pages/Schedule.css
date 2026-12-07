@@ -1119,6 +1119,9 @@
   display: block;
   font-size: 11px;
   line-height: 15px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .fixed-course.gap {
   border: 1px dashed var(--ct-brand-700);
@@ -1972,24 +1975,22 @@
 .custom-calendar-read .flex-booked[data-status="已完成"] { background: var(--ct-success-bg); color: var(--ct-success); border-left-color: var(--ct-success); }
 .custom-calendar-read .flex-booked[data-status="缺席"] { background: var(--ct-danger-bg); color: var(--ct-danger); border-left-color: var(--ct-danger); }
 
-/* Keep the student actions aligned with the right-hand workspace as the roster or sidebar resizes. */
+/* Keep the student actions aligned with the right-hand workspace without overlapping summary content above it. */
 .schedule-workspace-card[data-student-flow] {
   container-type: inline-size;
-  padding-bottom: 96px;
 }
 .schedule-workspace-card[data-student-flow] .schedule-flow-actions {
-  position: fixed;
-  bottom: max(0px, env(safe-area-inset-bottom));
-  width: 100cqw;
+  position: static;
+  width: 100%;
   box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 0;
+  margin: 12px 0 0;
+  padding: 14px 0 4px;
+  background: var(--ct-white);
+  border-top: 1px solid var(--ct-gray-200);
   z-index: 8;
-}
-@media (max-width: 640px) {
-  .schedule-workspace-card[data-student-flow] { padding-bottom: 144px; }
 }
 
 .intent-range-inputs .ct-time-picker input {

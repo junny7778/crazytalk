@@ -1,7 +1,21 @@
-import { createContext, useContext, useEffect, useState, type ComponentType, type FormEventHandler, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentType,
+  type FormEventHandler,
+  type ReactNode,
+} from "react";
+import { z } from "zod";
 import { stateSchema, configureBusinessClock, type Command, type DemoState } from "./model";
 import { BusinessRequestError, businessRequest, executeBusinessCommand, identitySchema, setBusinessIdentity, type Identity } from "./businessClient";
 
+const sessionProbeSchema = z.object({
+  authenticated: z.boolean(),
+  identity: identitySchema.nullable(),
+});
 type BusinessContextValue = {
   data: DemoState; identity: Identity;
   acceptState: (state: DemoState) => void;
@@ -20,11 +34,12 @@ export type BusinessLoginProps = {
   busy: boolean;
 };
 
-export function BusinessProvider({ children, loadingScreen, failureScreen: FailureScreen, loginPage: LoginPage }: {
+export function BusinessProvider({ children, loadingScreen, failureScreen: FailureScreen, loginPage: LoginPage, portal }: {
   children: ReactNode;
   loadingScreen: ReactNode;
   failureScreen: ComponentType<{ onRetry: () => void }>;
   loginPage?: ComponentType<BusinessLoginProps>;
+  portal?: "admin" | "teacher";
 }) {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [data, setData] = useState<DemoState | null>(null);
@@ -33,9 +48,17 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const wasAuthenticatedRef = useRef(false);
   function acceptState(next: DemoState) { setData(current => !current || next.revision >= current.revision ? next : current); }
   useEffect(() => {
-    const clear = () => { setIdentity(null); setData(null); setPassword(""); };
+    const clear = () => {
+      const wasSignedIn = wasAuthenticatedRef.current;
+      wasAuthenticatedRef.current = false;
+      setIdentity(null);
+      setData(null);
+      setPassword("");
+      if (wasSignedIn) setError("登录状态已失效，请重新登录");
+    };
     window.addEventListener("crazytalk-session-expired", clear);
     return () => window.removeEventListener("crazytalk-session-expired", clear);
   }, []);
@@ -47,9 +70,35 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
     const requestId = crypto.randomUUID();
     try {
       configureBusinessClock();
-      const account = identitySchema.parse(await businessRequest("/me", "GET", undefined, signal, requestId));
+      const probe = sessionProbeSchema.parse(await businessRequest("/session", "GET", undefined, signal, requestId));
+      if (!probe.authenticated || !probe.identity) {
+        wasAuthenticatedRef.current = false;
+        setIdentity(null);
+        setData(null);
+        setStartup("ready");
+        return;
+      }
+      const account = probe.identity;
+      const isTeacher = account.roleId === "teacher" || Boolean(account.teacherId);
+      if (portal === "teacher" && !isTeacher) {
+        wasAuthenticatedRef.current = false;
+        setIdentity(null);
+        setData(null);
+        setError("当前已登录管理后台账号，请使用老师账号登录老师端");
+        setStartup("ready");
+        return;
+      }
+      if (portal === "admin" && isTeacher) {
+        wasAuthenticatedRef.current = false;
+        setIdentity(null);
+        setData(null);
+        setError("当前已登录老师端账号，请使用团队账号登录管理后台");
+        setStartup("ready");
+        return;
+      }
       setBusinessIdentity(account);
       const next = stateSchema.parse(await businessRequest("/state", "GET", undefined, signal, requestId));
+      wasAuthenticatedRef.current = true;
       setIdentity(account);
       setData(next);
       setStartup("ready");
@@ -100,7 +149,7 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
   }, [identity?.accountId]);
   async function signIn(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
-    try { await businessRequest("/session", "POST", { login, password }); await load(); }
+    try { await businessRequest("/session", "POST", { login, password, ...(portal ? { portal } : {}) }); await load(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "登录失败"); }
     finally { setBusy(false); }
   }

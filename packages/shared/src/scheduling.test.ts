@@ -135,18 +135,19 @@ describe("独立学员排课意向与自动匹配", () => {
       time: "18:00",
     });
   });
-  it("不把常规范围外的空档或不适合少儿的老师作为可自动安排", () => {
+  it("不把常规范围外的空档作为可自动安排，不含少儿类别仍可匹配", () => {
     const { data, teacher, student, intent } = fixture();
     teacher.availability = [];
     expect(
       getTeacherScheduleMatch(data, teacher.id, student.id, intent)
         .matchedCount,
     ).toBe(0);
-    teacher.categories = [];
+    teacher.availability = [{ day: 1, start: "18:00", end: "20:00" }];
+    teacher.categories = ["成人"];
     student.age = 8;
-    expect(
-      getTeacherScheduleMatch(data, teacher.id, student.id, intent).reasons,
-    ).toContain("暂不教授少儿课程");
+    const match = getTeacherScheduleMatch(data, teacher.id, student.id, intent);
+    expect(match.reasons).not.toContain("暂不教授少儿课程");
+    expect(match.matchedCount).toBeGreaterThan(0);
   });
   it("历史周期内课程仍计入进度，不会随今天推进重新待排", () => {
     const { data, teacher, student, intent } = fixture();

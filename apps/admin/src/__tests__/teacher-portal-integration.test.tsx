@@ -154,21 +154,275 @@ describe("管理端与老师端联动集成测试", () => {
       configurable: true,
     });
 
+    const count = state.studentFeedbacks.filter(
+      (item) => item.studentId === targetStudent.id,
+    ).length;
+
     renderWithProviders(<StudentCourses student={targetStudent} />);
 
     // Title must be 「学习情况反馈」, not 「老师半月学员反馈」
-    expect(screen.getByRole("heading", { name: "学习情况反馈" })).toBeTruthy();
+    const heading = screen.getByRole("heading", { name: "学习情况反馈" });
+    expect(heading).toBeTruthy();
     expect(screen.queryByText(/老师半月学员反馈/)).toBeNull();
 
-    // Verify seeded bi-monthly feedback sf-seed-1 metadata, text & word count
-    expect(screen.getByText("2026年10月（月末截止）")).toBeTruthy();
-    expect(screen.getByText("Oct 2026 (End)")).toBeTruthy();
-    expect(screen.getByText("104 words")).toBeTruthy();
-    expect(screen.getByText(/Li Muqing has shown consistent enthusiasm/)).toBeTruthy();
+    const panel = heading.closest("section")!;
+    expect(within(panel).getByText(`共 ${count} 份反馈`)).toBeTruthy();
+    expect(within(panel).getByText("最新反馈")).toBeTruthy();
 
-    // Copy button works
-    fireEvent.click(screen.getByRole("button", { name: "复制反馈" }));
+    // Verify seeded bi-monthly feedback sf-seed-1 metadata, structured paragraph heading, text & word count
+    expect(within(panel).getByText("2026年10月（月末截止）")).toBeTruthy();
+    expect(within(panel).getByText("Oct 2026 (End)")).toBeTruthy();
+    expect(within(panel).getByText("104 words")).toBeTruthy();
+    expect(within(panel).getByText("1. Overall Performance:").className).toContain(
+      "sc-feedback-para-label",
+    );
+    expect(
+      within(panel).getByText(/Li Muqing has shown consistent enthusiasm/),
+    ).toBeTruthy();
+
+    // Copy button writes full content and switches to 「已复制」
+    fireEvent.click(within(panel).getByRole("button", { name: "复制反馈" }));
     expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText.mock.calls[0][0]).toContain("Li Muqing has shown consistent enthusiasm");
+    expect(writeText.mock.calls[0][0]).toContain(
+      "Li Muqing has shown consistent enthusiasm",
+    );
+    expect(within(panel).getByRole("button", { name: "已复制" })).toBeTruthy();
+  });
+
+  it("学习情况反馈默认展示最近 2 条，支持按每次 4 条展开更多与收起", () => {
+    const state = demoRepository.read();
+    const student = state.students[0];
+    const teacher = state.teachers[0];
+    const periods = [
+      { period: "2026-10-2", cutoffLabel: "Oct 2026 (End)" },
+      { period: "2026-10-1", cutoffLabel: "Oct 2026 (15th)" },
+      { period: "2026-09-2", cutoffLabel: "Sep 2026 (End)" },
+      { period: "2026-09-1", cutoffLabel: "Sep 2026 (15th)" },
+      { period: "2026-08-2", cutoffLabel: "Aug 2026 (End)" },
+      { period: "2026-08-1", cutoffLabel: "Aug 2026 (15th)" },
+      { period: "2026-07-2", cutoffLabel: "Jul 2026 (End)" },
+    ];
+    state.studentFeedbacks = periods.map((p, i) => ({
+      id: `sf-page-${i}`,
+      studentId: student.id,
+      teacherId: teacher.id,
+      tutorName: teacher.name,
+      office: teacher.so || "BigBrains",
+      period: p.period,
+      cutoffLabel: p.cutoffLabel,
+      content: `1. Overall Performance: Sample cycle ${i + 1} feedback body text for verification.`,
+      wordCount: 88 + i,
+      submittedAt: `2026-10-0${i + 1}T10:00:00+08:00`,
+      updatedAt: `2026-10-0${i + 1}T10:00:00+08:00`,
+    }));
+
+    const view = renderWithProviders(<StudentCourses student={student} />);
+    const panel = screen
+      .getByRole("heading", { name: "学习情况反馈" })
+      .closest("section")!;
+
+    expect(within(panel).getByText("共 7 份反馈")).toBeTruthy();
+    let cards = panel.querySelectorAll(".sc-feedback-card");
+    expect(cards).toHaveLength(2);
+    expect(within(cards[0] as HTMLElement).getByText("最新反馈")).toBeTruthy();
+    expect(within(cards[1] as HTMLElement).queryByText("最新反馈")).toBeNull();
+    expect(
+      within(panel).getByRole("button", { name: "展开更多（剩余 5 份）" }),
+    ).toBeTruthy();
+    expect(within(panel).queryByRole("button", { name: "收起记录" })).toBeNull();
+
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "展开更多（剩余 5 份）" }),
+    );
+    expect(panel.querySelectorAll(".sc-feedback-card")).toHaveLength(6);
+    expect(
+      within(panel).getByRole("button", { name: "展开更多（剩余 1 份）" }),
+    ).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "收起记录" })).toBeTruthy();
+
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "展开更多（剩余 1 份）" }),
+    );
+    expect(panel.querySelectorAll(".sc-feedback-card")).toHaveLength(7);
+    expect(within(panel).queryByRole("button", { name: /展开更多/ })).toBeNull();
+    expect(within(panel).getByRole("button", { name: "收起记录" })).toBeTruthy();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "收起记录" }));
+    expect(panel.querySelectorAll(".sc-feedback-card")).toHaveLength(2);
+    view.unmount();
+  });
+
+  it("教材进度墙按已授课节 4 列展示、最新已完课带「最新进度」角标、支持缩略图/画廊大图及每批+8展开", async () => {
+    const state = demoRepository.read();
+    const student = state.students[0];
+    const teacher = state.teachers[0];
+
+    // Replace lessons & reports for this student with deterministic fixtures
+    state.lessons = state.lessons.filter((l) => l.studentId !== student.id);
+    state.reports = state.reports.filter((r) => r.studentId !== student.id);
+
+    // 1. Excluded lessons: 未开始, 已取消, 缺席 (must NOT appear in progress wall)
+    state.lessons.push(
+      {
+        id: "pw-upcoming",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-20",
+        time: "18:00",
+        duration: 25,
+        kind: "固定课",
+        status: "未开始",
+        attendance: "无数据",
+        deducted: false,
+        sync: "已同步",
+        syncReason: "",
+        material: "Excluded Upcoming",
+        note: "",
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        leaveFlag: false,
+        conflict: false,
+      },
+      {
+        id: "pw-cancelled",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-19",
+        time: "18:00",
+        duration: 25,
+        kind: "固定课",
+        status: "已取消",
+        attendance: "无数据",
+        deducted: false,
+        sync: "已同步",
+        syncReason: "",
+        material: "Excluded Cancelled",
+        note: "",
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        leaveFlag: false,
+        conflict: false,
+      },
+      {
+        id: "pw-absent",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-18",
+        time: "18:00",
+        duration: 25,
+        kind: "固定课",
+        status: "缺席",
+        attendance: "老师缺席",
+        deducted: false,
+        sync: "已同步",
+        syncReason: "",
+        material: "Excluded Absent",
+        note: "",
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        leaveFlag: false,
+        conflict: false,
+      },
+    );
+
+    // 2. 18 taught lessons: newest (idx 0, 2026-10-31) has NO screenshot -> still gets 「最新进度」 + placeholder
+    for (let i = 0; i < 18; i++) {
+      const day = String(31 - i).padStart(2, "0");
+      const lessonId = `pw-taught-${i}`;
+      state.lessons.push({
+        id: lessonId,
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: `2026-10-${day}`,
+        time: "19:00",
+        duration: 25,
+        kind: "固定课",
+        status: i === 0 ? "待确认" : "已完成",
+        attendance: "正常",
+        deducted: i !== 0,
+        sync: "已同步",
+        syncReason: "",
+        material: `Power Up ${i}`,
+        note: "",
+        teacherIn: "18:59",
+        teacherOut: "19:26",
+        studentIn: "19:00",
+        studentOut: "19:26",
+        leaveFlag: false,
+        conflict: false,
+      });
+      if (i > 0 && i <= 3) {
+        state.reports.push({
+          id: `pw-rep-${i}`,
+          studentId: student.id,
+          teacherId: teacher.id,
+          lessonId,
+          date: `2026-10-${day}`,
+          material: `Power Up ${i}`,
+          from: `P${i}`,
+          to: `P${i + 1}`,
+          rating: 5,
+          comment: "",
+          suggestedLevel: "",
+          screenshot: `/api/files/progress-${i}`,
+        });
+      }
+    }
+
+    const view = renderWithProviders(<StudentCourses student={student} />);
+    const panel = screen
+      .getByRole("heading", { name: "教材与学习进度" })
+      .closest("section")!;
+    expect(within(panel).getByText("累计已完成 17 节")).toBeTruthy();
+    expect(within(panel).queryByText(/Unit 1/)).toBeNull();
+
+    // Excluded lessons must not appear in progress wall
+    expect(within(panel).queryByText("Excluded Upcoming")).toBeNull();
+    expect(within(panel).queryByText("Excluded Cancelled")).toBeNull();
+    expect(within(panel).queryByText("Excluded Absent")).toBeNull();
+    // Standalone top "当前学到" removed
+    expect(within(panel).queryByText(/当前学到/)).toBeNull();
+
+    // Initial 2 rows = 8 cards
+    let cards = panel.querySelectorAll(".sc-progress-card");
+    expect(cards).toHaveLength(8);
+    expect(within(cards[0] as HTMLElement).getByText("最新进度")).toBeTruthy();
+    expect(within(cards[0] as HTMLElement).getByText("暂未上传教材进度图")).toBeTruthy();
+    expect(within(cards[1] as HTMLElement).queryByText("最新进度")).toBeNull();
+
+    // Thumbnail uses ?thumb=1 + lazy loading, Lightbox uses original URL and supports prev/next
+    const thumbImg = cards[1].querySelector("img")!;
+    expect(thumbImg.getAttribute("src")).toBe("/api/files/progress-1?thumb=1");
+    expect(thumbImg.getAttribute("loading")).toBe("lazy");
+
+    fireEvent.click(thumbImg);
+    const dialog = await screen.findByRole("dialog", { name: "教材进度图片" });
+    expect(within(dialog).getByRole("img").getAttribute("src")).toBe("/api/files/progress-1");
+    expect(within(dialog).getByText("1 / 3")).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "下一张" }));
+    expect(within(dialog).getByRole("img").getAttribute("src")).toBe("/api/files/progress-2");
+    expect(within(dialog).getByText("2 / 3")).toBeTruthy();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog", { name: "教材进度图片" })).toBeNull();
+
+    // Incremental pagination: +8 -> 16 -> 18 -> collapse back to 8
+    fireEvent.click(within(panel).getByRole("button", { name: "展开更多（剩余 10 节）" }));
+    expect(panel.querySelectorAll(".sc-progress-card")).toHaveLength(16);
+
+    fireEvent.click(within(panel).getByRole("button", { name: "展开更多（剩余 2 节）" }));
+    expect(panel.querySelectorAll(".sc-progress-card")).toHaveLength(18);
+    expect(within(panel).queryByRole("button", { name: /展开更多/ })).toBeNull();
+
+    fireEvent.click(within(panel).getByRole("button", { name: "收起记录" }));
+    expect(panel.querySelectorAll(".sc-progress-card")).toHaveLength(8);
+    view.unmount();
   });
 });

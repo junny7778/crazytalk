@@ -12,6 +12,7 @@ import { studentImportMatches } from "./domain";
 import { studentInScope } from "./organization";
 import { getStudentCancelEntitlement, sharedBalanceGroup } from "./packageBalances";
 import { withScopedReservations } from "./scheduleCredits";
+import { canNotifyOffboardStudent } from "./teacherOffboard";
 
 export type BusinessIdentity = {
   accountId: string;
@@ -88,6 +89,10 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "teacher.save": "teacher.edit",
   "teacher.leave": "teacher.leave",
   "teacher.offboard": "teacher.offboard",
+  "teacher.offboard.update": "teacher.offboard",
+  "teacher.offboard.cancel": "teacher.offboard",
+  "teacher.account.create": "teacher.account",
+  "teacher.account.status": "teacher.account",
   "role.save": "role.manage",
   "role.delete": "role.manage",
   "account.save": "account.manage",
@@ -202,7 +207,18 @@ export function assertCommandAccess(
     permission = "teacher.create";
   if (command.type === "leave.request" || command.type === "leave.review")
     permission = "teacher.leave";
-  if (command.type !== "language.set" && (!permission || !can(permission)))
+  if (command.type === "teacher.offboard.notifyStudent") {
+    const targetStudent = state.students.find((item) => item.id === command.studentId);
+    if (!targetStudent) throw new Error("找不到这位学员");
+    if (!canNotifyOffboardStudent(state, account, targetStudent)) {
+      throw new Error("只有负责教务、教务组长或管理员可勾选老师离职通知");
+    }
+  }
+  if (
+    command.type !== "language.set" &&
+    command.type !== "teacher.offboard.notifyStudent" &&
+    (!permission || !can(permission))
+  )
     throw new Error("你没有执行这个操作的权限");
   if (
     (command.type === "feedback.measures" ||
@@ -589,7 +605,32 @@ export function scopeState(
           };
         return profile;
       }),
-    teachers: state.teachers.filter((teacher) => teacherIds.has(teacher.id)),
+    teachers: state.teachers
+      .filter((teacher) => teacherIds.has(teacher.id))
+      .map((teacher) => {
+        if (!teacher.offboarding) return teacher;
+        const notices = teacher.offboarding.studentNotices ?? [];
+        const totalNoticeCount = notices.length;
+        const notifiedNoticeCount = notices.filter((n) => n.notified).length;
+        return {
+          ...teacher,
+          offboarding: {
+            ...teacher.offboarding,
+            totalNoticeCount,
+            notifiedNoticeCount,
+            studentNotices: teacherId
+              ? []
+              : notices.map((notice) =>
+                  identity.roleId === "admin" || studentIds.has(notice.studentId)
+                    ? notice
+                    : {
+                        ...notice,
+                        studentName: "其他组学员",
+                      },
+                ),
+          },
+        };
+      }),
     lessons,
     orders: teacherId
       ? []

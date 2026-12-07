@@ -139,7 +139,6 @@ describe("独立学员数字化验收", () => {
       年龄: "/",
       喜欢的老师类型: "幽默耐心",
       教材: "New Book",
-      "起始单元／页码": "p.23",
     };
     for (const [label, value] of Object.entries(fields))
       await change(label, value);
@@ -202,7 +201,7 @@ describe("独立学员数字化验收", () => {
       totalUnits: 0,
       purchaseDate: "2026-07-02",
       material: "New Book",
-      unit: "p.23",
+      unit: "",
       teacherId: activeTeacher.id,
       teacherName: activeTeacher.name,
       orderStatus: "正常",
@@ -309,12 +308,8 @@ describe("独立学员数字化验收", () => {
     await testAct(async () => {
       fireEvent.click(screen.getByRole("tab", { name: "课程与教材进度" }));
     });
-    await testAct(async () => {
-      fireEvent.click(screen.getByText("历史月度记录"));
-    });
-    const month = screen.getByRole("row", { name: /7月（原表，年份未注明）/ });
-    expect(within(month).getByText("未填写")).toBeTruthy();
-    expect(within(month).getByText("0")).toBeTruthy();
+    expect(screen.queryByText("历史月度记录")).toBeNull();
+    expect(screen.queryByText(/查看该月历史导入数据/)).toBeNull();
     await testAct(async () => {
       fireEvent.click(screen.getByRole("tab", { name: "服务跟进" }));
     });

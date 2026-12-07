@@ -90,7 +90,7 @@ export function withErikaSamples(before: DemoState): DemoState {
     status: "在读",
     orderStatus: "已开课",
     groupName: "许安宁学习群",
-    level: "A1",
+    level: "L1",
     material: "Power Up 1",
     balance: 8,
     totalUnits: 8,

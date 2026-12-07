@@ -635,7 +635,7 @@ export function Processing({
             >
               取消 TM 编辑
             </Button>
-            <small>好评判定为「处理成功」或「判定无效」后将自动完成对应审核待办。</small>
+            <small>处于「等待判定」状态（含好评）时，TM 处理结果选为「处理成功」「处理失败」或「无需处理」后将自动流转为「已完成」并同步展示给老师。</small>
           </div>
         </div>
       </Modal>
@@ -969,7 +969,6 @@ export default function Feedback() {
         "当前渠道",
         "教务",
         "学员 ID",
-        "学员 ID",
         "学员名称",
         "反馈阶段",
         "反馈等级",
@@ -999,7 +998,6 @@ export default function Feedback() {
           student(item.studentId)?.project || "",
           student(item.studentId)?.channel || "",
           item.owner,
-          item.studentId,
           item.studentId || "",
           student(item.studentId)?.name || "",
           item.stage,

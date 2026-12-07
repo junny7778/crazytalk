@@ -6,9 +6,6 @@ export function projectMetrics(
   student: Student,
   month: string,
 ) {
-  const history = student.monthlyRecords.find(
-    (r) => r.month === month && r.planned !== null,
-  );
   const project = data.catalog.find(
     (p) =>
       p.type === "项目" &&
@@ -21,7 +18,6 @@ export function projectMetrics(
     ?.filter((h) => h.at.slice(0, 7) <= month)
     .at(-1);
   const target =
-    history?.planned ??
     applicable?.lessons ??
     (project?.targetHistory?.length ? null : (project?.monthlyLessons ?? null));
   const lessons = data.lessons.filter(

@@ -184,11 +184,7 @@ describe("学生原表表单与客户操作", () => {
     };
     for (const [label, value] of Object.entries(history))
       await change(label, value);
-    await testAct(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "添加月份" }));
-    });
-    await change("第1条月份", "7月（原表，年份未注明）");
-    await change("第1条实际上课", "0");
+    expect(screen.queryByRole("button", { name: "添加月份" })).toBeNull();
     await change("补录／更正原因", "核对原表补录");
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "保存历史资料" }));
@@ -212,10 +208,7 @@ describe("学生原表表单与客户操作", () => {
       firstChangedTeacher: "B",
       secondChangedTeacher: "C",
     });
-    expect(saved?.monthlyRecords[0]).toMatchObject({
-      planned: null,
-      actual: 0,
-    });
+    expect(saved?.monthlyRecords).toEqual([]);
   });
   it("保存并加课时按id导航，无需用户补充编号", async () => {
     mount(<StudentProfileEditor onClose={() => {}} />);

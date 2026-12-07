@@ -19,6 +19,7 @@ function fixture() {
     t.team = "B队";
     t.group = "一组";
     t.categories = ["少儿"];
+    t.tags = [];
     t.availability = [{ day: 1, start: "19:00", end: "19:25" }];
   });
   const student = data.students[3];

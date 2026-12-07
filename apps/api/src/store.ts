@@ -1,6 +1,12 @@
 import { initializeTeacherNumbers } from "../../../packages/shared/src/teacherNumbers";
 import { initializeTeacherTags } from "../../../packages/shared/src/teacherTags";
-import { migrateStudentOwners, migrateTeamCatalog, migrateProjectChannels } from "../../../packages/shared/src/organization";
+import { migrateStudentLevels } from "../../../packages/shared/src/studentSurvey";
+import {
+  migrateStudentOwners,
+  migrateTeamCatalog,
+  migrateProjectChannels,
+  migrateTmTeacherAccountPermission,
+} from "../../../packages/shared/src/organization";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, PrismaClient } from "@prisma/client";
 import {
@@ -44,6 +50,14 @@ const columns: Record<string, string[]> = {
   credits: ["studentId", "orderId", "lessonId"],
   reports: ["lessonId"],
 };
+const SNAPSHOT_TTL_MS = 10_000;
+let cachedSnapshot: { revision: number; state: DemoState; at: number } | null = null;
+let inflightSnapshot: Promise<DemoState> | null = null;
+
+export function invalidateStateSnapshot() {
+  cachedSnapshot = null;
+}
+
 function rowId(key: string, value: unknown) {
   const row = value as Record<string, unknown>;
   if (typeof row.id === "string") return row.id;
@@ -51,11 +65,8 @@ function rowId(key: string, value: unknown) {
     ? [row.studentId, row.teacherId, row.date, row.time].join("|")
     : [row.teacherId, row.month].join("|");
 }
-export async function readState(
-  tx: Transaction = database,
-): Promise<DemoState> {
-  if (tx === database) return database.$transaction(transaction => readState(transaction));
-  await lockBusiness(tx);
+
+async function readRawStateFromTx(tx: Transaction): Promise<DemoState> {
   const settings = await tx.businessSettings.findUnique({ where: { id: 1 } });
   const result: Record<string, unknown> = {
     version: 1,
@@ -73,14 +84,120 @@ export async function readState(
     );
     result[key] = rows.map((row) => row.data);
   }
-  const state = stateSchema.parse(result);
+  return stateSchema.parse(result);
+}
+
+function syncTeacherDbAccountsInMemory(
+  state: DemoState,
+  teacherDbAccounts: { id: string; name: string; login: string; teacherId: string | null; enabled: boolean }[],
+): boolean {
+  let changed = false;
+  for (const dbAcc of teacherDbAccounts) {
+    if (!dbAcc.teacherId) continue;
+    const match = state.accounts.find(
+      (item) =>
+        item.id === dbAcc.id || item.teacherId === dbAcc.teacherId,
+    );
+    if (match) {
+      if (
+        match.teacherId !== dbAcc.teacherId ||
+        match.roleId !== "teacher" ||
+        match.scope !== "本人" ||
+        match.phone !== dbAcc.login ||
+        match.enabled !== dbAcc.enabled
+      ) {
+        match.teacherId = dbAcc.teacherId;
+        match.roleId = "teacher";
+        match.scope = "本人";
+        match.phone = dbAcc.login;
+        match.enabled = dbAcc.enabled;
+        changed = true;
+      }
+    } else {
+      state.accounts.push({
+        id: dbAcc.id,
+        name: dbAcc.name,
+        phone: dbAcc.login,
+        roleId: "teacher",
+        teacherId: dbAcc.teacherId,
+        scope: "本人",
+        enabled: dbAcc.enabled,
+      });
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export async function readStateRevision(): Promise<number> {
+  const settings = await database.businessSettings.findUnique({ where: { id: 1 } });
+  const rev = (settings?.data as Record<string, unknown> | undefined)?.revision;
+  return typeof rev === "number" ? rev : 0;
+}
+
+/**
+ * Lock-free read-only state loader with short-lived revision-aware snapshot caching.
+ * Safe for concurrent attachment authorization checks without acquiring pg_advisory_xact_lock.
+ */
+export async function readStateReadOnly(): Promise<DemoState> {
+  const revision = await readStateRevision();
+  if (
+    cachedSnapshot &&
+    cachedSnapshot.revision === revision &&
+    Date.now() - cachedSnapshot.at < SNAPSHOT_TTL_MS
+  ) {
+    return cachedSnapshot.state;
+  }
+  if (!inflightSnapshot) {
+    inflightSnapshot = database
+      .$transaction(
+        async (tx) => {
+          const state = await readRawStateFromTx(tx);
+          const teacherDbAccounts = await tx.account.findMany({
+            where: { teacherId: { not: null } },
+          });
+          syncTeacherDbAccountsInMemory(state, teacherDbAccounts);
+          cachedSnapshot = { revision: state.revision, state, at: Date.now() };
+          return state;
+        },
+        { isolationLevel: "RepeatableRead" },
+      )
+      .finally(() => {
+        inflightSnapshot = null;
+      });
+  }
+  return inflightSnapshot;
+}
+
+export async function readState(
+  tx: Transaction = database,
+): Promise<DemoState> {
+  if (tx === database) return database.$transaction(transaction => readState(transaction));
+  await lockBusiness(tx);
+  const state = await readRawStateFromTx(tx);
   const before = structuredClone(state);
   const numbersChanged = initializeTeacherNumbers(state);
   const tagsChanged = initializeTeacherTags(state);
   const teamsChanged = migrateTeamCatalog(state);
   const projectsChanged = migrateProjectChannels(state);
   const ownersChanged = migrateStudentOwners(state);
-  if (numbersChanged || teamsChanged || projectsChanged || tagsChanged || ownersChanged) await writeState(tx, state, before);
+  const tmPermChanged = migrateTmTeacherAccountPermission(state);
+  const levelsChanged = migrateStudentLevels(state);
+  const teacherDbAccounts = await tx.account.findMany({
+    where: { teacherId: { not: null } },
+  });
+  const teacherAccountsSynced = syncTeacherDbAccountsInMemory(state, teacherDbAccounts);
+  if (
+    numbersChanged ||
+    teamsChanged ||
+    projectsChanged ||
+    tagsChanged ||
+    ownersChanged ||
+    tmPermChanged ||
+    levelsChanged ||
+    teacherAccountsSynced
+  )
+    await writeState(tx, state, before);
   return state;
 }
 export async function writeState(
@@ -170,6 +287,7 @@ export async function writeState(
         removed,
       );
   }
+  invalidateStateSnapshot();
 }
 export async function lockBusiness(tx: Transaction) {
   await tx.$executeRawUnsafe("SELECT pg_advisory_xact_lock(183018)");

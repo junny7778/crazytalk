@@ -111,12 +111,6 @@ export function getTeacherScheduleMatch(
   if (!student || !teacher) return result([], ["请选择学员和老师"]);
   if (["停课", "结课", "退费"].includes(student.status))
     return result([], ["学员当前状态不可排课"]);
-  if (
-    student.age !== null &&
-    student.age < 16 &&
-    !teacher.categories.includes("少儿")
-  )
-    return result([], ["暂不教授少儿课程"]);
   const candidates: Slot[] = [];
   const candidateKeys = new Set<string>();
   for (let d = 0; d < 7; d++) {

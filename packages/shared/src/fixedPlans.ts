@@ -60,13 +60,8 @@ export function getFixedSchedulePlans(
       !teacherSchedulingAccountIssue(t) &&
       materials.some(c => !materialMatchIssue(data, student, t, c.name)) &&
       !teacherFit(data, student, t).blocked.length &&
-      t.status !== "已离职" &&
-      (!data.rules.trainingRequired || t.trained) &&
-      !(
-        student.age !== null &&
-        student.age < 16 &&
-        !t.categories.includes("少儿")
-      ),
+      t.status === "在职" && !t.offboarding &&
+      (!data.rules.trainingRequired || t.trained),
   );
   const end = addDays(intent.startDate, intent.weeks * 7);
   const confirmedByDate = new Map<string, number>();

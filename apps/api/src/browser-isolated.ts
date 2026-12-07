@@ -45,6 +45,7 @@ async function main() {
       name: teacher.name,
       phone: teacherLogin,
       roleId: "teacher",
+      teacherId: teacher.id,
       scope: "本人",
       enabled: true,
     });

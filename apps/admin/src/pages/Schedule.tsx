@@ -1001,7 +1001,7 @@ export default function Schedule() {
               onValueChange={(value) => setRescheduleTeacher(value)}
             >
               {data.teachers
-                .filter((t) => t.status !== "已离职")
+                .filter((t) => t.status === "在职" && !t.offboarding)
                 .map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}

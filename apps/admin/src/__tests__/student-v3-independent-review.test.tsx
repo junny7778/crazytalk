@@ -396,15 +396,28 @@ describe("学员中心 V3 独立验收", () => {
   it("老师离职向有预约或有效绑定的学员派单且附真实课程", () => {
     const data = fixture();
     const t = data.teachers[0];
+    for (const l of data.lessons) {
+      if (l.teacherId === t.id && l.date === DEMO_TODAY && l.status === "未开始") {
+        l.date = "2099-01-02";
+      }
+    }
     const affected = data.lessons.filter(
       (l) =>
         l.teacherId === t.id && l.status === "未开始" && l.date >= DEMO_TODAY,
     );
-    const next = transition(data, {
+    let next = transition(data, {
       type: "teacher.offboard",
       teacherId: t.id,
       reason: "独立验收",
     }).data;
+    for (const notice of next.teachers.find((item) => item.id === t.id)?.offboarding?.studentNotices ?? []) {
+      next = transition(next, {
+        type: "teacher.offboard.notifyStudent",
+        teacherId: t.id,
+        studentId: notice.studentId,
+        notified: true,
+      }).data;
+    }
     const tasks = next.tasks.filter(
       (task) => task.sourceId === `offboard:${t.id}`,
     );

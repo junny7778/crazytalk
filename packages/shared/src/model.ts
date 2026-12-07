@@ -254,6 +254,32 @@ const clockFromHour = (hour: number) => {
   const total = Math.round(hour * 60);
   return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
 };
+export const teacherOffboardingNoticeSchema = z.object({
+  studentId: z.string(),
+  studentName: z.string(),
+  owner: z.string(),
+  ownerAccountId: z.string().optional(),
+  initialUnstartedLessons: z.number().int().nonnegative(),
+  notified: z.boolean(),
+  notifiedAt: z.string().optional(),
+  notifiedBy: z.string().optional(),
+  notifiedByAccountId: z.string().optional(),
+});
+export type TeacherOffboardingNotice = z.infer<typeof teacherOffboardingNoticeSchema>;
+export const teacherOffboardingSchema = z.object({
+  status: z.enum(["pending_notice", "scheduled", "completed"]),
+  effectiveDate: z.string().date(),
+  reason: z.string(),
+  requestedAt: z.string(),
+  requestedBy: z.string(),
+  requestedByAccountId: z.string().optional(),
+  confirmedAt: z.string().optional(),
+  completedAt: z.string().optional(),
+  studentNotices: z.array(teacherOffboardingNoticeSchema).default([]),
+  totalNoticeCount: z.number().int().nonnegative().optional(),
+  notifiedNoticeCount: z.number().int().nonnegative().optional(),
+});
+export type TeacherOffboarding = z.infer<typeof teacherOffboardingSchema>;
 export const teacherSchema = z.preprocess(
   (value) => {
     const record = z.record(z.unknown()).safeParse(value);
@@ -296,7 +322,7 @@ export const teacherSchema = z.preprocess(
     materialIds: z.array(z.string()).optional(),
     status: z.preprocess(
       value => value === "培训中" || value === "请假中" ? "在职" : value,
-      z.enum(["在职", "已离职"]),
+      z.enum(["在职", "待离职", "已离职"]),
     ),
     trained: z.boolean(),
     photos:z.array(z.string()).optional(), introVideo:z.string().optional(),
@@ -304,6 +330,7 @@ export const teacherSchema = z.preprocess(
     startDate: z.string().optional(),
     certificates: z.string().optional(),
     payrollEndDate: z.string().date().optional(),
+    offboarding: teacherOffboardingSchema.optional(),
     notes: z.string().optional(),
     quizScore: z.number().min(0).max(100).nullable().optional(),
     newTutorTraining: z
@@ -563,6 +590,7 @@ export const serviceTaskSchema = z.object({
   studentId: z.string(),
   title: z.string(),
   owner: z.string(),
+  ownerAccountId: z.string().optional(),
   dueDate: z.string(),
   note: z.string(),
   status: z.enum(["待处理", "已完成"]),
@@ -575,6 +603,7 @@ export const serviceTaskSchema = z.object({
     .enum(["manual", "teacher", "feedback", "lesson", "student", "reminder"])
     .optional(),
   sourceId: z.string().optional(),
+  teacherId: z.string().optional(),
   lessonIds: z.array(z.string()).optional(),
 });
 export const eventSchema = z.object({
@@ -766,6 +795,7 @@ export const accountSchema = z.object({
   name: z.string(),
   phone: z.string(),
   roleId: z.string(),
+  teacherId: z.string().optional(),
   group: z.string().optional(),
   team: z.string().optional(),
   scope: z.string(),
@@ -900,7 +930,7 @@ export function serviceStatusForOrder(orderStatus: string): Student["status"] {
   if (orderStatus === "停课" || orderStatus === "结课") return orderStatus;
   return ["正常", "已开课", "在读"].includes(orderStatus) ? "在读" : "待排课";
 }
-export type Command = { operator?: string } & (
+export type Command = { operator?: string; operatorAccountId?: string } & (
   | {
       type: "referral.add";
       studentId: string;
@@ -1181,7 +1211,36 @@ export type Command = { operator?: string } & (
       type: "teacher.offboard";
       teacherId: string;
       reason: string;
+      effectiveDate?: string;
       payrollEndDate?: string;
+    }
+  | {
+      type: "teacher.offboard.notifyStudent";
+      teacherId: string;
+      studentId: string;
+      notified: boolean;
+    }
+  | {
+      type: "teacher.offboard.update";
+      teacherId: string;
+      effectiveDate: string;
+      reason?: string;
+    }
+  | {
+      type: "teacher.offboard.cancel";
+      teacherId: string;
+      reason?: string;
+    }
+  | {
+      type: "teacher.account.create";
+      teacherId: string;
+      login: string;
+      initialPassword?: string;
+    }
+  | {
+      type: "teacher.account.status";
+      teacherId: string;
+      enabled: boolean;
     }
   | { type: "role.save"; role: Role }
   | { type: "role.delete"; id: string }
@@ -1314,6 +1373,7 @@ export const permissionGroups = [
       "teacher.edit",
       "teacher.leave",
       "teacher.offboard",
+      "teacher.account",
       "availability.edit",
       "training.edit",
     ],
@@ -1405,6 +1465,7 @@ export function staffRoles(): Role[] {
         "teacher.edit",
         "teacher.leave",
         "teacher.offboard",
+        "teacher.account",
         "availability.edit",
         "training.edit",
         "feedback.view",
@@ -1420,7 +1481,29 @@ export function staffRoles(): Role[] {
 }
 
 export function isSystemRole(id: string): boolean {
-  return id === "admin" || id === "ops" || id === "ops_lead" || id === "tm";
+  return (
+    id === "admin" ||
+    id === "ops" ||
+    id === "ops_lead" ||
+    id === "tm" ||
+    id === "teacher"
+  );
+}
+
+export function isTeacherAccount(
+  account: Pick<Account, "roleId" | "teacherId">,
+): boolean {
+  return account.roleId === "teacher" || Boolean(account.teacherId);
+}
+
+export function teacherRole(): Role {
+  return {
+    id: "teacher",
+    name: "老师",
+    description: "本人教学业务",
+    permissions: [],
+    scope: "本人",
+  };
 }
 
 export const permissionLabels: Record<string, string> = {
@@ -1456,6 +1539,7 @@ export const permissionLabels: Record<string, string> = {
   "teacher.edit": "编辑老师",
   "teacher.leave": "请假",
   "teacher.offboard": "离职",
+  "teacher.account": "管理老师端账号",
   "availability.edit": "修改可用时间",
   "training.edit": "登记培训",
   "payroll.view": "查看薪资",

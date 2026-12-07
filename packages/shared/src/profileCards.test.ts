@@ -47,3 +47,13 @@ it("老师简介只取头像，不把相册照片当作头像",()=>{
  expect(teacherProfileCard({...teacher,photo:"/uploads/avatar.webp"},[]).photo).toBe("/uploads/avatar.webp");
  expect(teacherProfileCard({...teacher,photo:undefined},[]).photo).toBeUndefined();
 });
+it("学员画像卡在年龄分组为空时兜底读取历史年龄分组，且仅认可L1-L3等级",()=>{
+ const student=createSeed().students[0];
+ const fallbackCard=studentProfileCard({...student,age:null,ageGroup:"",ageText:"少儿(6-9岁)",level:"L1(入门)能自我介绍能说简单句子"},[]);
+ expect(fallbackCard.text).toContain("Age: Child(6-9 years)");
+ expect(fallbackCard.text).toContain("Oral level: L1");
+ expect(fallbackCard.text).toContain("short sentences");
+ const legacyCard=studentProfileCard({...student,age:null,ageGroup:"",ageText:"/",level:"A2"},[]);
+ expect(legacyCard.text).toContain("Oral level: Not provided");
+ expect(legacyCard.text).toContain("to be completed by the coordinator");
+});

@@ -5,6 +5,7 @@ import { teacherSchema, stateSchema, type Command } from "./model";
 import { isAvailable, transition } from "./domain";
 import {
   availableMinutesOnDate,
+  availableSlotsOnDate,
   availabilitySummary,
   isRegularTime,
 } from "./availability";
@@ -54,7 +55,27 @@ describe("教师可用时间与临时排课", () => {
     expect(isRegularTime(teacher, "2026-11-03", "19:00", 25)).toBe(false);
     expect(isRegularTime(teacher, "2026-11-07", "10:00", 120)).toBe(true);
     expect(availableMinutesOnDate(teacher, "2026-11-02")).toBe(235);
+    expect(availableSlotsOnDate(teacher, "2026-11-02")).toBe(7);
     expect(availabilitySummary(teacher)).toContain("21:55");
+  });
+  it("将 23:59 日末满格折算为 24:00，并按连续区间完整 30 分钟计算整数开放时段", () => {
+    const { teacher } = fixture();
+    teacher.availability = [
+      { day: 1, start: "10:00", end: "23:59" },
+      { day: 2, start: "22:00", end: "23:59" },
+      { day: 3, start: "17:00", end: "17:45" },
+      { day: 3, start: "17:45", end: "18:30" },
+      { day: 4, start: "16:35", end: "17:00" },
+    ];
+    expect(availableMinutesOnDate(teacher, "2026-11-02")).toBe(840);
+    expect(availableSlotsOnDate(teacher, "2026-11-02")).toBe(28);
+    expect(availableSlotsOnDate(teacher, "2026-11-02", 18 * 60)).toBe(12);
+    expect(availableMinutesOnDate(teacher, "2026-11-03")).toBe(120);
+    expect(availableSlotsOnDate(teacher, "2026-11-03")).toBe(4);
+    expect(availableSlotsOnDate(teacher, "2026-11-04")).toBe(3);
+    expect(availableSlotsOnDate(teacher, "2026-11-05")).toBe(0);
+    teacher.availabilityFrom = "2026-11-09";
+    expect(availableSlotsOnDate(teacher, "2026-11-02")).toBe(0);
   });
   it("生效日期之前和未录入的时间不作为常规推荐", () => {
     const { teacher } = fixture();

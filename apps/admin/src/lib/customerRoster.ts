@@ -1,6 +1,7 @@
 import type { Cell, Worksheet } from "exceljs";
 import {
   emptyStudentProfile,
+  normalizeStudentLevel,
   splitRosterName,
   serviceStatusForOrder,
   studentOrganization,
@@ -143,9 +144,13 @@ export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
     const key = JSON.stringify([sourceName, date, occurrence]);
     const total = get("总课时"),
       age = get("年龄"),
+      rawLevel = get("基础"),
+      level = normalizeStudentLevel(rawLevel),
       status = get("订单状态"),
       teacher = get("匹配老师"),
       phone = get("手机号");
+    if (rawLevel && !level)
+      warnings.push(`第 ${n} 行基础「${rawLevel}」不属于 L1 / L2 / L3，已留空，请导入后更新。`);
     rows.push({
       ...emptyStudentProfile(),
       ...(flat && row.getCell(1).text
@@ -170,7 +175,7 @@ export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
       gender: get("性别"),
       ageText: age,
       age: /^\d{1,2}岁?$/.test(age) ? parseInt(age) : null,
-      level: get("基础"),
+      level,
       personality: get("性格"),
       interests: get("孩子兴趣爱好"),
       foreignTeacherExperience: get("是否有接触过外教"),
@@ -212,8 +217,8 @@ export function rosterValues(
         : ""),
     起始教材: s.material,
     性别: s.gender,
-    年龄: s.age ?? s.ageGroup ?? s.ageText,
-    基础: s.level,
+    年龄: s.age ?? (s.ageGroup || s.ageText),
+    基础: normalizeStudentLevel(s.level),
     性格: s.personality,
     孩子兴趣爱好: s.interests ?? "",
     是否有接触过外教: s.foreignTeacherExperience,

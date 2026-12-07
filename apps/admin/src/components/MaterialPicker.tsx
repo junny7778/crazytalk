@@ -7,12 +7,14 @@ export default function MaterialPicker({
   onChange,
   label,
   multiple = true,
+  onManageMaterials,
 }: {
   catalog: DemoState["catalog"];
   value: string[];
   onChange: (ids: string[]) => void;
   label: string;
   multiple?: boolean;
+  onManageMaterials?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const materials = catalog.filter(
@@ -68,7 +70,14 @@ export default function MaterialPicker({
         </div>
       )}
       {!materials.length && (
-        <small className="muted">请先在设置中维护教材目录。</small>
+        <div className="row wrap">
+          <small className="muted">请先在设置中维护教材目录。</small>
+          {onManageMaterials && (
+            <button type="button" className="text-link" onClick={onManageMaterials}>
+              前往维护教材
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

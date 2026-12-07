@@ -5,6 +5,7 @@ import {
   feedbackPeriodForDate,
   formatCutoffOption,
   formatDate,
+  normalizeStudentLevel,
 } from "@crazytalk/shared";
 import { Avatar } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
@@ -34,7 +35,7 @@ export function StudentsPage() {
   const visible = students.filter((s) => {
     if (filter === "pending" && submittedIds.has(s.id)) return false;
     if (!q) return true;
-    return `${s.name} ${s.englishName || ""} ${s.material} ${s.level}`
+    return `${s.name} ${s.englishName || ""} ${s.material} ${normalizeStudentLevel(s.level)}`
       .toLowerCase()
       .includes(q);
   });

@@ -28,7 +28,11 @@ export default function ClassInBookingPreview({
     queryKey: ["booking-classes", studentId, data.revision],
     enabled: businessMode() && !!studentId,
     queryFn: async () =>
-      schema.parse(await businessRequest("/classin-classes")),
+      schema.parse(
+        await businessRequest(
+          `/classin-classes?studentId=${encodeURIComponent(studentId)}`,
+        ),
+      ),
   });
   const student = data.students.find((s) => s.id === studentId);
   if (!student || !businessMode()) return null;

@@ -1,9 +1,13 @@
 import { assertCommandAccess } from "../../../../packages/shared/src/access";
 import { accountBalanceAlignmentIssue } from "../../../../packages/shared/src/packageBalances";
 import { finishStudentAccountChange } from "../../../../packages/shared/src/classInChanges";
-import { lockBusiness, readState, writeState, runBusinessTransaction } from "../store";
+import { lockBusiness, readState, readStateReadOnly, writeState, runBusinessTransaction } from "../store";
 
 export async function advanceAccountChanges() {
+  const preview = await readStateReadOnly();
+  if (!preview.students.some((s) => s.classInChange && !s.classInChange.error)) {
+    return;
+  }
   await runBusinessTransaction(async (tx) => {
     await lockBusiness(tx);
     const before = await readState(tx);

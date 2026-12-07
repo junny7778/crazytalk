@@ -184,12 +184,19 @@ function usePayrollBoundary(
   }, [next, refresh, refetch]);
 }
 
-function usePayrollPreview(period: string, revision: number, enabled: boolean) {
+function usePayrollPreview(
+  period: string,
+  payrollRevision: number,
+  enabled: boolean,
+  teacherId?: string,
+) {
   return useQuery({
-    queryKey: ["half-month-payroll", businessAccountId(), revision, period],
+    queryKey: ["half-month-payroll", businessAccountId(), payrollRevision, teacherId ?? "all", period],
     queryFn: async ({ signal }) =>
       (await businessRequest(
-        "/payroll/half-month?period=" + period,
+        "/payroll/half-month?period=" +
+          period +
+          (teacherId ? "&teacherId=" + encodeURIComponent(teacherId) : ""),
         "GET",
         undefined,
         signal,
@@ -216,7 +223,7 @@ export default function HalfMonthPayroll() {
 }
 
 function PayrollList() {
-  const { data, can } = useDemo();
+  const { data, can, payrollRevision } = useDemo();
   const run = useBusinessAction();
   const [params, setParams] = useSearchParams();
   const requestedTab = params.get("tab");
@@ -252,7 +259,7 @@ function PayrollList() {
   const allowed = can("field.pay_amount");
   const preview = usePayrollPreview(
     period,
-    data.revision,
+    payrollRevision,
     allowed && tab === "period",
   );
   const [tick, refresh] = useReducer((value: number) => value + 1, 0);
@@ -844,15 +851,16 @@ function StatementPage({
   teacherId: string;
 }) {
   const ledgerView = useLedgerView();
-  const { data, can } = useDemo();
+  const { data, can, payrollRevision } = useDemo();
   const location = useLocation();
   const allowed = can("field.pay_amount");
   const validPeriod = payPeriod.safeParse(period).success;
   const teacher = data.teachers.find((t) => t.id === teacherId);
   const preview = usePayrollPreview(
     period,
-    data.revision,
+    payrollRevision,
     allowed && validPeriod && !!teacher,
+    teacherId,
   );
   const record = data.halfMonthPayroll?.find(
     (r) => r.teacherId === teacherId && r.period === period,

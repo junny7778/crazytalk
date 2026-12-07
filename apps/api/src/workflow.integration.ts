@@ -11,8 +11,10 @@ export async function verifyWorkflows(
   admin: Record<string, string>,
   teacher: Record<string, string>,
 ) {
-  const read = async (headers = admin): Promise<DemoState> =>
-    (await fetch(origin + "/api/state", { headers })).json();
+  const read = async (headers = admin): Promise<DemoState> => {
+    const raw = await (await fetch(origin + "/api/state", { headers })).json();
+    return raw.data ?? raw;
+  };
   const send = async (command: unknown, headers = admin, status = 201) => {
     const response = await fetch(origin + "/api/commands", {
       method: "POST",

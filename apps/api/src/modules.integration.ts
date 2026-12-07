@@ -4,7 +4,10 @@ import { randomUUID } from "node:crypto";
 import { emptyStudentProfile, studentHistorySchema, type DemoState } from "../../../packages/shared/src/model";
 
 export async function verifyModules(origin: string, headers: Record<string, string>, teacherHeaders: Record<string, string>) {
-  const read = async (): Promise<DemoState> => (await fetch(origin + "/api/state", { headers })).json();
+  const read = async (h = headers): Promise<DemoState> => {
+    const raw = await (await fetch(origin + "/api/state", { headers: h })).json();
+    return raw.data ?? raw;
+  };
   const send = async (command: unknown, status = 201) => {
     const response = await fetch(origin + "/api/commands", { method: "POST", headers,
       body: JSON.stringify({ command, requestId: randomUUID() }) });
@@ -106,7 +109,7 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   assert.equal((await read()).slotLocks?.some(l => l.studentId === student.id), false);
   await send({ type: "teacher.save", teacher: { ...(await read()).teachers.find(t => t.id === teacherB.id), availabilityNote: "老师可用时间专项", availability: [{ day: 1, start: "09:00", end: "18:00" }] } });
   assert.equal((await read()).teachers.find(t => t.id === teacherB.id)!.availabilityNote, "老师可用时间专项");
-  const own: DemoState = await (await fetch(origin + "/api/state", { headers: teacherHeaders })).json();
+  const own: DemoState = await read(teacherHeaders);
   const ownTeacher = own.teachers[0];
   const savedAvailability = await fetch(origin + "/api/commands", { method: "POST", headers: teacherHeaders, body: JSON.stringify({ requestId: randomUUID(), command: { type: "teacher.save", teacher: { ...ownTeacher, availabilityNote: "老师自助提交专项" } } }) });
   assert.equal(savedAvailability.status, 400);
@@ -119,7 +122,7 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   assert.equal(upload.status, 201);
   const file = await upload.json();
   await send({ type: "feedback.edit", id: feedback.id, feedback: { ...feedback, screenshots: [{ id: randomUUID(), name: "跨账号截图", dataUrl: file.url }] } });
-  const customerState: DemoState = await (await fetch(origin + "/api/state", { headers: customerHeaders })).json();
+  const customerState: DemoState = await read(customerHeaders);
   assert.equal(customerState.feedback.find(f => f.id === feedback.id)!.screenshots[0].dataUrl, file.url);
   assert.equal((await fetch(origin + file.url, { headers: customerHeaders })).status, 200);
   assert.equal((await fetch(origin + file.url)).status, 401);

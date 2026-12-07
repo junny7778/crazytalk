@@ -20,8 +20,10 @@ test("隔离双入口排课提交落库", async ({ page, request }) => {
     expect(r.ok(), await r.text()).toBeTruthy();
     return (await r.json()).data;
   };
-  const readState = async (): Promise<DemoState> =>
-    (await request.get(origin + "/api/state")).json();
+  const readState = async (): Promise<DemoState> => {
+    const raw = await (await request.get(origin + "/api/state")).json();
+    return raw.data ?? raw;
+  };
   const seed = await readState();
   const owner = {
     ...seed.accounts.find(account => account.roleId === "ops")!,

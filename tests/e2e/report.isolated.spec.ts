@@ -29,7 +29,8 @@ test("隔离老师结课报告与教务同图读取", async ({ page, request }) 
   await expect(
     page.getByText("课后记录已提交，谢谢！", { exact: true }),
   ).toBeVisible();
-  const state = await (await request.get(origin + "/api/state")).json();
+  const rawState = await (await request.get(origin + "/api/state")).json();
+  const state = rawState.data ?? rawState;
   const report = state.reports.find(
     (r: { comment: string }) => r.comment === note,
   );

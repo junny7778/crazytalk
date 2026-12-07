@@ -48,5 +48,6 @@ export * from "./halfMonthPayrollSchema";
 export * from "./checkIn";
 export * from "./studentFeedback";
 export * from "./autoLessonSettlement";
+export * from "./stateDelta";
 
 export { schedulingBookingIssue, teacherSchedulingAccountIssue } from "./schedulingAccounts";

@@ -49,11 +49,22 @@ const resultSchema = z.object({
 export default function StudentClasses({ studentId }: { studentId?: string }) {
   const { data, can, accountId } = useDemo();
   const query = useQuery({
-    queryKey: ["classin-classes", accountId, data.revision],
+    queryKey: ["classin-classes", accountId, studentId ?? "all", data.revision],
     enabled: businessMode() && can("lesson.view"),
     queryFn: async () =>
-      resultSchema.parse(await businessRequest("/classin-classes")),
-    refetchInterval: 5000,
+      resultSchema.parse(
+        await businessRequest(
+          studentId
+            ? `/classin-classes?studentId=${encodeURIComponent(studentId)}`
+            : "/classin-classes",
+        ),
+      ),
+    refetchInterval: (q) =>
+      q.state.data?.classes.some((c) =>
+        c.jobs.some((j) => j.status === "pending" || j.status === "processing"),
+      )
+        ? 4000
+        : false,
   });
   const [selection, setSelection] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false),

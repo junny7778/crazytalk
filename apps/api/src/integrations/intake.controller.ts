@@ -5,7 +5,7 @@ import { z } from "zod";
 import { requireIdentity } from "../auth";
 import { transition } from "../../../../packages/shared/src/domain";
 import { canBusiness, scopeState } from "../../../../packages/shared/src/access";
-import { database, readState, writeState, lockBusiness, runBusinessTransaction } from "../store";
+import { database, findStudentBySurveyToken, readAuthoritativeSnapshot, readState, readStateReadOnly, writeState, lockBusiness, runBusinessTransaction } from "../store";
 import { matchingSurveyAnswers, studentSurveyPrefill } from "../../../../packages/shared/src/studentSurvey";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -16,7 +16,7 @@ export class IntakeController {
   @Post()
   async issue(@Req() request: IncomingMessage, @Body() body: unknown) {
     const identity = await requireIdentity(request, true);
-    if (!canBusiness(await readState(), identity, "student.edit")) throw new ForbiddenException();
+    if (!canBusiness(await readStateReadOnly(), identity, "student.edit")) throw new ForbiddenException();
     const input = nameSchema.parse(body);
     const token = randomUUID(), secret = randomUUID();
     await database.intake.create({ data: { token, secretHash: hash(secret), chineseName: input.chineseName, creatorAccountId: identity.accountId } });
@@ -39,7 +39,8 @@ export class IntakeController {
     if (this.authorized(request, entry.secretHash))
       return { submitted: !!entry.submittedAt, revisionOpen: entry.revisionOpen, answers: entry.answers, nameEdited: entry.nameEdited, submittedAt: entry.submittedAt?.toISOString() };
     if (entry.submittedAt && !entry.revisionOpen) return { submitted: true };
-    const student = (await readState()).students.find((item) => item.surveyToken === token);
+    const snap = await readAuthoritativeSnapshot();
+    const student = findStudentBySurveyToken(snap, token);
     const prefill = student ? studentSurveyPrefill(student) : { chineseName: entry.chineseName };
     return { submitted: false, chineseName: prefill.chineseName, prefill };
   }

@@ -144,9 +144,10 @@ export async function verifyTeacherAccounts(
     },
   );
   assert.equal(resetRes.status, 201);
-  const afterResetState = (await (
+  const afterResetRaw = await (
     await fetch(`${baseUrl}/api/state`, { headers: adminHeaders })
-  ).json()) as DemoState;
+  ).json();
+  const afterResetState = (afterResetRaw.data ?? afterResetRaw) as DemoState;
   const resetEvent = afterResetState.events.find(
     (e) =>
       e.type === "老师账号" &&
@@ -246,9 +247,10 @@ export async function verifyTeacherAccounts(
     reason: "账号联动离职验收",
   });
   assert.equal(offboardRes.status, 201);
-  const stateAfterOffboard = await (
+  const stateAfterOffboardRaw = await (
     await fetch(`${baseUrl}/api/state`, { headers: adminHeaders })
-  ).json() as DemoState;
+  ).json();
+  const stateAfterOffboard = (stateAfterOffboardRaw.data ?? stateAfterOffboardRaw) as DemoState;
   const offboardedTeacher = stateAfterOffboard.teachers.find(
     (t) => t.id === targetTeacher.id,
   )!;
@@ -313,7 +315,8 @@ export async function verifyTeacherAccounts(
     headers: adminHeaders,
   });
   assert.equal(stateResponse.status, 200);
-  const refreshedState = (await stateResponse.json()) as DemoState;
+  const refreshedRaw = await stateResponse.json();
+  const refreshedState = (refreshedRaw.data ?? refreshedRaw) as DemoState;
   const backfilled = refreshedState.accounts.find((a) => a.id === legacyId);
   assert.equal(backfilled?.teacherId, legacyTeacher.id);
   assert.equal(backfilled?.scope, "本人");

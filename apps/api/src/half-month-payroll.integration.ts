@@ -12,8 +12,10 @@ export async function verifyHalfMonthPayroll(
   headers: Record<string, string>,
   isolated: PrismaClient,
 ) {
-  const read = async (): Promise<DemoState> =>
-    (await fetch(origin + "/api/state", { headers })).json();
+  const read = async (): Promise<DemoState> => {
+    const raw = await (await fetch(origin + "/api/state", { headers })).json();
+    return raw.data ?? raw;
+  };
   const send = async (command: unknown, status = 201) => {
     const response = await fetch(origin + "/api/commands", {
       method: "POST",

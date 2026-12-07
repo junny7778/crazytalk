@@ -39,11 +39,12 @@ export default function ClassInOperationFeedback({
 }) {
   const business = useBusiness();
   const query = useQuery({
-    queryKey: ["classin-operations", businessAccountId()],
+    queryKey: ["classin-operations", businessAccountId(), business?.data?.revision],
     enabled: businessMode(),
     queryFn: async () =>
       schema.parse(await businessRequest("/classin-operations")),
-    refetchInterval: 2000,
+    refetchInterval: (q) =>
+      (q.state.data ?? []).some((o) => o.status === "processing") ? 2000 : false,
   });
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");

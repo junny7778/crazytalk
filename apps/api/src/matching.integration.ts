@@ -6,7 +6,8 @@ export async function verifyMatching(origin: string, headers: Record<string, str
   const read = async (): Promise<DemoState> => {
     const response = await fetch(origin + "/api/state", { headers });
     assert.equal(response.status, 200);
-    return response.json();
+    const raw = await response.json();
+    return raw.data ?? raw;
   };
   const send = async (command: unknown, status = 201) => {
     const response = await fetch(origin + "/api/commands", {

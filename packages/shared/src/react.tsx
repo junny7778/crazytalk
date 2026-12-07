@@ -68,7 +68,7 @@ export function DemoProvider({ children }: { children: ReactNode }) {
 function useBusinessDemo() {
   const business = useBusiness();
   if (!business) throw new Error("业务页面缺少登录上下文");
-  return { data: business.data, act: business.act, can: (permission: string) => business.identity.roleId === "admin" || !!business.data.roles.find(r => r.id === business.identity.roleId)?.permissions.includes(permission), roleId: business.identity.roleId, accountId: business.identity.accountId, teacherId: business.identity.teacherId, preview: false, scope: "已授权", setRole: () => {}, reset: () => {} };
+  return { data: business.data, act: business.act, can: (permission: string) => business.identity.roleId === "admin" || !!business.data.roles.find(r => r.id === business.identity.roleId)?.permissions.includes(permission), roleId: business.identity.roleId, accountId: business.identity.accountId, teacherId: business.identity.teacherId, payrollRevision: business.payrollRevision, preview: false, scope: "已授权", setRole: () => {}, reset: () => {} };
  }
 export const useDemo = businessMode() ? useBusinessDemo : useLocalDemo;
 function useLocalDemo() {
@@ -245,6 +245,7 @@ function useLocalDemo() {
   return {
     teacherId: undefined,
     data: withScopedReservations(data, visible),
+    payrollRevision: data.revision,
     act,
     can,
     ...access,

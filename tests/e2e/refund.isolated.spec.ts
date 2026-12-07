@@ -100,7 +100,8 @@ test("隔离业务共享退款确认与持久化", async ({ page, request }) => 
     .click();
   await expect(dialog).toBeHidden();
   await page.reload();
-  data = await (await request.get(origin + "/api/state")).json();
+  const rawAfter = await (await request.get(origin + "/api/state")).json();
+  data = rawAfter.data ?? rawAfter;
   for (const id of [a, b])
     expect(
       data.students.find((s: { id: string }) => s.id === id),

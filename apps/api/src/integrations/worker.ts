@@ -6,7 +6,7 @@ import { processMappedClassInEvents } from "./webhook-replay";
 import { createHash } from "node:crypto";
 import { loadClassInConfiguration } from "./credentials";
 import { z } from "zod";
-import { database, lockBusiness, readState, writeState, runBusinessTransaction, type Transaction } from "../store";
+import { database, lockBusiness, readState, readStateReadOnly, writeState, runBusinessTransaction, type Transaction } from "../store";
 import { ClassInClient, ClassInUncertainError, ClassInTransportError } from "./classin";
 import { lessonSchema } from "../../../../packages/shared/src/model";
 
@@ -39,15 +39,65 @@ export async function processClassInJob(clientFactory = async () => new ClassInC
       });
     }
     await advanceAccountChanges();
-    await runNextJob(clientFactory);
+    await drainReadyJobs(clientFactory);
     await advanceAccountChanges();
     await processMappedClassInEvents();
   }, { timeout: 120000 });
 }
 
-async function runNextJob(clientFactory: () => Promise<ClassInClient>) {
-  const job = await database.classInJob.findFirst({ where: { status: "pending", OR: [{ retryAt: null }, { retryAt: { lte: new Date() } }] }, orderBy: { createdAt: "asc" } });
-  if (!job) return;
+function jobAffinityKey(job: { id: string; lessonId: string | null; classLocalId: string | null; payload: unknown }): string {
+  const payloadObj = (job.payload as Record<string, unknown> | null) ?? {};
+  if (typeof payloadObj.studentId === "string" && payloadObj.studentId) {
+    return "student:" + payloadObj.studentId;
+  }
+  if (job.lessonId) return "lesson:" + job.lessonId;
+  if (typeof payloadObj.courseId === "string" && payloadObj.courseId) {
+    return "course:" + payloadObj.courseId;
+  }
+  return "job:" + job.id;
+}
+
+async function drainReadyJobs(clientFactory: () => Promise<ClassInClient>) {
+  const ready = await database.classInJob.findMany({
+    where: { status: "pending", OR: [{ retryAt: null }, { retryAt: { lte: new Date() } }] },
+    orderBy: { createdAt: "asc" },
+    take: 20,
+  });
+  if (!ready.length) return;
+
+  // Serialize jobs sharing the same student/lesson/course affinity, run up to 3 independent queues concurrently
+  const queues = new Map<string, (typeof ready)[number][]>();
+  for (const job of ready) {
+    const key = jobAffinityKey(job);
+    let q = queues.get(key);
+    if (!q) {
+      q = [];
+      queues.set(key, q);
+    }
+    q.push(job);
+  }
+
+  const queueList = [...queues.values()];
+  const concurrency = Math.min(3, queueList.length);
+  let nextQueueIdx = 0;
+
+  await Promise.all(
+    Array.from({ length: concurrency }, async () => {
+      while (true) {
+        const idx = nextQueueIdx++;
+        if (idx >= queueList.length) break;
+        for (const job of queueList[idx]) {
+          await executeSingleJob(job, clientFactory);
+        }
+      }
+    }),
+  );
+}
+
+async function executeSingleJob(
+  job: Awaited<ReturnType<typeof database.classInJob.findMany>>[number],
+  clientFactory: () => Promise<ClassInClient>,
+) {
   const uncertainEarlier = await database.classInJob.count({ where: { ...(job.lessonId ? {lessonId:job.lessonId} : {classLocalId:job.classLocalId, payload:{path:["courseId"],equals:z.object({courseId:z.string()}).parse(job.payload).courseId}}), status: "uncertain" } });
   if (uncertainEarlier) {
     await runBusinessTransaction(async tx => {
@@ -87,7 +137,7 @@ async function runNextJob(clientFactory: () => Promise<ClassInClient>) {
     if (job.operation.startsWith("course.")) {
       const payload = z.object({courseId:z.string(),studentId:z.string(),ownerAccountId:z.string().optional(),memberUid:z.string().optional(),sourceUid:z.string().optional(),studentUid:z.string().optional()}).parse(job.payload);
       const client = await clientFactory();
-      const state = await readState();
+      const state = await readStateReadOnly();
       if (job.operation === "course.owner") {
         const owner = state.accounts.find(a => a.id === payload.ownerAccountId);
         if (!owner?.classInUid) throw new Error("接手教务尚未关联 ClassIn 账号");
@@ -114,7 +164,7 @@ async function runNextJob(clientFactory: () => Promise<ClassInClient>) {
       }
     } else {
     const lesson = lessonSchema.parse(job.payload);
-    const state = await readState();
+    const state = await readStateReadOnly();
     if (job.operation !== "cancel" && state.lessons.find(l => l.id === lesson.id)?.status === "已取消") {
       await database.classInJob.update({where:{id:job.id},data:{status:"superseded",error:null}});
       return;

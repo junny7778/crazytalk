@@ -19,11 +19,18 @@ export default function ClassInHandoverPreview({
   ownerId: string;
 }) {
   const { data } = useDemo();
+  const singleStudentId = studentIds.length === 1 ? studentIds[0] : undefined;
   const query = useQuery({
-    queryKey: ["handover-classes", data.revision],
+    queryKey: ["handover-classes", singleStudentId ?? "multi", data.revision],
     enabled: businessMode() && !!ownerId,
     queryFn: async () =>
-      schema.parse(await businessRequest("/classin-classes")),
+      schema.parse(
+        await businessRequest(
+          singleStudentId
+            ? `/classin-classes?studentId=${encodeURIComponent(singleStudentId)}`
+            : "/classin-classes",
+        ),
+      ),
   });
   const owner = data.accounts.find((a) => a.id === ownerId);
   if (!owner) return null;

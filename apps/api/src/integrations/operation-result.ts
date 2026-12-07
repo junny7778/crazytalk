@@ -42,14 +42,11 @@ export function operationFailure(type: string, reason: string) {
   );
 }
 
-export async function commandOperationResult(
-  tx: Transaction,
+export function commandOperationResultFromJobs(
   command: AppliedCommand,
   state: DemoState,
+  jobs: { status: string; error: string | null; lessonId: string | null }[],
 ) {
-  const jobs = await tx.classInJob.findMany({
-    where: { operationId: command.id },
-  });
   const type = z.object({ type: z.string() }).parse(command.command).type;
   const change = state.students.find(
     (s) => s.classInChange?.operationId === command.id,
@@ -99,6 +96,17 @@ export async function commandOperationResult(
               : "操作完成"
             : command.message,
   };
+}
+
+export async function commandOperationResult(
+  tx: Transaction,
+  command: AppliedCommand,
+  state: DemoState,
+) {
+  const jobs = await tx.classInJob.findMany({
+    where: { operationId: command.id },
+  });
+  return commandOperationResultFromJobs(command, state, jobs);
 }
 
 export async function resumeCommandOperation(

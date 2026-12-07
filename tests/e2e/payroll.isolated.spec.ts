@@ -21,8 +21,10 @@ async function loginAdmin(page: Page) {
   expect(session.ok()).toBeTruthy();
   const { csrfToken } = await session.json();
   const headers = { Origin: origin, "X-CSRF-Token": csrfToken };
-  const readState = async (): Promise<DemoState> =>
-    (await request.get(origin + "/api/state")).json();
+  const readState = async (): Promise<DemoState> => {
+    const raw = await (await request.get(origin + "/api/state")).json();
+    return raw.data ?? raw;
+  };
   return { teacherId, headers, request, readState };
 }
 

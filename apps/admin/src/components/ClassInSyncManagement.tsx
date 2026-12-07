@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { z } from "zod";
 import { useSearchParams } from "react-router-dom";
@@ -8,8 +9,12 @@ import {
   useDemo,
 } from "@crazytalk/shared/react";
 import { Button, EmptyState, Panel } from "@crazytalk/ui";
-import ListPagination, { useListPage } from "./ListPagination";
+import ListPagination, { LIST_PAGE_SIZE, useListPage } from "./ListPagination";
 const schema = z.object({
+  page: z.number().int().optional(),
+  pageSize: z.number().int().optional(),
+  totalJobs: z.number().int().optional(),
+  totalNotices: z.number().int().optional(),
   jobs: z.array(
     z.object({
       id: z.string(),
@@ -59,13 +64,26 @@ export default function ClassInSyncManagement({
 }) {
   const { data, can, accountId } = useDemo();
   const [params, setParams] = useSearchParams();
-  const target = params.get("lesson");
+  const target = params.get("lesson") || "";
+  const [serverPage, setServerPage] = useState(1);
+  const online = businessMode();
   const query = useQuery({
-    queryKey: ["classin-logs", accountId],
-    enabled: businessMode() && can("lesson.view"),
+    queryKey: ["classin-logs", accountId, serverPage, target],
+    enabled: online && can("lesson.view"),
     queryFn: async () =>
-      schema.parse(await businessRequest("/classin-classes/logs")),
-    refetchInterval: 5000,
+      schema.parse(
+        await businessRequest(
+          `/classin-classes/logs?page=${serverPage}&pageSize=${LIST_PAGE_SIZE}${
+            target ? `&lessonId=${encodeURIComponent(target)}` : ""
+          }`,
+        ),
+      ),
+    refetchInterval: (q) =>
+      (q.state.data?.jobs ?? []).some(
+        (j) => j.status === "pending" || j.status === "processing",
+      )
+        ? 5000
+        : false,
   });
   const jobs = (query.data?.jobs ?? [])
     .filter((j) => !target || j.lessonId === target)
@@ -89,7 +107,7 @@ export default function ClassInSyncManagement({
         reason: n.error,
         detail: `${n.command} · 课堂 ${n.classId || "—"}`,
       }));
-  const demo = businessMode()
+  const demo = online
     ? []
     : data.lessons
         .filter((l) => !target || l.id === target)
@@ -106,7 +124,13 @@ export default function ClassInSyncManagement({
   const rows = [...jobs, ...notices, ...demo].sort((a, b) =>
     b.time.localeCompare(a.time),
   );
-  const page = useListPage(rows);
+  const page = useListPage(online ? [] : rows);
+  const visibleRows = online ? rows.slice(0, LIST_PAGE_SIZE) : page.rows;
+  const serverTotal = Math.max(
+    query.data?.totalJobs ?? 0,
+    target ? 0 : (query.data?.totalNotices ?? 0),
+    rows.length,
+  );
   return (
     <Panel title="同步日志">
       {!can("lesson.view") ? (
@@ -121,6 +145,7 @@ export default function ClassInSyncManagement({
             <Button
               size="sm"
               onClick={() => {
+                setServerPage(1);
                 const next = new URLSearchParams(params);
                 next.delete("lesson");
                 setParams(next);
@@ -150,7 +175,7 @@ export default function ClassInSyncManagement({
                 </tr>
               </thead>
               <tbody>
-                {page.rows.map((row) => (
+                {visibleRows.map((row) => (
                   <tr key={row.id}>
                     <td>{formatBeijingDateTime(row.time)}</td>
                     <td>{row.object}</td>
@@ -167,9 +192,9 @@ export default function ClassInSyncManagement({
             <EmptyState title="暂无同步日志" />
           )}
           <ListPagination
-            total={rows.length}
-            page={page.page}
-            onChange={page.setPage}
+            total={online ? serverTotal : rows.length}
+            page={online ? serverPage : page.page}
+            onChange={online ? setServerPage : page.setPage}
           />
         </>
       )}

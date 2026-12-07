@@ -102,10 +102,17 @@ async function main() {
       cookie,
       "x-csrf-token": me.csrfToken,
     };
-    const initialState = await (
+    const initialRaw = await (
       await fetch("http://127.0.0.1:3191/api/state", { headers })
     ).json();
+    const initialState: DemoState = initialRaw.data ?? initialRaw;
     assert.equal(initialState.students.length, 0);
+    // Verify 204 Not Modified on unchanged sinceRevision + scopeHash
+    const notModifiedRes = await fetch(
+      `http://127.0.0.1:3191/api/state?sinceRevision=${initialState.revision}&scopeHash=${encodeURIComponent(initialRaw.scopeHash)}`,
+      { headers },
+    );
+    assert.equal(notModifiedRes.status, 204);
     const firstCreate = await fetch("http://127.0.0.1:3191/api/commands", {
       method: "POST",
       headers,
@@ -440,11 +447,12 @@ async function main() {
       cookie: teacherLogin.headers.get("set-cookie")!.split(";")[0],
       "x-csrf-token": teacherIdentity.csrfToken,
     };
-    const teacherState: DemoState = await (
+    const teacherStateRaw = await (
       await fetch("http://127.0.0.1:3191/api/state", {
         headers: teacherHeaders,
       })
     ).json();
+    const teacherState: DemoState = teacherStateRaw.data ?? teacherStateRaw;
     assert.deepEqual(
       teacherState.teachers.map((item) => item.id),
       [teacherIdentity.teacherId],
@@ -468,12 +476,46 @@ async function main() {
     const adminLanguage = await fetch("http://127.0.0.1:3191/api/state", {
       headers,
     });
-    assert.equal((await adminLanguage.json()).language, "zh");
+    const adminLanguageJson = await adminLanguage.json();
+    assert.equal((adminLanguageJson.data ?? adminLanguageJson).language, "zh");
     const teacherLanguageReload = await fetch(
       "http://127.0.0.1:3191/api/state",
       { headers: teacherHeaders },
     );
-    assert.equal((await teacherLanguageReload.json()).language, "en");
+    const teacherReloadJson = await teacherLanguageReload.json();
+    assert.equal((teacherReloadJson.data ?? teacherReloadJson).language, "en");
+    // Verify delta sync on POST /api/commands + GET /api/state?sinceRevision=
+    const beforeDeltaRaw = await (
+      await fetch("http://127.0.0.1:3191/api/state", { headers })
+    ).json();
+    const beforeDeltaRev = (beforeDeltaRaw.data ?? beforeDeltaRaw).revision;
+    const beforeScopeHash = beforeDeltaRaw.scopeHash;
+    const deltaCmdRes = await fetch("http://127.0.0.1:3191/api/commands", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        requestId: randomUUID(),
+        clientRevision: beforeDeltaRev,
+        scopeHash: beforeScopeHash,
+        command: {
+          type: "service.add",
+          studentId: childA.id,
+          content: "delta协议验收",
+        },
+      }),
+    });
+    assert.equal(deltaCmdRes.status, 201);
+    const deltaCmdJson = await deltaCmdRes.json();
+    assert.equal(deltaCmdJson.mode, "delta");
+    assert.equal(deltaCmdJson.baseRevision, beforeDeltaRev);
+    const stateDeltaJson = await (
+      await fetch(
+        `http://127.0.0.1:3191/api/state?sinceRevision=${beforeDeltaRev}&scopeHash=${encodeURIComponent(beforeScopeHash)}`,
+        { headers },
+      )
+    ).json();
+    assert.equal(stateDeltaJson.mode, "delta");
+    assert.equal(stateDeltaJson.collections.events?.prepended?.length, 1);
     const forbiddenTeacher = await fetch("http://127.0.0.1:3191/api/commands", {
       method: "POST",
       headers: teacherHeaders,
@@ -602,6 +644,10 @@ async function main() {
     throw error;
   } finally {
     server.kill("SIGTERM");
+    await Promise.race([
+      once(server, "exit").catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 5000)),
+    ]);
     await verification.$disconnect();
     await rm(".data/" + schema, { recursive: true, force: true });
     await database.$executeRawUnsafe('DROP SCHEMA "' + schema + '" CASCADE');

@@ -23,7 +23,21 @@ import { isDeepStrictEqual } from "node:util";
 import { randomBytes, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
-import { database, readState, writeState, lockBusiness, runBusinessTransaction } from "./store";
+import {
+  database,
+  readAuthoritativeSnapshot,
+  readState,
+  readStateReadOnly,
+  writeState,
+  lockBusiness,
+  runBusinessTransaction,
+} from "./store";
+import {
+  buildScopedSyncResult,
+  buildSyncPayloadFromSnapshot,
+  computeScopeHash,
+  sendJsonOrPreGzipped,
+} from "./state-response";
 import { extractFileIds } from "./integrations/file-access";
 import {
   optionalIdentity,
@@ -38,7 +52,11 @@ import { applyBusinessEffects } from "../../../packages/shared/src/businessEffec
 import { loadClassInConfiguration } from "./integrations/credentials";
 import { ClassInClient } from "./integrations/classin";
 import { retryClassInLesson } from "./integrations/worker";
-import { commandOperationResult, resumeCommandOperation } from "./integrations/operation-result";
+import {
+  commandOperationResult,
+  commandOperationResultFromJobs,
+  resumeCommandOperation,
+} from "./integrations/operation-result";
 import { queueClassInChanges } from "./integrations/outbox";
 import { undoSchema, undoConfirmation } from "./undo";
 import {
@@ -54,18 +72,38 @@ import {
 } from "../../../packages/shared/src/access";
 import { transition } from "../../../packages/shared/src/domain";
 import { configureBusinessClock, isTeacherAccount } from "../../../packages/shared/src/model";
-async function accountState(
-  tx: Prisma.TransactionClient,
-  state: Awaited<ReturnType<typeof readState>>,
-  identity: Awaited<ReturnType<typeof requireIdentity>>,
-) {
-  const scoped = scopeState(state, identity);
-  const account = await tx.account.findUniqueOrThrow({
-    where: { id: identity.accountId },
+async function readAccountLanguage(
+  db: Pick<Prisma.TransactionClient, "account">,
+  accountId: string,
+): Promise<"zh" | "en"> {
+  const account = await db.account.findUniqueOrThrow({
+    where: { id: accountId },
+    select: { preferences: true },
   });
   const preferences = account.preferences as { language?: "en" | "zh" };
-  scoped.language = preferences.language || "zh";
-  return scoped;
+  return preferences.language || "zh";
+}
+
+const MAX_PAYROLL_CACHE = 80;
+const payrollResponseCache = new Map<string, Record<string, ReturnType<typeof halfMonthStatement>>>();
+
+function getCachedPayroll(key: string) {
+  const hit = payrollResponseCache.get(key);
+  if (!hit) return undefined;
+  payrollResponseCache.delete(key);
+  payrollResponseCache.set(key, hit);
+  return hit;
+}
+
+function setCachedPayroll(
+  key: string,
+  value: Record<string, ReturnType<typeof halfMonthStatement>>,
+) {
+  if (payrollResponseCache.size >= MAX_PAYROLL_CACHE) {
+    const oldest = payrollResponseCache.keys().next().value;
+    if (oldest !== undefined) payrollResponseCache.delete(oldest);
+  }
+  payrollResponseCache.set(key, value);
 }
 
 function storedCommand(command: ReturnType<typeof parseCommand>) {
@@ -375,7 +413,7 @@ export class BusinessController {
   ) {
     const identity = await requireIdentity(req);
     configureBusinessClock();
-    const state = await readState();
+    const state = await readStateReadOnly();
     if (
       identity.teacherId ||
       (!canBusiness(state, identity, "teacher.offboard") &&
@@ -389,36 +427,86 @@ export class BusinessController {
     }
     return teacherOffboardPreview(state, teacherId);
   }
-  @Get("state") async state(@Req() req: IncomingMessage) {
+  @Get("state") async state(
+    @Req() req: IncomingMessage,
+    @Res() res: ServerResponse,
+    @Query("sinceRevision") sinceRevisionRaw?: string,
+    @Query("scopeHash") scopeHashParam?: string,
+  ) {
     const identity = await requireIdentity(req);
     configureBusinessClock();
-    return database.$transaction(
-      async (tx) => accountState(tx, await readState(tx), identity),
-      { isolationLevel: "RepeatableRead" },
-    );
+    const [snapshot, language] = await Promise.all([
+      readAuthoritativeSnapshot(),
+      readAccountLanguage(database, identity.accountId),
+    ]);
+    const sinceRevision =
+      sinceRevisionRaw !== undefined && /^\d+$/.test(sinceRevisionRaw)
+        ? Number(sinceRevisionRaw)
+        : undefined;
+    const sync = buildScopedSyncResult(snapshot, identity, language, {
+      sinceRevision,
+      scopeHash: scopeHashParam,
+    });
+    if (sync.kind === "not-modified") {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    if (sync.kind === "delta") {
+      const body = JSON.stringify(sync.delta);
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(body);
+      return;
+    }
+    sendJsonOrPreGzipped(req, res, 200, sync.cacheEntry);
   }
   @Get("payroll/half-month") async halfMonthPayroll(
     @Req() req: IncomingMessage,
     @Query("period") period: string,
+    @Query("teacherId") teacherId?: string,
   ) {
     const identity = await requireIdentity(req);
     if (!payPeriod.safeParse(period).success) throw new BadRequestException("请选择有效的半月周期");
-    const state = await readState();
+    const [snapshot, language] = await Promise.all([
+      readAuthoritativeSnapshot(),
+      readAccountLanguage(database, identity.accountId),
+    ]);
+    const state = snapshot.state;
     if (identity.teacherId || !canBusiness(state, identity, "payroll.view") ||
         !canBusiness(state, identity, "field.pay_amount"))
       throw new ForbiddenException("没有查看薪资金额的权限");
-    return Object.fromEntries(scopeState(state, identity).teachers.map(teacher => [
-      teacher.id, halfMonthStatement(state, teacher, period),
-    ]));
+    const scopeHash = computeScopeHash(state, identity, language);
+    const cacheKey = `${snapshot.fingerprint}:${snapshot.payrollRevision}:${scopeHash}:${teacherId || "all"}:${period}`;
+    const cached = getCachedPayroll(cacheKey);
+    if (cached) return cached;
+    const scopedTeachers = scopeState(state, identity).teachers;
+    const targetTeachers = teacherId
+      ? scopedTeachers.filter((t) => t.id === teacherId)
+      : scopedTeachers;
+    const computed = Object.fromEntries(
+      targetTeachers.map((teacher) => [
+        teacher.id,
+        halfMonthStatement(state, teacher, period),
+      ]),
+    );
+    setCachedPayroll(cacheKey, computed);
+    return computed;
   }
   @Post("undo") async undo(
     @Req() req: IncomingMessage,
     @Body() input: unknown,
   ) {
     const identity = await requireIdentity(req, true);
-    const parsed = z.object({ token: z.string().uuid() }).safeParse(input);
+    const parsed = z
+      .object({
+        token: z.string().uuid(),
+        clientRevision: z.number().int().optional(),
+        scopeHash: z.string().optional(),
+      })
+      .safeParse(input);
     if (!parsed.success) throw new BadRequestException("撤销标识无效");
-    return runBusinessTransaction(
+    const txOut = await runBusinessTransaction(
       async (tx) => {
         await lockBusiness(tx);
         const record = await tx.appliedCommand.findUnique({
@@ -451,28 +539,88 @@ export class BusinessController {
           data: { undo: Prisma.DbNull },
         });
         return {
-          message: "已撤销",
-          data: await accountState(tx, state, identity),
+          language: await readAccountLanguage(tx, identity.accountId),
         };
       },
       { timeout: 30000 },
     );
+    const snap = await readAuthoritativeSnapshot();
+    const syncPayload = buildSyncPayloadFromSnapshot(
+      snap,
+      identity,
+      txOut.language,
+      {
+        clientRevision: parsed.data.clientRevision,
+        clientScopeHash: parsed.data.scopeHash,
+      },
+    );
+    return {
+      message: "已撤销",
+      ...syncPayload,
+    };
   }
   @Get("classin-operations") async operations(@Req() req: IncomingMessage) {
     const identity = await requireIdentity(req);
-    const state = await readState();
+    const state = await readStateReadOnly();
     const scoped = scopeState(state, identity);
-    const jobs = await database.classInJob.findMany({where:{operationId:{not:null},status:{notIn:["completed","superseded"]}}});
-    const ids = [...new Set([...jobs.map(j=>j.operationId!), ...state.students.flatMap(s=>s.classInChange?.operationId?[s.classInChange.operationId]:[])])];
-    const commands = await database.appliedCommand.findMany({where:{id:{in:ids},accountId:identity.accountId},orderBy:{createdAt:"desc"}});
+    const scopedStudentIds = new Set(scoped.students.map((s) => s.id));
+    const lessonById = new Map(state.lessons.map((l) => [l.id, l]));
+    const activeJobs = await database.classInJob.findMany({
+      where: { operationId: { not: null }, status: { notIn: ["completed", "superseded"] } },
+    });
+    const ids = [
+      ...new Set([
+        ...activeJobs.map((j) => j.operationId!),
+        ...state.students.flatMap((s) =>
+          s.classInChange?.operationId ? [s.classInChange.operationId] : [],
+        ),
+      ]),
+    ];
+    if (!ids.length) return [];
+    const commands = await database.appliedCommand.findMany({
+      where: { id: { in: ids }, accountId: identity.accountId },
+      orderBy: { createdAt: "desc" },
+    });
+    const commandIds = commands.map((c) => c.id);
+    const allJobsForCommands = commandIds.length
+      ? await database.classInJob.findMany({
+          where: { operationId: { in: commandIds } },
+        })
+      : [];
+    const jobsByOpId = new Map<string, (typeof allJobsForCommands)[number][]>();
+    for (const job of allJobsForCommands) {
+      if (!job.operationId) continue;
+      let list = jobsByOpId.get(job.operationId);
+      if (!list) {
+        list = [];
+        jobsByOpId.set(job.operationId, list);
+      }
+      list.push(job);
+    }
     const results = [];
     for (const command of commands) {
-      const students = [...new Set([...jobs.filter(j=>j.operationId===command.id).flatMap(j=>{
-        const id = j.lessonId ? state.lessons.find(l=>l.id===j.lessonId)?.studentId : z.object({studentId:z.string()}).parse(j.payload).studentId;
-        return id?[id]:[];
-      }), ...state.students.filter(s=>s.classInChange?.operationId===command.id).map(s=>s.id)])];
-      if (!students.length || students.some(id=>!scoped.students.some(s=>s.id===id))) continue;
-      results.push({id:command.id, type:z.object({type:z.string()}).parse(command.command).type, studentIds:students, ...await commandOperationResult(database,command,state)});
+      const opJobs = jobsByOpId.get(command.id) ?? [];
+      const activeOpJobs = activeJobs.filter((j) => j.operationId === command.id);
+      const students = [
+        ...new Set([
+          ...activeOpJobs.flatMap((j) => {
+            const id = j.lessonId
+              ? lessonById.get(j.lessonId)?.studentId
+              : z.object({ studentId: z.string() }).parse(j.payload).studentId;
+            return id ? [id] : [];
+          }),
+          ...state.students
+            .filter((s) => s.classInChange?.operationId === command.id)
+            .map((s) => s.id),
+        ]),
+      ];
+      if (!students.length || students.some((id) => !scopedStudentIds.has(id))) continue;
+      results.push({
+        id: command.id,
+        type: z.object({ type: z.string() }).parse(command.command).type,
+        studentIds: students,
+        ...commandOperationResultFromJobs(command, state, opJobs),
+      });
     }
     return results;
   }
@@ -490,12 +638,34 @@ export class BusinessController {
     });
   }
 
-  @Get("commands/:id") async commandResult(@Req() req: IncomingMessage, @Param("id") id: string) {
+  @Get("commands/:id") async commandResult(
+    @Req() req: IncomingMessage,
+    @Param("id") id: string,
+    @Query("sinceRevision") sinceRevisionRaw?: string,
+    @Query("scopeHash") scopeHashParam?: string,
+  ) {
     const identity = await requireIdentity(req);
     const command = await database.appliedCommand.findUnique({ where: { id } });
     if (!command || command.accountId !== identity.accountId) throw new ForbiddenException();
-    const state = await readState();
-    return { ...await commandOperationResult(database, command, state), data: await accountState(database, state, identity) };
+    const [snapshot, language] = await Promise.all([
+      readAuthoritativeSnapshot(),
+      readAccountLanguage(database, identity.accountId),
+    ]);
+    const sinceRevision =
+      sinceRevisionRaw !== undefined && /^\d+$/.test(sinceRevisionRaw)
+        ? Number(sinceRevisionRaw)
+        : undefined;
+    const opResult = await commandOperationResult(database, command, snapshot.state);
+    const syncPayload = buildSyncPayloadFromSnapshot(
+      snapshot,
+      identity,
+      language,
+      {
+        clientRevision: sinceRevision,
+        clientScopeHash: scopeHashParam,
+      },
+    );
+    return { ...opResult, ...syncPayload };
   }
 
   @Post("commands") async command(
@@ -504,7 +674,12 @@ export class BusinessController {
   ) {
     const identity = await requireIdentity(req, true);
     const parsed = z
-      .object({ requestId: z.string().uuid(), command: z.unknown() })
+      .object({
+        requestId: z.string().uuid(),
+        command: z.unknown(),
+        clientRevision: z.number().int().optional(),
+        scopeHash: z.string().optional(),
+      })
       .safeParse(input);
     if (!parsed.success) throw new BadRequestException("请求格式无效");
     let command;
@@ -514,7 +689,7 @@ export class BusinessController {
       throw new BadRequestException("操作参数无效");
     }
     try {
-      return await runBusinessTransaction(
+      const txOut = await runBusinessTransaction(
         async (tx) => {
           await lockBusiness(tx);
           configureBusinessClock();
@@ -532,7 +707,7 @@ export class BusinessController {
             return {
               operationId: previous.id,
               message: previous.message,
-              data: await accountState(tx, state, identity),
+              language: await readAccountLanguage(tx, identity.accountId),
               undoToken:
                 previous.undo &&
                 Date.now() - previous.createdAt.getTime() < 10000
@@ -653,7 +828,12 @@ export class BusinessController {
                 message,
               },
             });
-            return { message, data: await accountState(tx, state, identity) };
+            return {
+              operationId: undefined,
+              message,
+              language: command.language,
+              undoToken: undefined,
+            };
           }
           const originalTeacher =
             command.type === "teacher.save"
@@ -866,7 +1046,7 @@ export class BusinessController {
           return {
             operationId: (await tx.classInJob.count({where:{operationId:parsed.data.requestId}})) || result.data.students.some(s=>s.classInChange?.operationId===parsed.data.requestId) ? parsed.data.requestId : undefined,
             message: result.message,
-            data: await accountState(tx, result.data, identity),
+            language: await readAccountLanguage(tx, identity.accountId),
             undoToken:
               command.type === "lesson.resolve"
                 ? parsed.data.requestId
@@ -875,6 +1055,22 @@ export class BusinessController {
         },
         { timeout: 30000 },
       );
+      const snap = await readAuthoritativeSnapshot();
+      const syncPayload = buildSyncPayloadFromSnapshot(
+        snap,
+        identity,
+        txOut.language,
+        {
+          clientRevision: parsed.data.clientRevision,
+          clientScopeHash: parsed.data.scopeHash,
+        },
+      );
+      return {
+        operationId: txOut.operationId,
+        message: txOut.message,
+        undoToken: txOut.undoToken,
+        ...syncPayload,
+      };
     } catch (error) {
       if (
         error instanceof ConflictException ||

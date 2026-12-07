@@ -550,16 +550,18 @@ export function scopeState(
     throw new Error("老师登录账号尚未关联档案");
   const can = (permission: string) => canBusiness(state, identity, permission);
   const teacherId = identity.teacherId;
+  const teacherStudentIds = teacherId
+    ? new Set(
+        state.lessons
+          .filter((lesson) => lesson.teacherId === teacherId)
+          .map((lesson) => lesson.studentId),
+      )
+    : undefined;
   const studentIds = new Set(
     state.students
       .filter((student) =>
         teacherId
-          ? student.teacherId === teacherId ||
-            state.lessons.some(
-              (lesson) =>
-                lesson.studentId === student.id &&
-                lesson.teacherId === teacherId,
-            )
+          ? student.teacherId === teacherId || teacherStudentIds!.has(student.id)
           : studentInScope(state, student, account.scope, account),
       )
       .map((student) => student.id),

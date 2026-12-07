@@ -9,15 +9,29 @@ import {
   type ReactNode,
 } from "react";
 import { z } from "zod";
-import { stateSchema, configureBusinessClock, type Command, type DemoState } from "./model";
-import { BusinessRequestError, businessRequest, executeBusinessCommand, identitySchema, setBusinessIdentity, type Identity } from "./businessClient";
+import { configureBusinessClock, type Command, type DemoState } from "./model";
+import {
+  BusinessRequestError,
+  businessRequest,
+  clearBusinessSyncSnapshot,
+  executeBusinessCommand,
+  getBusinessPayrollRevision,
+  getBusinessScopeHash,
+  identitySchema,
+  resolveBusinessSyncEnvelope,
+  setBusinessIdentity,
+  setBusinessSyncSnapshot,
+  type Identity,
+} from "./businessClient";
 
 const sessionProbeSchema = z.object({
   authenticated: z.boolean(),
   identity: identitySchema.nullable(),
 });
 type BusinessContextValue = {
-  data: DemoState; identity: Identity;
+  data: DemoState;
+  identity: Identity;
+  payrollRevision: number;
   acceptState: (state: DemoState) => void;
   act: (command: Command) => Promise<{ message: string; data: DemoState; undo?: () => void }>;
 };
@@ -43,17 +57,34 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
 }) {
   const [identity, setIdentity] = useState<Identity | null>(null);
   const [data, setData] = useState<DemoState | null>(null);
+  const [payrollRevision, setPayrollRevision] = useState(0);
   const [startup, setStartup] = useState<"loading" | "failed" | "ready">("loading");
   const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const wasAuthenticatedRef = useRef(false);
-  function acceptState(next: DemoState) { setData(current => !current || next.revision >= current.revision ? next : current); }
+  const dataRef = useRef<DemoState | null>(null);
+
+  function acceptState(next: DemoState) {
+    setPayrollRevision(getBusinessPayrollRevision() || next.revision);
+    setData((current) => {
+      const winner = !current || next.revision >= current.revision ? next : current;
+      dataRef.current = winner;
+      if (winner === current) {
+        setBusinessSyncSnapshot(current, getBusinessScopeHash(), getBusinessPayrollRevision());
+      }
+      return winner;
+    });
+  }
+
   useEffect(() => {
     const clear = () => {
       const wasSignedIn = wasAuthenticatedRef.current;
       wasAuthenticatedRef.current = false;
+      dataRef.current = null;
+      clearBusinessSyncSnapshot();
+      setPayrollRevision(0);
       setIdentity(null);
       setData(null);
       setPassword("");
@@ -62,6 +93,7 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
     window.addEventListener("crazytalk-session-expired", clear);
     return () => window.removeEventListener("crazytalk-session-expired", clear);
   }, []);
+
   async function load(cancel?: AbortSignal) {
     setStartup("loading");
     setError("");
@@ -73,6 +105,8 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
       const probe = sessionProbeSchema.parse(await businessRequest("/session", "GET", undefined, signal, requestId));
       if (!probe.authenticated || !probe.identity) {
         wasAuthenticatedRef.current = false;
+        dataRef.current = null;
+        clearBusinessSyncSnapshot();
         setIdentity(null);
         setData(null);
         setStartup("ready");
@@ -82,6 +116,8 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
       const isTeacher = account.roleId === "teacher" || Boolean(account.teacherId);
       if (portal === "teacher" && !isTeacher) {
         wasAuthenticatedRef.current = false;
+        dataRef.current = null;
+        clearBusinessSyncSnapshot();
         setIdentity(null);
         setData(null);
         setError("当前已登录管理后台账号，请使用老师账号登录老师端");
@@ -90,6 +126,8 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
       }
       if (portal === "admin" && isTeacher) {
         wasAuthenticatedRef.current = false;
+        dataRef.current = null;
+        clearBusinessSyncSnapshot();
         setIdentity(null);
         setData(null);
         setError("当前已登录老师端账号，请使用团队账号登录管理后台");
@@ -97,10 +135,13 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
         return;
       }
       setBusinessIdentity(account);
-      const next = stateSchema.parse(await businessRequest("/state", "GET", undefined, signal, requestId));
+      const raw = await businessRequest("/state", "GET", undefined, signal, requestId);
+      const resolved = await resolveBusinessSyncEnvelope(raw, signal);
       wasAuthenticatedRef.current = true;
       setIdentity(account);
-      setData(next);
+      dataRef.current = resolved.state;
+      setPayrollRevision(resolved.payrollRevision);
+      setData(resolved.state);
       setStartup("ready");
     } catch (cause) {
       if (cancel?.aborted) return;
@@ -112,11 +153,13 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
       setStartup("failed");
     }
   }
+
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
     return () => controller.abort();
   }, []);
+
   useEffect(() => {
     if (!identity) return;
     const controller = new AbortController();
@@ -126,27 +169,48 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
       refreshing = true;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
       try {
-        const account = identitySchema.parse(await businessRequest("/me", "GET", undefined, signal));
-        const next = stateSchema.parse(await businessRequest("/state", "GET", undefined, signal));
+        const curRev = dataRef.current?.revision;
+        const curScope = getBusinessScopeHash();
+        const query =
+          curRev !== undefined && curScope
+            ? `?sinceRevision=${curRev}&scopeHash=${encodeURIComponent(curScope)}`
+            : "";
+        const raw = await businessRequest("/state" + query, "GET", undefined, signal);
         if (signal.aborted) return;
-        setBusinessIdentity(account); setIdentity(account);
-        configureBusinessClock(); acceptState(next); setError("");
+        if (raw === undefined) {
+          // 204 Not Modified: zero state updates, zero re-renders
+          setError("");
+          return;
+        }
+        const resolved = await resolveBusinessSyncEnvelope(raw, signal);
+        if (signal.aborted) return;
+        const account = identitySchema.parse(await businessRequest("/me", "GET", undefined, signal));
+        if (signal.aborted) return;
+        setBusinessIdentity(account);
+        setIdentity(account);
+        configureBusinessClock();
+        acceptState(resolved.state);
+        setError("");
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "业务服务连接失败");
       } finally {
         refreshing = false;
       }
     };
-    const timer = window.setInterval(refresh, 10000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    const timer = window.setInterval(refresh, 15000);
     window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       controller.abort();
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [identity?.accountId]);
+
   async function signIn(event: React.FormEvent) {
     event.preventDefault(); setBusy(true); setError("");
     try { await businessRequest("/session", "POST", { login, password, ...(portal ? { portal } : {}) }); await load(); }
@@ -168,17 +232,30 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
     <h1>登录 Crazy Talk</h1>
     <form onSubmit={signIn} className="stack">
       <label>账号<input autoComplete="username" value={login} onChange={e => setLogin(e.target.value)} required /></label>
-      <label>密码<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required /></label>
+      <label>密码<input type="password" autoComplete="current-password" value={password} onChange={e => e.target.value} required /></label>
       {error && <p role="alert">{error}</p>}<button disabled={busy}>{busy ? "登录中…" : "登录"}</button>
     </form>
   </main>;
+
   async function act(command: Command) {
     const result = await executeBusinessCommand(command, acceptState);
     acceptState(result.data);
-    return { ...result, undo: result.undoToken ? async () => {
-      const undone = await businessRequest("/undo", "POST", { token: result.undoToken });
-      acceptState(stateSchema.parse(undone.data));
-    } : undefined };
+    return {
+      ...result,
+      undo: result.undoToken
+        ? async () => {
+            const payload = {
+              token: result.undoToken,
+              ...(dataRef.current && getBusinessScopeHash()
+                ? { clientRevision: dataRef.current.revision, scopeHash: getBusinessScopeHash() }
+                : {}),
+            };
+            const undone = await businessRequest("/undo", "POST", payload);
+            const resolved = await resolveBusinessSyncEnvelope(undone);
+            acceptState(resolved.state);
+          }
+        : undefined,
+    };
   }
-  return <BusinessContext.Provider value={{ data, identity, act, acceptState }}>{error && <p role="alert">{error}</p>}{children}</BusinessContext.Provider>;
+  return <BusinessContext.Provider value={{ data, identity, payrollRevision, act, acceptState }}>{error && <p role="alert">{error}</p>}{children}</BusinessContext.Provider>;
 }

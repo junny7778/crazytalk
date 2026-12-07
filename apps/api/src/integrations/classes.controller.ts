@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Post,
+  Query,
   Req,
   ForbiddenException,
   BadRequestException,
@@ -10,7 +11,7 @@ import {
 import type { IncomingMessage } from "node:http";
 import { z } from "zod";
 import { requireIdentity } from "../auth";
-import { database, lockBusiness, readState, runBusinessTransaction, writeState } from "../store";
+import { database, lockBusiness, readState, readStateReadOnly, runBusinessTransaction, writeState } from "../store";
 import {
   canBusiness,
   scopeState,
@@ -50,25 +51,52 @@ function candidates(state: DemoState, identity: BusinessIdentity) {
 @Controller("classin-classes")
 export class ClassInClassesController {
   @Get()
-  async list(@Req() request: IncomingMessage) {
+  async list(
+    @Req() request: IncomingMessage,
+    @Query("studentId") studentIdFilter?: string,
+  ) {
     const identity = await requireIdentity(request);
-    const state = await readState();
+    const state = await readStateReadOnly();
     if (!canBusiness(state, identity, "lesson.view"))
       throw new ForbiddenException();
     const scoped = scopeState(state, identity);
-    const studentIds = scoped.students.map((s) => s.id);
-    const groups = await database.classInClass.findMany({
-      where: {
-        studentId: { in: studentIds },
-        teacherId: { in: scoped.teachers.map((t) => t.id) },
-      },
-    });
-    const mappings = await database.classInLesson.findMany({
-      where: {
-        lessonId: { in: scoped.lessons.map((l) => l.id) },
-        courseId: { not: null },
-      },
-    });
+    const filteredStudents = studentIdFilter
+      ? scoped.students.filter((s) => s.id === studentIdFilter)
+      : scoped.students;
+    if (studentIdFilter && !filteredStudents.length) {
+      return {
+        candidates: canBusiness(state, identity, "student.reschedule")
+          ? candidates(state, identity)
+          : [],
+        classes: [],
+      };
+    }
+    const studentIds = filteredStudents.map((s) => s.id);
+    const scopedTeacherIds = scoped.teachers.map((t) => t.id);
+    const filteredLessons = studentIdFilter
+      ? scoped.lessons.filter((l) => l.studentId === studentIdFilter)
+      : scoped.lessons;
+    const filteredLessonIds = filteredLessons.map((l) => l.id);
+
+    const [groups, mappings] = await Promise.all([
+      studentIds.length && scopedTeacherIds.length
+        ? database.classInClass.findMany({
+            where: {
+              studentId: { in: studentIds },
+              teacherId: { in: scopedTeacherIds },
+            },
+          })
+        : Promise.resolve([]),
+      filteredLessonIds.length
+        ? database.classInLesson.findMany({
+            where: {
+              lessonId: { in: filteredLessonIds },
+              courseId: { not: null },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
     const courseIds = [
       ...new Set(
         [
@@ -77,25 +105,59 @@ export class ClassInClassesController {
         ].filter((v): v is string => !!v),
       ),
     ];
-    const jobs = await database.classInJob.findMany({
-      where: { operation: { startsWith: "course." } },
-      orderBy: { createdAt: "desc" },
-    });
+
+    const jobs = courseIds.length
+      ? await database.classInJob.findMany({
+          where: { operation: { startsWith: "course." } },
+          orderBy: { createdAt: "desc" },
+        })
+      : [];
+
+    const studentById = new Map(state.students.map((s) => [s.id, s]));
+    const groupByCourseId = new Map<string, (typeof groups)[number]>();
+    for (const g of groups) {
+      if (g.courseId) groupByCourseId.set(g.courseId, g);
+    }
+    const mappingByLessonId = new Map(mappings.map((m) => [m.lessonId, m]));
+    const lessonsByCourseId = new Map<string, typeof filteredLessons>();
+    const firstMappingStudentUidByCourseId = new Map<string, string>();
+    for (const m of mappings) {
+      if (m.courseId && m.studentUid && !firstMappingStudentUidByCourseId.has(m.courseId)) {
+        firstMappingStudentUidByCourseId.set(m.courseId, m.studentUid);
+      }
+    }
+    for (const lesson of filteredLessons) {
+      const mapping = mappingByLessonId.get(lesson.id);
+      if (!mapping?.courseId) continue;
+      let list = lessonsByCourseId.get(mapping.courseId);
+      if (!list) {
+        list = [];
+        lessonsByCourseId.set(mapping.courseId, list);
+      }
+      list.push(lesson);
+    }
+    const jobsByCourseId = new Map<string, (typeof jobs)[number][]>();
+    const courseIdSet = new Set(courseIds);
+    for (const j of jobs) {
+      const cid = (j.payload as Record<string, unknown> | null)?.courseId;
+      if (typeof cid !== "string" || !courseIdSet.has(cid)) continue;
+      let list = jobsByCourseId.get(cid);
+      if (!list) {
+        list = [];
+        jobsByCourseId.set(cid, list);
+      }
+      list.push(j);
+    }
+
     return {
       candidates: canBusiness(state, identity, "student.reschedule")
         ? candidates(state, identity)
         : [],
       classes: courseIds.map((courseId) => {
-        const group = groups.find((g) => g.courseId === courseId);
-        const lessons = scoped.lessons.filter((l) =>
-          mappings.some((m) => m.courseId === courseId && m.lessonId === l.id),
-        );
+        const group = groupByCourseId.get(courseId);
+        const lessons = lessonsByCourseId.get(courseId) ?? [];
         const studentId = group?.studentId ?? lessons[0].studentId;
-        const jobsHere = jobs.filter(
-          (j) =>
-            z.object({ courseId: z.string() }).parse(j.payload).courseId ===
-            courseId,
-        );
+        const jobsHere = jobsByCourseId.get(courseId) ?? [];
         const completed = jobsHere.filter((j) => j.status === "completed");
         const lastOwner = completed.find((j) => j.operation === "course.owner");
         const ownerResult = lastOwner
@@ -112,7 +174,7 @@ export class ClassInClassesController {
         const legacyStudent = lastStudent
           ? z.object({ studentUid: z.string() }).parse(lastStudent.payload)
               .studentUid
-          : mappings.find((m) => m.courseId === courseId)?.studentUid;
+          : firstMappingStudentUidByCourseId.get(courseId);
         const legacyTeachers = [
           ...new Set(
             completed.flatMap((j) => {
@@ -134,8 +196,7 @@ export class ClassInClassesController {
           isLegacy: !group,
           teacherId: group?.teacherId ?? lessons[0].teacherId,
           name: group?.name ?? `历史班级 ${courseId}`,
-          owner:
-            state.students.find((s) => s.id === studentId)?.owner ?? "待分配",
+          owner: studentById.get(studentId)?.owner ?? "待分配",
           mainTeacherUid:
             group?.mainTeacherUid ??
             (ownerResult?.ownerMode === "headteacher"
@@ -148,15 +209,17 @@ export class ClassInClassesController {
             : (legacyStudent ?? "待核实"),
           teacherUids: group?.teacherUids ?? legacyTeachers,
           lessonCount: lessons.length,
-          lessons: lessons.map((l) => ({
-            id: l.id,
-            date: l.date,
-            time: l.time,
-            status: l.status,
-            classId: mappings.find((m) => m.lessonId === l.id)?.classId ?? "",
-            activityId:
-              mappings.find((m) => m.lessonId === l.id)?.activityId ?? "",
-          })),
+          lessons: lessons.map((l) => {
+            const m = mappingByLessonId.get(l.id);
+            return {
+              id: l.id,
+              date: l.date,
+              time: l.time,
+              status: l.status,
+              classId: m?.classId ?? "",
+              activityId: m?.activityId ?? "",
+            };
+          }),
           jobs: jobsHere.map((j) => ({
             id: j.id,
             operation: j.operation,
@@ -279,99 +342,219 @@ export class ClassInClassesController {
     });
   }
   @Get("logs")
-  async logs(@Req() request: IncomingMessage) { return this.jobs(request, true); }
+  async logs(
+    @Req() request: IncomingMessage,
+    @Query("page") pageRaw?: string,
+    @Query("pageSize") pageSizeRaw?: string,
+    @Query("lessonId") lessonId?: string,
+  ) {
+    return this.jobs(request, true, pageRaw, pageSizeRaw, lessonId);
+  }
 
   @Get("jobs")
-  async jobs(@Req() request: IncomingMessage, all = false) {
+  async jobs(
+    @Req() request: IncomingMessage,
+    all = false,
+    @Query("page") pageRaw?: string,
+    @Query("pageSize") pageSizeRaw?: string,
+    @Query("lessonId") lessonIdFilter?: string,
+  ) {
     const identity = await requireIdentity(request);
-    const state = await readState();
+    const state = await readStateReadOnly();
     if (!canBusiness(state, identity, all ? "lesson.view" : "sync.retry"))
       throw new ForbiddenException();
     const scoped = scopeState(state, identity);
-    const jobs = await database.classInJob.findMany({
-      where: all ? {} : { status: { in: ["failed", "blocked", "uncertain"] } },
-      orderBy: { createdAt: "desc" },
-    });
-    const records = await database.classInLesson.findMany({
-      where: { lessonId: { in: scoped.lessons.map((l) => l.id) } },
-    });
-    const groupIds = await database.classInClass.findMany({
-      where: {
-        studentId: { in: scoped.students.map((s) => s.id) },
-        teacherId: { in: scoped.teachers.map((t) => t.id) },
-      },
-    });
-    const visible = jobs.filter((job) =>
-      job.lessonId
-        ? scoped.lessons.some((l) => l.id === job.lessonId)
-        : scoped.students.some(
-            (s) =>
-              s.id ===
-              z.object({ studentId: z.string() }).parse(job.payload).studentId,
-          ) &&
-          (job.classLocalId
-            ? groupIds.some((g) => g.id === job.classLocalId)
-            : records.some(
-                (m) =>
-                  m.courseId ===
-                  z.object({ courseId: z.string() }).parse(job.payload)
-                    .courseId,
-              )),
+    const scopedLessonById = new Map(scoped.lessons.map((l) => [l.id, l]));
+    const scopedStudentIds = new Set(scoped.students.map((s) => s.id));
+    const scopedLessonIds = [...scopedLessonById.keys()];
+    const scopedTeacherIds = scoped.teachers.map((t) => t.id);
+
+    const [records, groupIds] = await Promise.all([
+      scopedLessonIds.length
+        ? database.classInLesson.findMany({
+            where: { lessonId: { in: scopedLessonIds } },
+          })
+        : Promise.resolve([]),
+      scopedStudentIds.size && scopedTeacherIds.length
+        ? database.classInClass.findMany({
+            where: {
+              studentId: { in: [...scopedStudentIds] },
+              teacherId: { in: scopedTeacherIds },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const recordByLessonId = new Map(records.map((r) => [r.lessonId, r]));
+    const recordCourseIds = new Set(
+      records.map((m) => m.courseId).filter((v): v is string => !!v),
     );
-    const notices = await database.classInWebhook.findMany({
-      where: all ? {} : { error: { not: null } },
-      orderBy: { receivedAt: "desc" },
-    });
-    return {
-      jobs: visible.map((job) => ({
-        id: job.id,
-        lessonId: job.lessonId ?? "",
-        createdAt: job.createdAt.toISOString(),
-        studentId: job.lessonId ? scoped.lessons.find(l => l.id === job.lessonId)?.studentId ?? "" : z.object({studentId:z.string()}).parse(job.payload).studentId,
-        attempts: job.attempts,
-        operation: job.operation,
-        status: job.status,
-        error: job.error ?? "",
-        step:
-          z.object({ classinStep: z.string().optional() }).parse(job.payload)
-            .classinStep ?? "",
-        courseId:
-          records.find((m) => m.lessonId === job.lessonId)?.courseId ??
-          groupIds.find((g) => g.id === job.classLocalId)?.courseId ??
-          z.object({ courseId: z.string().optional() }).parse(job.payload)
-            .courseId ??
-          "",
-      })),
-      notices: notices
-        .filter((row) => {
-          const payload = z
-            .object({
-              CourseId: z.coerce.string().optional(),
-              CourseID: z.coerce.string().optional(),
-            })
-            .parse(row.payload);
-          const courseId = payload.CourseId ?? payload.CourseID;
-          return (
-            identity.roleId === "admin" ||
-            records.some((m) => m.courseId === courseId) ||
-            groupIds.some((g) => g.courseId === courseId)
-          );
-        })
-        .map((row) => {
-          const payload = z
-            .object({
-              CourseId: z.coerce.string().optional(),
-              CourseID: z.coerce.string().optional(),
-              ClassID: z.coerce.string().optional(),
-            })
-            .parse(row.payload);
+    const groupById = new Map(groupIds.map((g) => [g.id, g]));
+    const groupCourseIds = new Set(
+      groupIds.map((g) => g.courseId).filter((v): v is string => !!v),
+    );
+
+    const isUnrestricted =
+      identity.roleId === "admin" ||
+      (scoped.students.length === state.students.length &&
+        scoped.teachers.length === state.teachers.length);
+
+    if (all) {
+      const page = Math.max(1, Number(pageRaw) || 1);
+      const pageSize = Math.min(200, Math.max(1, Number(pageSizeRaw) || 50));
+      const skip = (page - 1) * pageSize;
+
+      const scopedGroupIdList = groupIds.map((g) => g.id);
+      let jobWhere: Record<string, unknown>;
+      if (lessonIdFilter) {
+        if (!scopedLessonById.has(lessonIdFilter)) {
+          return { jobs: [], notices: [], page, pageSize, totalJobs: 0, totalNotices: 0 };
+        }
+        jobWhere = { lessonId: lessonIdFilter };
+      } else if (isUnrestricted) {
+        jobWhere = {};
+      } else {
+        const orClauses: Record<string, unknown>[] = [];
+        if (scopedLessonIds.length) orClauses.push({ lessonId: { in: scopedLessonIds } });
+        if (scopedGroupIdList.length) orClauses.push({ classLocalId: { in: scopedGroupIdList } });
+        if (!orClauses.length) {
+          return { jobs: [], notices: [], page, pageSize, totalJobs: 0, totalNotices: 0 };
+        }
+        jobWhere = { OR: orClauses };
+      }
+
+      const [totalJobs, jobs, totalNotices, notices] = await Promise.all([
+        database.classInJob.count({ where: jobWhere }),
+        database.classInJob.findMany({
+          where: jobWhere,
+          orderBy: { createdAt: "desc" },
+          skip,
+          take: pageSize,
+        }),
+        lessonIdFilter || !isUnrestricted
+          ? Promise.resolve(0)
+          : database.classInWebhook.count(),
+        lessonIdFilter
+          ? Promise.resolve([])
+          : database.classInWebhook.findMany({
+              orderBy: { receivedAt: "desc" },
+              skip: isUnrestricted ? skip : 0,
+              take: isUnrestricted ? pageSize : 200,
+            }),
+      ]);
+
+      const filteredNotices = notices.filter((row) => {
+        if (identity.roleId === "admin") return true;
+        const payload = row.payload as Record<string, unknown> | null;
+        const courseId = String(payload?.CourseId ?? payload?.CourseID ?? "");
+        return recordCourseIds.has(courseId) || groupCourseIds.has(courseId);
+      });
+
+      return {
+        page,
+        pageSize,
+        totalJobs,
+        totalNotices: isUnrestricted ? totalNotices : filteredNotices.length,
+        jobs: jobs.map((job) => {
+          const payloadObj = (job.payload as Record<string, unknown> | null) ?? {};
+          const payloadStudentId =
+            typeof payloadObj.studentId === "string" ? payloadObj.studentId : "";
+          const payloadStep =
+            typeof payloadObj.classinStep === "string" ? payloadObj.classinStep : "";
+          const payloadCourseId =
+            typeof payloadObj.courseId === "string" ? payloadObj.courseId : "";
+          return {
+            id: job.id,
+            lessonId: job.lessonId ?? "",
+            createdAt: job.createdAt.toISOString(),
+            studentId: job.lessonId
+              ? (scopedLessonById.get(job.lessonId)?.studentId ?? "")
+              : payloadStudentId,
+            attempts: job.attempts,
+            operation: job.operation,
+            status: job.status,
+            error: job.error ?? "",
+            step: payloadStep,
+            courseId:
+              (job.lessonId ? recordByLessonId.get(job.lessonId)?.courseId : undefined) ??
+              (job.classLocalId ? groupById.get(job.classLocalId)?.courseId : undefined) ??
+              payloadCourseId ??
+              "",
+          };
+        }),
+        notices: (isUnrestricted ? filteredNotices : filteredNotices.slice(skip, skip + pageSize)).map((row) => {
+          const payloadObj = (row.payload as Record<string, unknown> | null) ?? {};
           return {
             id: row.id,
             command: row.command,
             error: row.error ?? "",
             receivedAt: row.receivedAt.toISOString(),
-            courseId: payload.CourseId ?? payload.CourseID ?? "",
-            classId: payload.ClassID ?? "",
+            courseId: String(payloadObj.CourseId ?? payloadObj.CourseID ?? ""),
+            classId: String(payloadObj.ClassID ?? ""),
+          };
+        }),
+      };
+    }
+
+    const [jobs, notices] = await Promise.all([
+      database.classInJob.findMany({
+        where: { status: { in: ["failed", "blocked", "uncertain"] } },
+        orderBy: { createdAt: "desc" },
+      }),
+      database.classInWebhook.findMany({
+        where: { error: { not: null } },
+        orderBy: { receivedAt: "desc" },
+      }),
+    ]);
+
+    const visible = jobs.filter((job) => {
+      if (job.lessonId) return scopedLessonById.has(job.lessonId);
+      const payloadObj = (job.payload as Record<string, unknown> | null) ?? {};
+      const sid = typeof payloadObj.studentId === "string" ? payloadObj.studentId : "";
+      if (!scopedStudentIds.has(sid)) return false;
+      if (job.classLocalId) return groupById.has(job.classLocalId);
+      const cid = typeof payloadObj.courseId === "string" ? payloadObj.courseId : "";
+      return recordCourseIds.has(cid);
+    });
+
+    return {
+      jobs: visible.map((job) => {
+        const payloadObj = (job.payload as Record<string, unknown> | null) ?? {};
+        return {
+          id: job.id,
+          lessonId: job.lessonId ?? "",
+          createdAt: job.createdAt.toISOString(),
+          studentId: job.lessonId
+            ? (scopedLessonById.get(job.lessonId)?.studentId ?? "")
+            : String(payloadObj.studentId ?? ""),
+          attempts: job.attempts,
+          operation: job.operation,
+          status: job.status,
+          error: job.error ?? "",
+          step: typeof payloadObj.classinStep === "string" ? payloadObj.classinStep : "",
+          courseId:
+            (job.lessonId ? recordByLessonId.get(job.lessonId)?.courseId : undefined) ??
+            (job.classLocalId ? groupById.get(job.classLocalId)?.courseId : undefined) ??
+            (typeof payloadObj.courseId === "string" ? payloadObj.courseId : "") ??
+            "",
+        };
+      }),
+      notices: notices
+        .filter((row) => {
+          if (identity.roleId === "admin") return true;
+          const payloadObj = (row.payload as Record<string, unknown> | null) ?? {};
+          const courseId = String(payloadObj.CourseId ?? payloadObj.CourseID ?? "");
+          return recordCourseIds.has(courseId) || groupCourseIds.has(courseId);
+        })
+        .map((row) => {
+          const payloadObj = (row.payload as Record<string, unknown> | null) ?? {};
+          return {
+            id: row.id,
+            command: row.command,
+            error: row.error ?? "",
+            receivedAt: row.receivedAt.toISOString(),
+            courseId: String(payloadObj.CourseId ?? payloadObj.CourseID ?? ""),
+            classId: String(payloadObj.ClassID ?? ""),
           };
         }),
     };

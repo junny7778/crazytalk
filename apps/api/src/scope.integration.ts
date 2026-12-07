@@ -15,7 +15,8 @@ export async function verifyScopedScheduling(
   const read = async (headers = admin): Promise<DemoState> => {
     const response = await fetch(origin + "/api/state", { headers });
     assert.equal(response.status, 200);
-    return response.json();
+    const raw = await response.json();
+    return raw.data ?? raw;
   };
   const send = async (command: unknown, headers = admin) => {
     const response = await fetch(origin + "/api/commands", {

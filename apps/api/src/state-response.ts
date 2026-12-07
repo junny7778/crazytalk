@@ -1,0 +1,518 @@
+import { createHash } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { gzipSync } from "node:zlib";
+import {
+  canBusiness,
+  scopeState,
+  type BusinessIdentity,
+} from "../../../packages/shared/src/access";
+import { studentInScope } from "../../../packages/shared/src/organization";
+import type { DemoState } from "../../../packages/shared/src/model";
+import {
+  mergeCollectionDeltas,
+  type CollectionDelta,
+  type StateCollectionKey,
+  type StateDelta,
+} from "../../../packages/shared/src/stateDelta";
+import {
+  getRevisionDeltasSince,
+  type CollectionKey,
+  type SnapshotView,
+  type StateChangelogEntry,
+} from "./store";
+
+type FullCacheEntry = {
+  rawJson: string;
+  gz: Buffer;
+  scopeHash: string;
+  payrollRevision: number;
+  revision: number;
+};
+
+const MAX_FULL_STATE_CACHE = 40;
+const fullStateCache = new Map<string, FullCacheEntry>();
+
+function getCachedFullState(cacheKey: string): FullCacheEntry | undefined {
+  const existing = fullStateCache.get(cacheKey);
+  if (!existing) return undefined;
+  fullStateCache.delete(cacheKey);
+  fullStateCache.set(cacheKey, existing);
+  return existing;
+}
+
+function setCachedFullState(cacheKey: string, entry: FullCacheEntry) {
+  if (fullStateCache.size >= MAX_FULL_STATE_CACHE) {
+    const oldest = fullStateCache.keys().next().value;
+    if (oldest !== undefined) fullStateCache.delete(oldest);
+  }
+  fullStateCache.set(cacheKey, entry);
+}
+
+/**
+ * Computes a short deterministic hash capturing everything that determines
+ * how `scopeState` projects state for `identity` at `language`.
+ */
+export function computeScopeHash(
+  state: DemoState,
+  identity: BusinessIdentity,
+  language: "zh" | "en",
+): string {
+  const account = state.accounts.find(
+    (item) => item.id === identity.accountId && item.enabled,
+  );
+  const role = state.roles.find((r) => r.id === identity.roleId);
+  const material = JSON.stringify({
+    accountId: identity.accountId,
+    roleId: identity.roleId,
+    teacherId: identity.teacherId ?? "",
+    language,
+    scope: account?.scope ?? "",
+    team: account?.team ?? "",
+    group: account?.group ?? "",
+    enabled: account?.enabled ?? false,
+    permissions: role?.permissions ?? [],
+  });
+  return createHash("sha256").update(material).digest("hex").slice(0, 16);
+}
+
+export function sendJsonOrPreGzipped(
+  req: IncomingMessage,
+  res: ServerResponse,
+  status: number,
+  cacheEntry: FullCacheEntry,
+) {
+  const acceptEncoding = String(req.headers["accept-encoding"] || "");
+  res.statusCode = status;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Vary", "Accept-Encoding");
+  if (/\bgzip\b/i.test(acceptEncoding)) {
+    res.setHeader("Content-Encoding", "gzip");
+    res.setHeader("Content-Length", String(cacheEntry.gz.length));
+    res.end(cacheEntry.gz);
+  } else {
+    res.setHeader("Content-Length", String(Buffer.byteLength(cacheEntry.rawJson)));
+    res.end(cacheEntry.rawJson);
+  }
+}
+
+export function getOrBuildScopedFullCache(
+  snapshot: SnapshotView,
+  identity: BusinessIdentity,
+  language: "zh" | "en",
+  scopeHash: string,
+): FullCacheEntry {
+  const cacheKey = `${snapshot.fingerprint}:${snapshot.revision}:${scopeHash}`;
+  const cached = getCachedFullState(cacheKey);
+  if (cached) return cached;
+
+  const scoped = scopeState(snapshot.state, identity);
+  scoped.language = language;
+  const envelope = {
+    mode: "full" as const,
+    scopeHash,
+    payrollRevision: snapshot.payrollRevision,
+    data: scoped,
+  };
+  const rawJson = JSON.stringify(envelope);
+  const gz = gzipSync(Buffer.from(rawJson), { level: 6 });
+  const entry: FullCacheEntry = {
+    rawJson,
+    gz,
+    scopeHash,
+    payrollRevision: snapshot.payrollRevision,
+    revision: snapshot.revision,
+  };
+  setCachedFullState(cacheKey, entry);
+  return entry;
+}
+
+const RESTRICTED_FALLBACK_COLLECTIONS = new Set<CollectionKey>([
+  "students",
+  "teachers",
+  "orders",
+  "lessons",
+  "credits",
+  "payroll",
+  "classInAccounts",
+  "slotLocks",
+  "payTerms",
+  "settlements",
+  "trainingCourses",
+  "accounts",
+  "roles",
+]);
+
+function normalizeAdminOrderRow(row: unknown): unknown {
+  const order = row as DemoState["orders"] extends (infer U)[] | undefined ? U : never;
+  return {
+    ...order,
+    memberCount: order.studentIds.length,
+  };
+}
+
+function normalizeAdminTeacherRow(row: unknown): unknown {
+  const teacher = row as DemoState["teachers"][number];
+  if (!teacher.offboarding) return teacher;
+  const notices = teacher.offboarding.studentNotices ?? [];
+  return {
+    ...teacher,
+    offboarding: {
+      ...teacher.offboarding,
+      totalNoticeCount: notices.length,
+      notifiedNoticeCount: notices.filter((n) => n.notified).length,
+      studentNotices: notices,
+    },
+  };
+}
+
+function filterDeltaCollectionForAdmin(
+  key: StateCollectionKey,
+  diff: CollectionDelta,
+): CollectionDelta {
+  if (key === "orders") {
+    return {
+      prepended: diff.prepended.map(normalizeAdminOrderRow),
+      appended: diff.appended.map(normalizeAdminOrderRow),
+      updated: diff.updated.map(normalizeAdminOrderRow),
+      removedIds: diff.removedIds,
+    };
+  }
+  if (key === "teachers") {
+    return {
+      prepended: diff.prepended.map(normalizeAdminTeacherRow),
+      appended: diff.appended.map(normalizeAdminTeacherRow),
+      updated: diff.updated.map(normalizeAdminTeacherRow),
+      removedIds: diff.removedIds,
+    };
+  }
+  return diff;
+}
+
+export function tryBuildScopedDelta(
+  state: DemoState,
+  identity: BusinessIdentity,
+  entries: StateChangelogEntry[],
+  language: "zh" | "en",
+  scopeHash: string,
+  payrollRevision: number,
+  sinceRevision: number,
+): StateDelta | null {
+  if (!entries.length) return null;
+  if (entries.some((e) => e.scopeAffecting)) return null;
+
+  const account = state.accounts.find(
+    (item) => item.id === identity.accountId && item.enabled,
+  );
+  if (!account || account.roleId !== identity.roleId) return null;
+
+  const isAdminFullAccess =
+    identity.roleId === "admin" &&
+    !identity.teacherId &&
+    account.scope === "全部" &&
+    canBusiness(state, identity, "student.edit") &&
+    canBusiness(state, identity, "payroll.view") &&
+    canBusiness(state, identity, "field.pay_amount");
+
+  const mergedSettingsPatch: Record<string, unknown> = {};
+  const byKey = new Map<StateCollectionKey, CollectionDelta[]>();
+
+  for (const entry of entries) {
+    for (const [k, v] of Object.entries(entry.settingsPatch)) {
+      if (
+        !isAdminFullAccess &&
+        [
+          "halfMonthPayroll",
+          "payRuleChanges",
+          "lessonPayBasis",
+          "officePayRates",
+          "officeRateHistory",
+        ].includes(k)
+      ) {
+        return null;
+      }
+      mergedSettingsPatch[k] = v;
+    }
+    for (const [k, diff] of Object.entries(entry.collections)) {
+      if (!diff) continue;
+      if (diff.reordered) return null;
+      const ck = k as CollectionKey;
+      if (!isAdminFullAccess && RESTRICTED_FALLBACK_COLLECTIONS.has(ck)) {
+        return null;
+      }
+      let list = byKey.get(ck);
+      if (!list) {
+        list = [];
+        byKey.set(ck, list);
+      }
+      list.push({
+        prepended: diff.prepended,
+        appended: diff.appended,
+        updated: diff.updated,
+        removedIds: diff.removedIds,
+      });
+    }
+  }
+
+  let scopedCollections: Record<string, CollectionDelta> = {};
+  if (isAdminFullAccess) {
+    for (const [ck, diffs] of byKey.entries()) {
+      const merged = mergeCollectionDeltas(ck, diffs);
+      if (!merged) continue;
+      scopedCollections[ck] = filterDeltaCollectionForAdmin(ck, merged);
+    }
+  } else {
+    const teacherId = identity.teacherId;
+    const teacherStudentIds = teacherId
+      ? new Set(
+          state.lessons
+            .filter((l) => l.teacherId === teacherId)
+            .map((l) => l.studentId),
+        )
+      : undefined;
+    const studentIds = new Set(
+      state.students
+        .filter((s) =>
+          teacherId
+            ? s.teacherId === teacherId || teacherStudentIds!.has(s.id)
+            : studentInScope(state, s, account.scope, account),
+        )
+        .map((s) => s.id),
+    );
+    const teacherIds = new Set(
+      state.teachers
+        .filter((t) =>
+          teacherId
+            ? t.id === teacherId
+            : identity.roleId !== "tm" || t.tmAccountId === account.id,
+        )
+        .map((t) => t.id),
+    );
+    const lessonIds = new Set(
+      state.lessons
+        .filter((l) => studentIds.has(l.studentId) && teacherIds.has(l.teacherId))
+        .map((l) => l.id),
+    );
+    const canAudit = canBusiness(state, identity, "audit.view");
+
+    const filterRow = (ck: StateCollectionKey, raw: unknown): unknown | null => {
+      const row = raw as Record<string, unknown>;
+      switch (ck) {
+        case "feedback": {
+          if (
+            !studentIds.has(String(row.studentId)) ||
+            (teacherId && row.status !== "已完成") ||
+            (!teacherIds.has(String(row.teacherId)) &&
+              !(!teacherId && identity.roleId !== "tm" && !row.teacherId))
+          ) {
+            return null;
+          }
+          if (!teacherId) return raw;
+          return {
+            ...row,
+            owner: "",
+            processNote: "",
+            customerProgress: "",
+            customerResult: "",
+            jointVerdict: "",
+            tmResult: "",
+            tmDate: "",
+            tmNote: "",
+            screenshots: [],
+            followUps: [],
+          };
+        }
+        case "events":
+          return (
+            teacherId
+              ? row.teacherId === teacherId
+              : row.studentId
+                ? studentIds.has(String(row.studentId))
+                : canAudit
+          )
+            ? raw
+            : null;
+        case "reports":
+          return lessonIds.has(String(row.lessonId)) ? raw : null;
+        case "tasks":
+          return !teacherId && studentIds.has(String(row.studentId)) ? raw : null;
+        case "referrals":
+          return !teacherId &&
+            studentIds.has(String(row.studentId)) &&
+            studentIds.has(String(row.referrerStudentId))
+            ? raw
+            : null;
+        case "actions":
+        case "leaves":
+        case "teacherMessages":
+        case "trainingAttempts":
+          return (teacherId ? row.teacherId === teacherId : teacherIds.has(String(row.teacherId)))
+            ? raw
+            : null;
+        case "teacherCheckIns": {
+          const alerts = Array.isArray(row.alertRecipientIds) ? row.alertRecipientIds : [];
+          return (
+            teacherId
+              ? row.teacherId === teacherId
+              : teacherIds.has(String(row.teacherId)) || alerts.includes(identity.accountId)
+          )
+            ? raw
+            : null;
+        }
+        case "announcements": {
+          if (!teacherId) return raw;
+          const expiresAt = typeof row.expiresAt === "string" ? row.expiresAt : "";
+          const todayBeijing = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+          return row.active && (!expiresAt || expiresAt >= todayBeijing) ? raw : null;
+        }
+        case "studentFeedbacks":
+          return (
+            teacherId ? row.teacherId === teacherId : studentIds.has(String(row.studentId))
+          )
+            ? raw
+            : null;
+        default:
+          return raw;
+      }
+    };
+
+    for (const [ck, diffs] of byKey.entries()) {
+      const merged = mergeCollectionDeltas(ck, diffs);
+      if (!merged) continue;
+      // For restricted views, if an updated item's visibility could have changed, fall back safely if needed;
+      // filterRow keeps exact visible subset.
+      const prepended = merged.prepended
+        .map((r) => filterRow(ck, r))
+        .filter((r): r is unknown => r !== null);
+      const appended = merged.appended
+        .map((r) => filterRow(ck, r))
+        .filter((r): r is unknown => r !== null);
+      const updated = merged.updated
+        .map((r) => filterRow(ck, r))
+        .filter((r): r is unknown => r !== null);
+      if (prepended.length || appended.length || updated.length || merged.removedIds.length) {
+        scopedCollections[ck] = {
+          prepended,
+          appended,
+          updated,
+          removedIds: merged.removedIds,
+        };
+      }
+    }
+  }
+
+  return {
+    mode: "delta",
+    baseRevision: sinceRevision,
+    revision: state.revision,
+    payrollRevision,
+    scopeHash,
+    language,
+    ...(Object.keys(mergedSettingsPatch).length
+      ? { settingsPatch: mergedSettingsPatch }
+      : {}),
+    collections: scopedCollections,
+  };
+}
+
+export function buildScopedSyncResult(
+  snapshot: SnapshotView,
+  identity: BusinessIdentity,
+  language: "zh" | "en",
+  opts: { sinceRevision?: number; scopeHash?: string },
+) {
+  // Validate active account/role first (same checks as scopeState)
+  const account = snapshot.state.accounts.find(
+    (item) => item.id === identity.accountId && item.enabled,
+  );
+  if (!account || account.roleId !== identity.roleId) {
+    throw new Error("账号已停用或权限已变化");
+  }
+  if (
+    identity.roleId === "teacher" &&
+    (!identity.teacherId ||
+      !snapshot.state.teachers.some((item) => item.id === identity.teacherId))
+  ) {
+    throw new Error("老师登录账号尚未关联档案");
+  }
+
+  const scopeHash = computeScopeHash(snapshot.state, identity, language);
+  if (
+    opts.sinceRevision !== undefined &&
+    opts.scopeHash === scopeHash
+  ) {
+    if (opts.sinceRevision === snapshot.revision) {
+      return {
+        kind: "not-modified" as const,
+        scopeHash,
+        payrollRevision: snapshot.payrollRevision,
+      };
+    }
+    const entries = getRevisionDeltasSince(opts.sinceRevision);
+    if (entries) {
+      const delta = tryBuildScopedDelta(
+        snapshot.state,
+        identity,
+        entries,
+        language,
+        scopeHash,
+        snapshot.payrollRevision,
+        opts.sinceRevision,
+      );
+      if (delta) {
+        return { kind: "delta" as const, delta };
+      }
+    }
+  }
+
+  return {
+    kind: "full" as const,
+    cacheEntry: getOrBuildScopedFullCache(snapshot, identity, language, scopeHash),
+  };
+}
+
+export function buildSyncPayloadFromSnapshot(
+  snapshot: SnapshotView,
+  identity: BusinessIdentity,
+  language: "zh" | "en",
+  opts: { clientRevision?: number; clientScopeHash?: string },
+) {
+  const scopeHash = computeScopeHash(snapshot.state, identity, language);
+  if (
+    opts.clientRevision !== undefined &&
+    opts.clientScopeHash === scopeHash
+  ) {
+    const entries = getRevisionDeltasSince(opts.clientRevision);
+    if (entries) {
+      if (entries.length === 0) {
+        const delta: StateDelta = {
+          mode: "delta",
+          baseRevision: opts.clientRevision,
+          revision: snapshot.revision,
+          payrollRevision: snapshot.payrollRevision,
+          scopeHash,
+          language,
+          collections: {},
+        };
+        return delta;
+      }
+      const delta = tryBuildScopedDelta(
+        snapshot.state,
+        identity,
+        entries,
+        language,
+        scopeHash,
+        snapshot.payrollRevision,
+        opts.clientRevision,
+      );
+      if (delta) return delta;
+    }
+  }
+  const scoped = scopeState(snapshot.state, identity);
+  scoped.language = language;
+  return {
+    mode: "full" as const,
+    scopeHash,
+    payrollRevision: snapshot.payrollRevision,
+    data: scoped,
+  };
+}

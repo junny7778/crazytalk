@@ -1,5 +1,9 @@
 import { creditTypeLabel } from "./creditLabels";
-import type { DemoState } from "@crazytalk/shared";
+import {
+  visitScreenshots,
+  type DemoState,
+  type FeedbackScreenshot,
+} from "@crazytalk/shared";
 
 export type StudentRecordTarget =
   | { kind: "credit" | "referral" | "event" | "task"; id: string }
@@ -13,6 +17,9 @@ export type StudentActivity = {
   content: string;
   person: string;
   status?: string;
+  visitStage?: string;
+  visitStars?: number;
+  screenshots?: FeedbackScreenshot[];
   target:
     | StudentRecordTarget
     | { kind: "feedback"; id: string }
@@ -74,6 +81,7 @@ export function studentActivities(
       content: item.content || item.categories.join("、") || "查看反馈",
       person: item.owner ? `负责教务 ${item.owner}` : "",
       status: item.status,
+      ...(item.screenshots.length ? { screenshots: item.screenshots } : {}),
       target: { kind: "feedback", id: item.id },
     });
   for (const item of referrals) {
@@ -192,14 +200,20 @@ export function studentActivities(
               : event.relatedType === "feedback"
                 ? "反馈"
                 : "其他";
+    const screenshots =
+      event.type === "回访" ? visitScreenshots(event.visit) : [];
+    const visit = event.type === "回访" ? event.visit : undefined;
     items.push({
       id: `event-${event.id}`,
       date: event.date,
       recordedAt: event.recordedAt,
       type,
       title: event.type === "在读" ? "办理复课" : event.type,
-      content: event.content,
+      content: visit?.text || event.content,
       person: event.operator,
+      ...(visit?.stage ? { visitStage: visit.stage } : {}),
+      ...(visit?.stars !== undefined ? { visitStars: visit.stars } : {}),
+      ...(screenshots.length ? { screenshots } : {}),
       target:
         event.relatedType === "feedback" && event.relatedId
           ? { kind: "feedback", id: event.relatedId }

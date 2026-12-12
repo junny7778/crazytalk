@@ -1,12 +1,10 @@
-import { useState, type ChangeEvent } from "react";
-import { Plus, Send, Trash2, Upload } from "lucide-react";
-import { businessHeaders, businessMode, useDemo } from "@crazytalk/shared/react";
+import { useState } from "react";
+import { Plus, Send, Trash2 } from "lucide-react";
+import { useDemo } from "@crazytalk/shared/react";
 import type {
   Announcement,
   TeacherMessage,
   TrainingCourse,
-  TrainingMaterial,
-  TrainingQuestion,
 } from "@crazytalk/shared";
 import {
   Badge,
@@ -19,6 +17,10 @@ import {
   useToast,
 } from "@crazytalk/ui";
 import { useBusinessAction } from "../pages/operations/common";
+import {
+  TrainingCourseModal,
+  type TrainingCourseDraft,
+} from "./TrainingCourseModal";
 
 export function TeacherCommunicationsPanel() {
   const { data, accountId } = useDemo();
@@ -313,24 +315,12 @@ export function TeacherCommunicationsPanel() {
 
 export function TrainingKitManagerPanel() {
   const { data } = useDemo();
-  const run = useBusinessAction();
-  const toast = useToast();
 
   const courses = data.trainingCourses ?? [];
   const attempts = data.trainingAttempts ?? [];
   const activeTeachers = data.teachers.filter((t) => t.status === "在职");
 
-  const [editing, setEditing] = useState<{
-    id?: string;
-    title: string;
-    summary: string;
-    required: boolean;
-    passScore: number;
-    active: boolean;
-    materials: TrainingMaterial[];
-    questions: TrainingQuestion[];
-  } | null>(null);
-  const [uploadingFile, setUploadingFile] = useState(false);
+  const [editing, setEditing] = useState<TrainingCourseDraft | null>(null);
 
   function openNewCourse() {
     setEditing({
@@ -340,15 +330,7 @@ export function TrainingKitManagerPanel() {
       passScore: 80,
       active: true,
       materials: [],
-      questions: [
-        {
-          id: `q-${Date.now()}`,
-          prompt: "",
-          options: ["选项 A", "选项 B"],
-          answerIndices: [0],
-          multi: false,
-        },
-      ],
+      questions: [],
     });
   }
 
@@ -365,103 +347,11 @@ export function TrainingKitManagerPanel() {
     });
   }
 
-  async function handleUploadMaterial(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file || !editing) return;
-    const isPdf = file.type === "application/pdf";
-    const isVideo = file.type.startsWith("video/");
-    const kind: TrainingMaterial["kind"] = isPdf
-      ? "pdf"
-      : isVideo
-        ? "video"
-        : "doc";
-    if (businessMode()) {
-      setUploadingFile(true);
-      try {
-        const res = await fetch("/api/files/raw", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            ...businessHeaders(),
-            "Content-Type": file.type || "application/pdf",
-          },
-          body: file,
-        });
-        if (!res.ok) throw new Error("附件上传失败");
-        const { url } = (await res.json()) as { url: string };
-        setEditing((curr) =>
-          curr
-            ? {
-                ...curr,
-                materials: [
-                  ...curr.materials,
-                  {
-                    id: `mat-${Date.now()}`,
-                    kind,
-                    title: file.name,
-                    url,
-                    sizeText: `${Math.max(1, Math.round(file.size / 1024))} KB`,
-                  },
-                ],
-              }
-            : curr,
-        );
-      } catch (cause) {
-        toast(cause instanceof Error ? cause.message : "上传失败");
-      } finally {
-        setUploadingFile(false);
-      }
-      return;
-    }
-
-    setEditing((curr) =>
-      curr
-        ? {
-            ...curr,
-            materials: [
-              ...curr.materials,
-              {
-                id: `mat-${Date.now()}`,
-                kind,
-                title: file.name,
-                url: `#demo-${file.name}`,
-                sizeText: `${Math.max(1, Math.round(file.size / 1024))} KB`,
-              },
-            ],
-          }
-        : curr,
-    );
-  }
-
-  async function saveCourse() {
-    if (!editing || !editing.title.trim()) return;
-    await run(
-      {
-        type: "trainingCourse.save",
-        course: {
-          ...(editing.id ? { id: editing.id } : {}),
-          title: editing.title.trim(),
-          summary: editing.summary.trim(),
-          required: editing.required,
-          passScore: Number(editing.passScore) || 80,
-          active: editing.active,
-          materials: editing.materials,
-          questions: editing.questions.filter((q) => q.prompt.trim()),
-        },
-      },
-      () => {
-        setEditing(null);
-        toast("培训课程已保存");
-      },
-    );
-  }
-
   return (
     <div className="stack">
       <Panel
         title="Training Kit 课程与测验管理"
-        description="支持上传 PDF/视频教材并配置在线考核题目，老师通过必修测验后系统自动同步培训完成状态。"
+        description="支持上传 PDF（≤ 30 MB）或 MP4 / WebM 视频（≤ 500 MB）教材，并分步配置单选与多选在线考核题目，老师通过必修测验后系统自动同步培训完成状态。"
         action={
           <Button variant="primary" size="sm" onClick={openNewCourse}>
             <Plus size={15} />
@@ -470,40 +360,84 @@ export function TrainingKitManagerPanel() {
         }
       >
         {courses.length ? (
-          <div className="stack">
+          <div className="tkm-course-grid">
             {courses.map((course) => {
               const passedTeachers = new Set(
                 attempts
                   .filter((a) => a.courseId === course.id && a.passed)
                   .map((a) => a.teacherId),
               );
+              const passPct = activeTeachers.length
+                ? Math.min(
+                    100,
+                    Math.round(
+                      (passedTeachers.size / activeTeachers.length) * 100,
+                    ),
+                  )
+                : 0;
               return (
-                <div key={course.id} className="inset row between wrap">
-                  <div className="stack-sm" style={{ flex: 1, minWidth: 260 }}>
-                    <div className="row" style={{ gap: 8 }}>
-                      <strong>{course.title}</strong>
-                      <Badge tone={course.required ? "warning" : "neutral"}>
-                        {course.required ? "必修" : "选修"}
-                      </Badge>
-                      <Badge tone={course.active ? "success" : "neutral"}>
-                        {course.active ? "已上线" : "已下线"}
-                      </Badge>
-                    </div>
-                    <p className="muted">{course.summary}</p>
-                    <small className="muted">
-                      资料 {course.materials.length} 份 · 测验{" "}
-                      {course.questions.length} 题（及格 {course.passScore} 分）·
-                      已通过 {passedTeachers.size}/{activeTeachers.length} 位在职老师
-                    </small>
+                <article key={course.id} className="tkm-course-card">
+                  <div className="tkm-course-badges">
+                    <Badge tone={course.required ? "warning" : "neutral"}>
+                      {course.required ? "必修" : "选修"}
+                    </Badge>
+                    <Badge tone={course.active ? "success" : "neutral"}>
+                      {course.active ? "已上线" : "已下线"}
+                    </Badge>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => openEditCourse(course)}
-                  >
-                    编辑课程与题库
-                  </Button>
-                </div>
+
+                  <div className="tkm-course-body">
+                    <h4 className="tkm-course-title">{course.title}</h4>
+                    <p className="tkm-course-summary">
+                      {course.summary || "暂无课程简介"}
+                    </p>
+                  </div>
+
+                  <div className="tkm-course-metrics">
+                    <div className="tkm-course-metric">
+                      <span>学习资料</span>
+                      <strong>{course.materials.length} 份</strong>
+                    </div>
+                    <div className="tkm-course-metric">
+                      <span>测验题目</span>
+                      <strong>{course.questions.length} 题</strong>
+                    </div>
+                    <div className="tkm-course-metric">
+                      <span>及格分数</span>
+                      <strong>{course.passScore} 分</strong>
+                    </div>
+                  </div>
+
+                  <div className="tkm-course-progress">
+                    <div className="tkm-course-progress-head">
+                      <span>在职老师通过</span>
+                      <strong>
+                        {passedTeachers.size} / {activeTeachers.length} 人
+                      </strong>
+                    </div>
+                    <div className="tkm-course-progress-track">
+                      <div
+                        className={`tkm-course-progress-fill ${passPct === 100 && activeTeachers.length > 0 ? "is-complete" : ""}`}
+                        style={{ width: `${passPct}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="tkm-course-footer">
+                    <span className="tkm-course-updated">
+                      {course.updatedAt
+                        ? `更新于 ${course.updatedAt.slice(0, 10)}`
+                        : ""}
+                    </span>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => openEditCourse(course)}
+                    >
+                      编辑课程与题库
+                    </Button>
+                  </div>
+                </article>
               );
             })}
           </div>
@@ -515,187 +449,11 @@ export function TrainingKitManagerPanel() {
         )}
       </Panel>
 
-      <Modal
-        open={Boolean(editing)}
+      <TrainingCourseModal
+        draft={editing}
         onClose={() => setEditing(null)}
-        title={editing?.id ? "编辑培训课程" : "新增培训课程"}
-        width={640}
-        footer={
-          <>
-            <Button onClick={() => setEditing(null)}>取消</Button>
-            <Button
-              variant="primary"
-              disabled={!editing?.title.trim() || uploadingFile}
-              onClick={saveCourse}
-            >
-              保存培训课程
-            </Button>
-          </>
-        }
-      >
-        {editing ? (
-          <div className="stack">
-            <Field label="课程名称" required>
-              <input
-                value={editing.title}
-                onChange={(e) =>
-                  setEditing({ ...editing, title: e.target.value })
-                }
-              />
-            </Field>
-            <Field label="课程简介">
-              <textarea
-                value={editing.summary}
-                onChange={(e) =>
-                  setEditing({ ...editing, summary: e.target.value })
-                }
-              />
-            </Field>
-            <div className="form-grid">
-              <Field label="课程类型">
-                <Select
-                  aria-label="课程类型"
-                  value={editing.required ? "required" : "optional"}
-                  onValueChange={(v) =>
-                    setEditing({ ...editing, required: v === "required" })
-                  }
-                >
-                  <option value="required">必修</option>
-                  <option value="optional">选修</option>
-                </Select>
-              </Field>
-              <Field label="及格分数（0–100）">
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={editing.passScore}
-                  onChange={(e) =>
-                    setEditing({
-                      ...editing,
-                      passScore: Number(e.target.value),
-                    })
-                  }
-                />
-              </Field>
-            </div>
-
-            <div className="inset stack-sm">
-              <div className="row between">
-                <strong>学习资料（{editing.materials.length}）</strong>
-                <label className="button ghost" style={{ cursor: "pointer" }}>
-                  <Upload size={14} />
-                  <span>{uploadingFile ? "上传中…" : "上传 PDF / 视频"}</span>
-                  <input
-                    type="file"
-                    accept="application/pdf,video/mp4,video/webm,image/*"
-                    style={{ display: "none" }}
-                    onChange={handleUploadMaterial}
-                  />
-                </label>
-              </div>
-              {editing.materials.map((mat) => (
-                <div key={mat.id} className="row between">
-                  <span>
-                    {mat.title} ({mat.kind.toUpperCase()})
-                  </span>
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() =>
-                      setEditing({
-                        ...editing,
-                        materials: editing.materials.filter(
-                          (m) => m.id !== mat.id,
-                        ),
-                      })
-                    }
-                  >
-                    移除
-                  </Button>
-                </div>
-              ))}
-            </div>
-
-            <div className="inset stack-sm">
-              <div className="row between">
-                <strong>测验题目（{editing.questions.length}）</strong>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() =>
-                    setEditing({
-                      ...editing,
-                      questions: [
-                        ...editing.questions,
-                        {
-                          id: `q-${Date.now()}`,
-                          prompt: "",
-                          options: ["选项 A", "选项 B"],
-                          answerIndices: [0],
-                          multi: false,
-                        },
-                      ],
-                    })
-                  }
-                >
-                  <Plus size={14} />
-                  添加题目
-                </Button>
-              </div>
-              {editing.questions.map((q, qIndex) => (
-                <div key={q.id} className="stack-sm">
-                  <Field label={`第 ${qIndex + 1} 题题干`}>
-                    <input
-                      value={q.prompt}
-                      onChange={(e) => {
-                        const next = [...editing.questions];
-                        next[qIndex] = { ...q, prompt: e.target.value };
-                        setEditing({ ...editing, questions: next });
-                      }}
-                    />
-                  </Field>
-                  <div className="form-grid">
-                    <Field label="选项（用 | 分隔）">
-                      <input
-                        value={q.options.join(" | ")}
-                        onChange={(e) => {
-                          const opts = e.target.value
-                            .split("|")
-                            .map((s) => s.trim())
-                            .filter(Boolean);
-                          const next = [...editing.questions];
-                          next[qIndex] = {
-                            ...q,
-                            options: opts.length >= 2 ? opts : ["选项 A", "选项 B"],
-                          };
-                          setEditing({ ...editing, questions: next });
-                        }}
-                      />
-                    </Field>
-                    <Field label="正确答案（0 起序号）">
-                      <input
-                        type="number"
-                        min={0}
-                        max={Math.max(0, q.options.length - 1)}
-                        value={q.answerIndices[0] ?? 0}
-                        onChange={(e) => {
-                          const next = [...editing.questions];
-                          next[qIndex] = {
-                            ...q,
-                            answerIndices: [Number(e.target.value) || 0],
-                          };
-                          setEditing({ ...editing, questions: next });
-                        }}
-                      />
-                    </Field>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-      </Modal>
+        onSaved={() => setEditing(null)}
+      />
     </div>
   );
 }

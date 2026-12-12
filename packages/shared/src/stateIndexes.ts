@@ -27,6 +27,7 @@ export type StateIndexes = {
   reportsByStudentId: Map<string, Report[]>;
   feedbackByStudentId: Map<string, Feedback[]>;
   feedbackByTeacherId: Map<string, Feedback[]>;
+  feedbackByLessonId: Map<string, Feedback[]>;
   catalogById: Map<string, CatalogEntry>;
 };
 
@@ -59,7 +60,12 @@ const reportMapCache = new WeakMap<
 >();
 const feedbackMapCache = new WeakMap<
   Feedback[],
-  { len: number; byStudentId: Map<string, Feedback[]>; byTeacherId: Map<string, Feedback[]> }
+  {
+    len: number;
+    byStudentId: Map<string, Feedback[]>;
+    byTeacherId: Map<string, Feedback[]>;
+    byLessonId: Map<string, Feedback[]>;
+  }
 >();
 const catalogMapCache = new WeakMap<CatalogEntry[], { len: number; map: Map<string, CatalogEntry> }>();
 const EMPTY_ORDERS: Order[] = [];
@@ -161,11 +167,13 @@ export function getStateIndexes(data: DemoState): StateIndexes {
   if (!feedbackMaps || feedbackMaps.len !== data.feedback.length) {
     const byStudentId = new Map<string, Feedback[]>();
     const byTeacherId = new Map<string, Feedback[]>();
+    const byLessonId = new Map<string, Feedback[]>();
     for (const f of data.feedback) {
       pushMap(byStudentId, f.studentId, f);
       pushMap(byTeacherId, f.teacherId, f);
+      if (f.lessonId) pushMap(byLessonId, f.lessonId, f);
     }
-    feedbackMaps = { len: data.feedback.length, byStudentId, byTeacherId };
+    feedbackMaps = { len: data.feedback.length, byStudentId, byTeacherId, byLessonId };
     feedbackMapCache.set(data.feedback, feedbackMaps);
   }
 
@@ -194,6 +202,7 @@ export function getStateIndexes(data: DemoState): StateIndexes {
     reportsByStudentId: reportMaps.byStudentId,
     feedbackByStudentId: feedbackMaps.byStudentId,
     feedbackByTeacherId: feedbackMaps.byTeacherId,
+    feedbackByLessonId: feedbackMaps.byLessonId,
     catalogById: catalogCache.map,
   };
 }

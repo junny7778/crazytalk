@@ -2,17 +2,19 @@ import {
   type Command,
   type DemoState,
   type Student,
+  isOpsRole,
   permissionGroups,
   superAdminRole,
 } from "./model";
 import { operationsNow } from "./clock";
 import { beijingDateString } from "./checkIn";
-import type { HalfMonthRecord } from "./halfMonthPayrollSchema";
+import type { HalfMonthRecord, PayEntry } from "./halfMonthPayrollSchema";
 import { studentImportMatches } from "./domain";
-import { studentInScope } from "./organization";
+import { studentInScope, tmStudentIds } from "./organization";
 import { getStudentCancelEntitlement, sharedBalanceGroup } from "./packageBalances";
 import { withScopedReservations } from "./scheduleCredits";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
+import { buildAdminTodos } from "./adminWork";
 
 export type BusinessIdentity = {
   accountId: string;
@@ -72,6 +74,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "student.scheduleIntent.update": "schedule.create",
   "lesson.reschedule": "student.reschedule",
   "lesson.cancel": "student.reschedule",
+  "lesson.verifyCancel": "student.edit",
   "lesson.changeTeacher": "student.reschedule",
   "lesson.resolve": "lesson.confirm",
   "lesson.correct": "lesson.correct",
@@ -174,8 +177,38 @@ export function assertCommandAccess(
           throw new Error("只能为本人名下或授课学员提交反馈");
         return;
       }
-      case "leave.request":
-        throw new Error("老师端暂不支持自助请假，请联系 TM 处理");
+      case "leave.request": {
+        if (command.leave.teacherId !== identity.teacherId) {
+          throw new Error("只能为本人提交请假或取消课申请");
+        }
+        const selfTeacher = state.teachers.find(
+          (item) => item.id === identity.teacherId,
+        );
+        if (!selfTeacher || selfTeacher.status === "已离职") {
+          throw new Error("当前老师账号不可提交请假申请");
+        }
+        if ((command.leave.mode ?? "time_range") === "lessons") {
+          const ids = command.leave.lessonIds ?? [];
+          if (!ids.length) {
+            throw new Error("请至少选择一节需要取消的课程");
+          }
+          const invalidLesson = ids.some((lid) => {
+            const target = state.lessons.find((item) => item.id === lid);
+            return !target || target.teacherId !== identity.teacherId;
+          });
+          if (invalidLesson) {
+            throw new Error("只能选择本人名下的课程");
+          }
+        }
+        return;
+      }
+      case "leave.withdraw": {
+        const targetLeave = state.leaves.find((item) => item.id === command.id);
+        if (!targetLeave || targetLeave.teacherId !== identity.teacherId) {
+          throw new Error("只能撤回本人的请假申请");
+        }
+        return;
+      }
       case "teacher.save":
         throw new Error("可上课时间由教务维护，如需修改请联系 TM");
       case "language.set":
@@ -188,6 +221,59 @@ export function assertCommandAccess(
     throw new Error("没有操作薪资金额的权限");
   if (command.type === "survey.submit")
     throw new Error("请通过专属问卷链接提交");
+  if (
+    command.type === "notification.ack" ||
+    command.type === "notification.ackAll"
+  ) {
+    return;
+  }
+  if (command.type === "checkin.resolve") {
+    const record = state.teacherCheckIns?.find((item) => item.id === command.id);
+    if (!record) throw new Error("找不到这条打卡提醒");
+    const teacher = state.teachers.find((item) => item.id === record.teacherId);
+    const allowed =
+      identity.roleId === "admin" ||
+      isOpsRole(identity.roleId) ||
+      record.alertRecipientIds.includes(account.id) ||
+      (identity.roleId === "tm" && teacher?.tmAccountId === account.id);
+    if (!allowed) throw new Error("你没有处理这条未打卡提醒的权限");
+    return;
+  }
+  if (command.type === "lesson.attendanceFollowUp.resolve") {
+    const lesson = state.lessons.find((item) => item.id === command.lessonId);
+    if (!lesson) throw new Error("找不到这节课程");
+    if (command.person === "老师") {
+      const teacher = state.teachers.find((item) => item.id === lesson.teacherId);
+      const student = state.students.find((item) => item.id === lesson.studentId);
+      const allowed =
+        identity.roleId === "admin" ||
+        (Boolean(student) && isOpsRole(identity.roleId)) ||
+        (identity.roleId === "tm" && teacher?.tmAccountId === account.id);
+      if (!allowed) throw new Error("仅老师直属 TM、教务或管理员可处理老师未到堂提醒");
+    } else {
+      const student = state.students.find((item) => item.id === lesson.studentId);
+      const allowed =
+        identity.roleId === "admin" ||
+        (Boolean(student) && isOpsRole(identity.roleId));
+      if (!allowed) throw new Error("你没有处理该学员未到堂提醒的权限");
+    }
+    return;
+  }
+  if (command.type === "lesson.networkAlert.resolve") {
+    const lesson = state.lessons.find((item) => item.id === command.lessonId);
+    if (!lesson) throw new Error("找不到这节课程");
+    const student = state.students.find((item) => item.id === lesson.studentId);
+    const teacher = state.teachers.find((item) => item.id === lesson.teacherId);
+    const includesTeacher = lesson.networkAlertSides?.includes("老师") ?? false;
+    const allowed =
+      identity.roleId === "admin" ||
+      (Boolean(student) && isOpsRole(identity.roleId)) ||
+      (includesTeacher &&
+        identity.roleId === "tm" &&
+        teacher?.tmAccountId === account.id);
+    if (!allowed) throw new Error("你没有处理这条课中网络异常提醒的权限");
+    return;
+  }
   let permission = commandPermissions[command.type];
   if (command.type === "feedback.followUp")
     permission =
@@ -205,7 +291,11 @@ export function assertCommandAccess(
     !state.teachers.some((item) => item.id === command.teacher.id)
   )
     permission = "teacher.create";
-  if (command.type === "leave.request" || command.type === "leave.review")
+  if (
+    command.type === "leave.request" ||
+    command.type === "leave.review" ||
+    command.type === "leave.withdraw"
+  )
     permission = "teacher.leave";
   if (command.type === "teacher.offboard.notifyStudent") {
     const targetStudent = state.students.find((item) => item.id === command.studentId);
@@ -213,10 +303,10 @@ export function assertCommandAccess(
     if (!canNotifyOffboardStudent(state, account, targetStudent)) {
       throw new Error("只有负责教务、教务组长或管理员可勾选老师离职通知");
     }
+    return;
   }
   if (
     command.type !== "language.set" &&
-    command.type !== "teacher.offboard.notifyStudent" &&
     (!permission || !can(permission))
   )
     throw new Error("你没有执行这个操作的权限");
@@ -255,11 +345,18 @@ export function assertCommandAccess(
   if ("id" in command && command.type.startsWith("student."))
     checkStudent(command.id);
   if (command.type === "survey.issue") checkStudent(command.id);
-  if ("id" in command && command.type.startsWith("lesson."))
+  if (
+    "id" in command &&
+    command.type.startsWith("lesson.") &&
+    !(
+      command.type === "lesson.verifyCancel" &&
+      (identity.roleId === "admin" || isOpsRole(identity.roleId))
+    )
+  )
     checkStudent(
       state.lessons.find((item) => item.id === command.id)?.studentId,
     );
-  if (command.type === "lesson.cancel") {
+  if (command.type === "lesson.cancel" || command.type === "lesson.verifyCancel") {
     const targetLesson = state.lessons.find((item) => item.id === command.id);
     const wantsWaiver =
       command.waiverMode === "entitlement" ||
@@ -312,8 +409,13 @@ export function assertCommandAccess(
         throw new Error("反馈课程与学员不一致");
     }
   }
-  if (command.type === "task.complete")
-    checkStudent(state.tasks.find((item) => item.id === command.id)?.studentId);
+  if (command.type === "task.complete") {
+    const targetTask = state.tasks.find((item) => item.id === command.id);
+    if (!targetTask) throw new Error("找不到这条待办");
+    if (identity.roleId !== "admin" && !isOpsRole(identity.roleId)) {
+      checkStudent(targetTask.studentId);
+    }
+  }
   if (command.type === "report.correct")
     checkStudent(
       state.reports.find((item) => item.id === command.id)?.studentId,
@@ -483,7 +585,9 @@ export function assertCommandAccess(
       )?.teacherId;
     if (command.type === "feedback.create" || command.type === "feedback.edit")
       teacherId = command.feedback.teacherId;
-    if (command.type === "leave.review")
+    if (command.type === "leave.request")
+      teacherId = command.leave.teacherId;
+    if (command.type === "leave.review" || command.type === "leave.withdraw")
       teacherId = state.leaves.find(
         (item) => item.id === command.id,
       )?.teacherId;
@@ -501,14 +605,60 @@ export function assertCommandAccess(
   }
 }
 
+function sanitizePayEntryDetailForTeacher(
+  row: PayEntry,
+  adjustments: HalfMonthRecord["adjustments"],
+): string {
+  const unit = row.quantityUnit ?? "课时";
+  let detail = row.detail;
+
+  if (row.category === "底薪") {
+    if (
+      row.quantity !== undefined &&
+      row.teacherUnitPrice !== undefined &&
+      /SO\s|老师\s|\//.test(detail)
+    ) {
+      if (row.payRatio === -1) {
+        detail = `扣回 ${row.quantity} ${unit} × ₱${row.teacherUnitPrice}`;
+      } else if (row.payRatio !== undefined && row.payRatio !== 1) {
+        detail = `${row.quantity} ${unit} × ₱${row.teacherUnitPrice} × ${Math.round(row.payRatio * 100)}%`;
+      } else {
+        detail = `${row.quantity} ${unit} × ₱${row.teacherUnitPrice}`;
+      }
+    } else {
+      detail = detail
+        .replace(/\s*\/\s*SO\s*[^×]*/gi, "")
+        .replace(/老师\s*/g, "");
+    }
+  } else if (row.category === "奖金") {
+    if (row.key.startsWith("renewal:")) {
+      detail = "学员续费前最后一节完课";
+    } else if (row.key.startsWith("praise:")) {
+      detail = detail.replace(/\s*TM\s*确认好评/g, "确认好评");
+    }
+  } else if (row.category === "人工调整") {
+    const matched = adjustments.find((adj) => adj.key === row.key);
+    if (matched) {
+      detail = matched.note;
+    } else if (row.key.startsWith("adjustment:")) {
+      detail = detail.replace(/\s*·\s*[^·]+$/, "");
+    }
+  }
+
+  return detail.replace(/\s*\/\s*SO\s*[^×]*/gi, "").trim();
+}
+
 export function redactHalfMonthForTeacher(
   record: HalfMonthRecord,
 ): HalfMonthRecord {
+  const teacherAdjustments = record.adjustments
+    .filter((adj) => adj.side === "teacher")
+    .map((adj) => ({ ...adj, operator: "" }));
   return {
     teacherId: record.teacherId,
     period: record.period,
     status: record.status,
-    adjustments: record.adjustments.filter((adj) => adj.side === "teacher"),
+    adjustments: teacherAdjustments,
     verifiedRates: undefined,
     networkPay: undefined,
     decisions: undefined,
@@ -525,6 +675,7 @@ export function redactHalfMonthForTeacher(
         )
         .map((row) => ({
           ...row,
+          detail: sanitizePayEntryDetailForTeacher(row, teacherAdjustments),
           office: 0,
           officeUnitPrice: undefined,
           pendingRates: row.pendingRates?.filter((side) => side !== "office"),
@@ -557,15 +708,19 @@ export function scopeState(
           .map((lesson) => lesson.studentId),
       )
     : undefined;
-  const studentIds = new Set(
-    state.students
-      .filter((student) =>
-        teacherId
-          ? student.teacherId === teacherId || teacherStudentIds!.has(student.id)
-          : studentInScope(state, student, account.scope, account),
-      )
-      .map((student) => student.id),
-  );
+  const studentIds =
+    identity.roleId === "tm"
+      ? tmStudentIds(state, account.id)
+      : new Set(
+          state.students
+            .filter((student) =>
+              teacherId
+                ? student.teacherId === teacherId ||
+                  teacherStudentIds!.has(student.id)
+                : studentInScope(state, student, account.scope, account),
+            )
+            .map((student) => student.id),
+        );
   const teacherIds = new Set(
     state.teachers
       .filter((teacher) =>
@@ -655,7 +810,9 @@ export function scopeState(
       .filter(
         (item) =>
           studentIds.has(item.studentId) &&
-          (!teacherId || item.status === "已完成") &&
+          (!teacherId ||
+            (!item.autoArchived &&
+              (item.status === "已完成" || item.tmResult === "处理成功"))) &&
           (teacherIds.has(item.teacherId) ||
             (!teacherId && identity.roleId !== "tm" && !item.teacherId)),
       )
@@ -781,6 +938,14 @@ export function scopeState(
       (item) =>
         studentIds.has(item.studentId) && teacherIds.has(item.teacherId),
     ),
+    notificationAcks: teacherId ? undefined : state.notificationAcks,
+    adminTodos: teacherId
+      ? undefined
+      : buildAdminTodos(state, {
+          roleId: identity.roleId,
+          accountId: identity.accountId,
+          can,
+        }),
   };
   if (!canSeePay) {
     visible.credits = visible.credits.map(entry => ({ ...entry, renewalPayRuleVersion: undefined }));

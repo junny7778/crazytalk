@@ -1,15 +1,35 @@
 import { useState } from "react";
 import { CalendarDays, CircleAlert } from "lucide-react";
-import { DEMO_TODAY, formatBeijingClock, formatDate, personAttendance } from "@crazytalk/shared";
+import { DatePicker, TimePicker } from "@crazytalk/ui";
+import {
+  DEMO_TODAY,
+  formatBeijingClock,
+  formatDate,
+  isEffectiveLeave,
+  isTeacherAbsent,
+  overlapsLeave,
+  personAttendance,
+  type Leave,
+} from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SubpageShell } from "../layouts/H5Layouts";
+import { H5SheetModal } from "../components/H5SheetModal";
 import { MonthSwitcher } from "../components/MonthSwitcher";
 
 type AttendanceTab = "lessons" | "clockin" | "leave";
 
+function normalizeTimeClock(value: string, fallback: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  if (/^\d{2}:\d{2}:\d{2}$/.test(trimmed)) return trimmed;
+  if (/^\d{2}:\d{2}$/.test(trimmed)) return `${trimmed}:00`;
+  return fallback;
+}
+
 export function AttendancePage() {
   const {
     data,
+    act,
     teacher,
     lessons,
     students,
@@ -23,6 +43,18 @@ export function AttendancePage() {
   const [tab, setTab] = useState<AttendanceTab>("lessons");
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
 
+  const [requestOpen, setRequestOpen] = useState(false);
+  const [leaveMode, setLeaveMode] = useState<"time_range" | "lessons">("time_range");
+  const [startDate, setStartDate] = useState("");
+  const [endDate, setEndDate] = useState("");
+  const [startTime, setStartTime] = useState("00:00:00");
+  const [endTime, setEndTime] = useState("23:59:59");
+  const [selectedLessonIds, setSelectedLessonIds] = useState<string[]>([]);
+  const [reason, setReason] = useState("");
+  const [formError, setFormError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
+
   const monthLessons = lessons
     .filter(
       (l) =>
@@ -35,8 +67,7 @@ export function AttendancePage() {
 
   const teacherResult = (lesson: (typeof lessons)[number]) => {
     const tags = personAttendance(lesson, "老师");
-    const isAbsent =
-      lesson.attendance === "老师缺席" || tags.includes("缺席");
+    const isAbsent = isTeacherAbsent(lesson);
     const isLate = lesson.attendance === "老师迟到" || tags.includes("迟到");
     const isEarly = lesson.attendance === "老师早退" || tags.includes("早退");
     return { isAbsent, isLate, isEarly };
@@ -50,14 +81,157 @@ export function AttendancePage() {
     (l) => teacherResult(l).isAbsent,
   ).length;
 
-  const monthLeaves = data.leaves
-    .filter(
-      (lv) =>
-        lv.teacherId === teacher?.id &&
-        (lv.start.startsWith(month) || lv.end.startsWith(month)),
-    )
+  const teacherLeaves = data.leaves
+    .filter((lv) => lv.teacherId === teacher?.id)
     .slice()
-    .sort((a, b) => b.start.localeCompare(a.start));
+    .sort((a, b) =>
+      (b.submittedAt || b.start).localeCompare(a.submittedAt || a.start),
+    );
+  const pendingLeaves = teacherLeaves.filter((lv) => lv.status === "待审批");
+  const pendingLeaveIds = new Set(pendingLeaves.map((lv) => lv.id));
+  const monthLeaves = teacherLeaves.filter(
+    (lv) =>
+      !pendingLeaveIds.has(lv.id) &&
+      (lv.start.startsWith(month) || lv.end.startsWith(month)),
+  );
+  const effectiveMonthLeaveCount = teacherLeaves.filter(
+    (lv) =>
+      isEffectiveLeave(lv) &&
+      (lv.start.startsWith(month) || lv.end.startsWith(month)),
+  ).length;
+  const upcomingLessons = lessons.filter(
+    (l) => l.date >= DEMO_TODAY && l.status === "未开始",
+  );
+  const startBound = startDate
+    ? `${startDate}T${normalizeTimeClock(startTime, "00:00:00")}`
+    : "";
+  const endBound = endDate
+    ? `${endDate}T${normalizeTimeClock(endTime, "23:59:59")}`
+    : "";
+  const affectedCount =
+    leaveMode === "lessons"
+      ? selectedLessonIds.length
+      : startDate && endDate && endBound >= startBound
+        ? upcomingLessons.filter((l) =>
+            overlapsLeave(l.date, l.time, l.duration, startBound, endBound),
+          ).length
+        : 0;
+
+  function openLeaveModal() {
+    setLeaveMode("time_range");
+    setStartDate("");
+    setEndDate("");
+    setStartTime("00:00:00");
+    setEndTime("23:59:59");
+    setSelectedLessonIds([]);
+    setReason("");
+    setFormError("");
+    setRequestOpen(true);
+  }
+
+  async function submitLeaveRequest() {
+    if (!teacher || submitting) return;
+    setFormError("");
+    if (leaveMode === "lessons") {
+      if (!selectedLessonIds.length) {
+        setFormError(t("leaveValidationLessons"));
+        return;
+      }
+    } else if (!startDate || !endDate || endBound < startBound) {
+      setFormError(t("leaveValidationTime"));
+      return;
+    }
+    if (!reason.trim()) {
+      setFormError(t("leaveValidationReason"));
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await act({
+        type: "leave.request",
+        leave: {
+          teacherId: teacher.id,
+          mode: leaveMode,
+          ...(leaveMode === "lessons"
+            ? { lessonIds: selectedLessonIds }
+            : { start: startBound, end: endBound }),
+          reason: reason.trim(),
+        },
+      });
+      setRequestOpen(false);
+    } catch (error) {
+      setFormError(error instanceof Error ? error.message : t("leaveValidationTime"));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function withdrawLeave(id: string) {
+    if (withdrawingId) return;
+    setWithdrawingId(id);
+    try {
+      await act({ type: "leave.withdraw", id });
+    } finally {
+      setWithdrawingId(null);
+    }
+  }
+
+  function leaveStatusDisplay(lv: Leave): { label: string; cls: string } {
+    switch (lv.status) {
+      case "已通过":
+        return { label: t("leaveStatusApproved"), cls: "good" };
+      case "已登记":
+        return { label: t("leaveStatusRegistered"), cls: "good" };
+      case "已驳回":
+        return { label: t("leaveStatusRejected"), cls: "bad" };
+      case "已撤回":
+        return { label: t("leaveStatusWithdrawn"), cls: "info" };
+      default:
+        return { label: t("leaveStatusPending"), cls: "warn" };
+    }
+  }
+
+  function renderLeaveCard(lv: Leave) {
+    const statusInfo = leaveStatusDisplay(lv);
+    const isLessons = (lv.mode ?? "time_range") === "lessons";
+    const lessonCount = lv.lessonIds?.length ?? lv.affectedLessonIds?.length ?? 0;
+    const rangeLabel = `${lv.start.replace("T", " ")} → ${lv.end.replace("T", " ")}`;
+    return (
+      <div key={lv.id} className="th5-block">
+        <div className="th5-spread">
+          <h3>
+            {isLessons
+              ? `${t("leaveModeLessons")} · ${t("leaveLessonsCountPre")}${lessonCount}${t("leaveLessonsCountPost")}`
+              : rangeLabel}
+          </h3>
+          <span className={`th5-tag ${statusInfo.cls}`}>{statusInfo.label}</span>
+        </div>
+        {isLessons && (
+          <p className="th5-caption">
+            {rangeLabel}
+          </p>
+        )}
+        <p className="th5-sub th5-spaced">{lv.reason}</p>
+        {lv.reviewNote && (
+          <p className="th5-caption th5-spaced">
+            {t("leaveReviewNoteLabel")}: {lv.reviewNote}
+          </p>
+        )}
+        {lv.status === "待审批" && (
+          <div className="th5-spaced">
+            <button
+              type="button"
+              className="th5-outline"
+              disabled={withdrawingId === lv.id}
+              onClick={() => void withdrawLeave(lv.id)}
+            >
+              {t("leaveWithdrawBtn")}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   const monthCheckIns = checkIns.filter((c) => c.date.startsWith(month));
   const missedCheckInCount = monthCheckIns.filter(
@@ -71,8 +245,23 @@ export function AttendancePage() {
       })
     : monthLessons;
 
+  const stickyCta =
+    tab === "leave" && teacher?.status !== "已离职" ? (
+      <button
+        type="button"
+        className="th5-primary th5-wide"
+        onClick={openLeaveModal}
+      >
+        {t("leaveRequestBtn")}
+      </button>
+    ) : undefined;
+
   return (
-    <SubpageShell title={t("attendanceTitle")} fallback="/me">
+    <SubpageShell
+      title={t("attendanceTitle")}
+      fallback="/me"
+      stickyCta={stickyCta}
+    >
       <MonthSwitcher month={month} onChange={setMonth} />
 
       <div className="th5-stats">
@@ -85,7 +274,7 @@ export function AttendancePage() {
           <span>{t("statAbsent")}</span>
         </div>
         <div className="th5-mint">
-          <strong>{monthLeaves.length}</strong>
+          <strong>{effectiveMonthLeaveCount}</strong>
           <span>{t("statLeave")}</span>
         </div>
         <div className="th5-sand">
@@ -228,33 +417,27 @@ export function AttendancePage() {
 
       {tab === "leave" ? (
         <div className="th5-stack">
-          <div className="th5-notice th5-withicon">
-            <CircleAlert size={17} />
-            <span>{t("leaveReadOnlyNotice")}</span>
-          </div>
-          {monthLeaves.length ? (
-            monthLeaves.map((lv) => (
-              <div key={lv.id} className="th5-block">
-                <div className="th5-spread">
-                  <h3>
-                    {lv.start} → {lv.end}
-                  </h3>
-                  <span
-                    className={`th5-tag ${
-                      lv.status === "已通过" || lv.status === "已登记"
-                        ? "good"
-                        : lv.status === "已驳回"
-                          ? "bad"
-                          : "warn"
-                    }`}
-                  >
-                    {lv.status}
-                  </span>
-                </div>
-                <p className="th5-sub th5-spaced">{lv.reason}</p>
-              </div>
-            ))
-          ) : (
+          {teacher?.status === "已离职" ? (
+            <div className="th5-notice th5-withicon">
+              <CircleAlert size={17} />
+              <span>{t("leaveOffboardDisabledNotice")}</span>
+            </div>
+          ) : null}
+          {pendingLeaves.length > 0 && (
+            <>
+              <p className="th5-caption">{t("leavePendingSection")}</p>
+              {pendingLeaves.map(renderLeaveCard)}
+            </>
+          )}
+          {monthLeaves.length > 0 && (
+            <>
+              {pendingLeaves.length > 0 && (
+                <p className="th5-caption">{t("leaveMonthSection")}</p>
+              )}
+              {monthLeaves.map(renderLeaveCard)}
+            </>
+          )}
+          {!pendingLeaves.length && !monthLeaves.length && (
             <div className="th5-empty">
               <CalendarDays size={28} />
               <h3>{t("noAttendanceRecords")}</h3>
@@ -262,6 +445,191 @@ export function AttendancePage() {
           )}
         </div>
       ) : null}
+
+      <H5SheetModal
+        open={requestOpen}
+        title={t("leaveModalTitle")}
+        onClose={() => {
+          if (!submitting) setRequestOpen(false);
+        }}
+      >
+        <div className="th5-stack">
+          <div className="th5-seg" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leaveMode === "time_range"}
+              className={leaveMode === "time_range" ? "on" : ""}
+              onClick={() => {
+                setLeaveMode("time_range");
+                setFormError("");
+              }}
+            >
+              {t("leaveModeTimeRange")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={leaveMode === "lessons"}
+              className={leaveMode === "lessons" ? "on" : ""}
+              onClick={() => {
+                setLeaveMode("lessons");
+                setFormError("");
+              }}
+            >
+              {t("leaveModeLessons")}
+            </button>
+          </div>
+
+          {leaveMode === "time_range" ? (
+            <>
+              <div className="th5-field th5-dt-group">
+                <span>
+                  {t("leaveStartDateTime")}
+                  <span className="th5-required" aria-hidden="true">
+                    *
+                  </span>
+                </span>
+                <div className="th5-dt-row">
+                  <DatePicker
+                    mode="date"
+                    aria-label={t("leaveStartDate")}
+                    placeholder={t("leaveDatePlaceholder")}
+                    min={DEMO_TODAY}
+                    language={language}
+                    value={startDate}
+                    onValueChange={(next) => {
+                      setStartDate(next);
+                      if (next && (!endDate || endDate < next)) {
+                        setEndDate(next);
+                      }
+                    }}
+                  />
+                  <TimePicker
+                    label={t("leaveStartTime")}
+                    showSeconds
+                    english={language === "en"}
+                    value={startTime}
+                    onChange={setStartTime}
+                  />
+                </div>
+              </div>
+              <div className="th5-field th5-dt-group">
+                <span>
+                  {t("leaveEndDateTime")}
+                  <span className="th5-required" aria-hidden="true">
+                    *
+                  </span>
+                </span>
+                <div className="th5-dt-row">
+                  <DatePicker
+                    mode="date"
+                    aria-label={t("leaveEndDate")}
+                    placeholder={t("leaveDatePlaceholder")}
+                    min={startDate || DEMO_TODAY}
+                    language={language}
+                    value={endDate}
+                    onValueChange={setEndDate}
+                  />
+                  <TimePicker
+                    label={t("leaveEndTime")}
+                    showSeconds
+                    english={language === "en"}
+                    value={endTime}
+                    onChange={setEndTime}
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="th5-field">
+              <span>
+                {t("leaveSelectLessons")}
+                <span className="th5-required" aria-hidden="true">
+                  *
+                </span>
+              </span>
+              {upcomingLessons.length ? (
+                <div className="th5-stack">
+                  {upcomingLessons.map((lesson) => {
+                    const student = students.find(
+                      (s) => s.id === lesson.studentId,
+                    );
+                    const checked = selectedLessonIds.includes(lesson.id);
+                    const end = lessonEndClock(lesson.time, lesson.duration);
+                    return (
+                      <label key={lesson.id} className="th5-checkline">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedLessonIds((prev) =>
+                              e.target.checked
+                                ? [...prev, lesson.id]
+                                : prev.filter((id) => id !== lesson.id),
+                            )
+                          }
+                        />
+                        <span>
+                          {language === "zh"
+                            ? formatDate(lesson.date)
+                            : lesson.date}{" "}
+                          {lesson.time}–{end} ·{" "}
+                          {student?.name || lesson.studentId}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="th5-formhint">{t("leaveNoUpcomingLessons")}</p>
+              )}
+            </div>
+          )}
+
+          <label className="th5-field">
+            <span>
+              {t("leaveReasonLabel")}
+              <span className="th5-required" aria-hidden="true">
+                *
+              </span>
+            </span>
+            <textarea
+              className="th5-textarea"
+              placeholder={t("leaveReasonPlaceholder")}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+            />
+          </label>
+
+          <p className="th5-formhint">
+            {t("leaveAffectedPrefix")}
+            {affectedCount}
+            {t("leaveAffectedSuffix")}
+          </p>
+
+          {formError && <p className="th5-error">{formError}</p>}
+
+          <div className="th5-buttons">
+            <button
+              type="button"
+              className="th5-secondary"
+              disabled={submitting}
+              onClick={() => setRequestOpen(false)}
+            >
+              {t("cancel")}
+            </button>
+            <button
+              type="button"
+              className="th5-primary"
+              disabled={submitting}
+              onClick={() => void submitLeaveRequest()}
+            >
+              {submitting ? t("leaveSubmittingBtn") : t("leaveSubmitBtn")}
+            </button>
+          </div>
+        </div>
+      </H5SheetModal>
     </SubpageShell>
   );
 }

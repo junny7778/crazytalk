@@ -1,9 +1,15 @@
-import { formatBeijingDateTime, getStateIndexes, isTeacherAccount, operationsNow } from "@crazytalk/shared";
+import {
+  buildAdminNotifications,
+  formatBeijingDateTime,
+  isTeacherAccount,
+  operationsNow,
+} from "@crazytalk/shared";
 import { lessonRecordStatus } from "./lib/lessonStatus";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
 import { useSurveyPrefill } from "./lib/surveyPrefill";
 import AccountPasswordModal from "./components/AccountPasswordModal";
-import { hasSyncIssue, syncManagementPath } from "./lib/lessonSync";
+import FeishuBindingModal from "./components/FeishuBindingModal";
+import HorizontalScrollDock from "./components/HorizontalScrollDock";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   Navigate,
@@ -16,15 +22,18 @@ import {
 import { useDemo } from "@crazytalk/shared/react";
 import {
   Avatar,
+  Badge,
   Button,
   Drawer,
   EmptyState,
   Modal,
   SearchInput,
+  Tabs,
   useToast,
 } from "@crazytalk/ui";
 import {
   LayoutDashboard,
+  ListTodo,
   Users,
   CalendarDays,
   ClipboardCheck,
@@ -48,6 +57,7 @@ import {
 import Students, { StudentDetail } from "./pages/Students";
 import { StudentQuickView } from "./components/StudentActions";
 const Dashboard = lazy(() => import("./pages/Dashboard"));
+const Todos = lazy(() => import("./pages/operations/Todos"));
 const Schedule = lazy(() => import("./pages/Schedule"));
 const Lessons = lazy(() => import("./pages/operations/Lessons"));
 const Feedback = lazy(() => import("./pages/operations/Feedback"));
@@ -55,7 +65,12 @@ const Teachers = lazy(() => import("./pages/operations/Teachers"));
 const Payroll = lazy(() => import("./pages/operations/HalfMonthPayroll"));
 const SettingsPage = lazy(() => import("./pages/operations/Settings"));
 const TeacherApp = lazy(() => import("../../teacher/src/App"));
-const nav = [
+const nav: {
+  path: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  permission?: string;
+}[] = [
   {
     path: "/",
     label: "数据看板",
@@ -85,6 +100,11 @@ const nav = [
     label: "上课记录",
     icon: ClipboardCheck,
     permission: "lesson.view",
+  },
+  {
+    path: "/todos",
+    label: "待办事项",
+    icon: ListTodo,
   },
   {
     path: "/feedback",
@@ -124,8 +144,10 @@ export default function App() {
   const [quick, setQuick] = useState<string | null>(null);
   const [userMenu, setUserMenu] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [feishuOpen, setFeishuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const [notifications, setNotifications] = useState(false);
+  const [notifTab, setNotifTab] = useState<"unacked" | "acked">("unacked");
   const [visibleNotifCount, setVisibleNotifCount] = useState(20);
   const [resetOpen, setResetOpen] = useState(false);
   const toast = useToast();
@@ -164,6 +186,38 @@ export default function App() {
       document.removeEventListener("keydown", dismissOnEscape);
     };
   }, [userMenu]);
+  useEffect(() => {
+    if (
+      location.pathname === "/teacher" ||
+      location.pathname.startsWith("/teacher/")
+    ) {
+      return;
+    }
+    const params = new URLSearchParams(location.search);
+    const bindResult = params.get("feishu_bind");
+    if (!bindResult) return;
+    const bindMessage = params.get("feishu_msg");
+    if (bindResult === "success") {
+      toast("飞书账号已成功关联");
+      setFeishuOpen(true);
+    } else if (bindResult === "cancelled") {
+      toast("已取消飞书授权");
+    } else {
+      toast(bindMessage || "飞书账号关联失败，请重试", { tone: "error" });
+      setFeishuOpen(true);
+    }
+    params.delete("feishu_bind");
+    params.delete("feishu_msg");
+    const nextSearch = params.toString();
+    navigate(
+      {
+        pathname: location.pathname,
+        search: nextSearch ? `?${nextSearch}` : "",
+        hash: location.hash,
+      },
+      { replace: true },
+    );
+  }, [location.hash, location.pathname, location.search, navigate, toast]);
   if (
     location.pathname === "/teacher" ||
     location.pathname.startsWith("/teacher/")
@@ -173,34 +227,21 @@ export default function App() {
         <TeacherApp />
       </Suspense>
     );
-  const indexes = getStateIndexes(data);
   const now = operationsNow();
   const pending = data.lessons.filter((l) => lessonRecordStatus(l, now) === "待确认").length;
   const feedbackCount = data.feedback.filter(
     (f) => f.status !== "已完成",
   ).length;
-  const currentAccount = accountId
-    ? data.accounts.find((a) => a.id === accountId)
-    : undefined;
-  const teacherTasks = data.tasks.filter(
-    (t) =>
-      t.sourceType === "teacher" &&
-      t.status === "待处理" &&
-      !(roleId === "tm" && t.sourceId?.startsWith("offboard-notice:")) &&
-      (roleId === "admin" ||
-        roleId === "ops_lead" ||
-        !accountId ||
-        (t.ownerAccountId
-          ? t.ownerAccountId === accountId
-          : t.owner === currentAccount?.name) ||
-        (!t.ownerAccountId && t.owner === "待分配")),
+  const actionableTodoCount = (data.adminTodos ?? []).filter(
+    (t) => t.status === "待处理" && t.canAct,
+  ).length;
+  const allNotifications = buildAdminNotifications(
+    data,
+    { roleId, accountId: accountId || undefined, can },
+    now,
   );
-  const missedCheckIns = (data.teacherCheckIns ?? []).filter(
-    (item) =>
-      item.status === "missed" &&
-      !item.resolvedAt &&
-      (roleId === "admin" || !accountId || item.alertRecipientIds.includes(accountId)),
-  );
+  const unackedNotifications = allNotifications.filter((item) => !item.ackedByMe);
+  const ackedNotifications = allNotifications.filter((item) => item.ackedByMe);
   const settingVisible = [
     "account.manage",
     "role.manage",
@@ -210,7 +251,7 @@ export default function App() {
     "classin.view",
     "audit.view",
   ].some(can);
-  const first = nav.find((n) => can(n.permission))?.path || "/students";
+  const first = nav.find((n) => !n.permission || can(n.permission))?.path || "/todos";
   const searchKeyword = search.trim().toLowerCase();
   const searchStudent =
     searchKeyword && can("student.view")
@@ -264,7 +305,7 @@ export default function App() {
           </NavLink>
           <nav>
             {nav
-              .filter((n) => can(n.permission))
+              .filter((n) => !n.permission || can(n.permission))
               .map((n) => (
                 <NavLink
                   key={n.path}
@@ -277,6 +318,9 @@ export default function App() {
                 >
                   <n.icon size={18} />
                   <span className="nav-label">{n.label}</span>
+                  {n.path === "/todos" && actionableTodoCount > 0 && (
+                    <b className="nav-count">{actionableTodoCount}</b>
+                  )}
                   {n.path === "/lessons" &&
                     pending > 0 &&
                     can("lesson.confirm") && (
@@ -362,10 +406,13 @@ export default function App() {
               <button
                 className="icon-button topbar-icon notification-button"
                 aria-label="通知"
-                onClick={() => setNotifications(true)}
+                onClick={() => {
+                  setNotifTab("unacked");
+                  setNotifications(true);
+                }}
               >
                 <Bell size={18} />
-                {(missedCheckIns.length > 0 || teacherTasks.length > 0 || data.lessons.some(hasSyncIssue) || data.lessons.some(l => l.attendanceMessages?.老师 || l.attendanceMessages?.学员)) && <i />}
+                {unackedNotifications.length > 0 && <i />}
               </button>
             )}
             {!isSettings && settingVisible && (
@@ -379,6 +426,7 @@ export default function App() {
               </button>
             )}
             {passwordOpen && <AccountPasswordModal id={accountId || "u2"} name={data.accounts.find(a => a.id === accountId)?.name || "Rita"} personal onClose={() => setPasswordOpen(false)} />}
+            {feishuOpen && <FeishuBindingModal onClose={() => setFeishuOpen(false)} />}
             <div className="relative" ref={userMenuRef}>
               <button
                 aria-expanded={userMenu}
@@ -397,6 +445,7 @@ export default function App() {
               {userMenu && (
                 <div className="dropdown user-dropdown">
                   <button onClick={() => { setUserMenu(false); setPasswordOpen(true); }}>修改密码</button>
+                  <button onClick={() => { setUserMenu(false); setFeishuOpen(true); }}>关联飞书账号</button>
                   {!businessMode() && <><small>切换角色</small>
                   {data.roles.filter((r) => r.id !== "teacher").map((r) => (
                     <button
@@ -405,7 +454,7 @@ export default function App() {
                         setRole(r.id);
                         setUserMenu(false);
                         navigate(
-                          nav.find((n) => r.permissions.includes(n.permission))
+                          nav.find((n) => !n.permission || r.permissions.includes(n.permission))
                             ?.path || "/",
                         );
                       }}
@@ -417,7 +466,7 @@ export default function App() {
                   <small>切换团队账号</small>
                   {data.accounts.filter(a => a.enabled && !isTeacherAccount(a)).map(a => <button key={a.id} onClick={() => {
                     setRole(a.roleId, false, a.id); setUserMenu(false);
-                    navigate(nav.find(n => data.roles.find(r => r.id === a.roleId)?.permissions.includes(n.permission))?.path || "/");
+                    navigate(nav.find(n => !n.permission || data.roles.find(r => r.id === a.roleId)?.permissions.includes(n.permission))?.path || "/");
                   }}>{a.name} · {a.scope}</button>)}
                   <hr />
                   <button
@@ -475,6 +524,7 @@ export default function App() {
                   )
                 }
               />
+              <Route path="/todos" element={<Todos />} />
               <Route
                 path="/students"
                 element={guard("student.view", <Students />)}
@@ -536,6 +586,7 @@ export default function App() {
             </Routes>
           </Suspense>
         </main>
+        <HorizontalScrollDock />
       </div>
       <Modal
         open={searchOpen}
@@ -637,173 +688,191 @@ export default function App() {
         open={notifications}
         onClose={() => setNotifications(false)}
         title="通知"
-        width={420}
+        width={440}
       >
         <div className="stack">
-          {missedCheckIns.map((chk) => {
-            const teacher = indexes.teachersById.get(chk.teacherId);
-            const firstLesson = indexes.lessonsById.get(chk.firstLessonId);
-            const student = firstLesson
-              ? indexes.studentsById.get(firstLesson.studentId)
-              : undefined;
-            return (
-              <div className="inset" key={chk.id}>
-                <strong>老师未上班打卡提醒</strong>
-                <p>
-                  {teacher?.name || chk.teacherId} · {chk.date} 首课{" "}
-                  {chk.firstLessonStart}–{chk.firstLessonEnd}
-                  {student ? `（学员 ${student.name}）` : ""}
-                </p>
-                {chk.alertSentAt && (
-                  <small className="muted">
-                    提醒时间：{formatBeijingDateTime(chk.alertSentAt).slice(0, 16)}
-                  </small>
-                )}
-                <div className="row" style={{ marginTop: 8 }}>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      navigate(`/teachers/${chk.teacherId}`);
-                      setNotifications(false);
-                    }}
-                  >
-                    查看老师
-                  </Button>
-                  {firstLesson && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => {
-                        navigate(`/lessons?lesson=${encodeURIComponent(firstLesson.id)}`);
-                        setNotifications(false);
-                      }}
-                    >
-                      查看首节课
-                    </Button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          {can("lesson.view") &&
-            (() => {
-              const items = data.lessons
-                .flatMap((l) =>
-                  (["学员", "老师"] as const).flatMap((person) => {
-                    const at = l.attendanceMessages?.[person];
-                    if (
-                      !at ||
-                      !(
-                        roleId === "admin" ||
-                        roleId === (person === "老师" ? "tm" : "ops")
-                      )
-                    )
-                      return [];
-                    return [{ l, person, at }];
-                  }),
-                )
-                .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-              return (
-                <>
-                  {items.slice(0, visibleNotifCount).map(({ l, person }) => (
-                    <div className="inset" key={l.id + person}>
-                      <strong>
-                        {person === "老师" ? "提醒 TM 老师没来" : "提醒学员上课"}
-                      </strong>
-                      <p>
-                        {l.date} {l.time} ·{" "}
-                        {person === "老师"
-                          ? indexes.teachersById.get(l.teacherId)?.name
-                          : indexes.studentsById.get(l.studentId)?.name}
-                      </p>
-                      <Button
-                        size="sm"
-                        onClick={() => {
-                          navigate("/lessons?lesson=" + encodeURIComponent(l.id));
-                          setNotifications(false);
-                        }}
-                      >
-                        查看上课记录
-                      </Button>
-                    </div>
-                  ))}
-                  {items.length > visibleNotifCount && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setVisibleNotifCount((n) => n + 20)}
-                    >
-                      显示更多（剩余 {items.length - visibleNotifCount} 条）
-                    </Button>
-                  )}
-                </>
-              );
-            })()}
-          {teacherTasks.slice(0, visibleNotifCount).map((t) => {
-            const isOffboardNotice = t.sourceId?.startsWith("offboard-notice:");
-            const noticeTeacherId =
-              t.teacherId ||
-              (isOffboardNotice
-                ? t.sourceId?.slice("offboard-notice:".length)
-                : "");
-            return (
-              <div className="inset" key={t.id}>
-                <strong>{t.title}</strong>
-                <p>
-                  {t.owner} · {t.note}
-                </p>
-                <div className="row" style={{ marginTop: 8 }}>
-                  {isOffboardNotice && noticeTeacherId ? (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      onClick={() => {
-                        navigate(
-                          `/teachers/${encodeURIComponent(noticeTeacherId)}?tab=students`,
-                        );
-                        setNotifications(false);
-                      }}
-                    >
-                      去勾选离职通知
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        navigate(
-                          "/lessons?student=" + encodeURIComponent(t.studentId),
-                        );
-                        setNotifications(false);
-                      }}
-                    >
-                      查看受影响课程
-                    </Button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-          {data.lessons.some(hasSyncIssue) && (
-            <div className="inset">
-              <strong>课程同步需要处理</strong>
-              <p className="muted" style={{ marginTop: 8 }}>
-                有 {data.lessons.filter(hasSyncIssue).length}{" "}
-                节课存在同步问题，请前往同步管理查看。
-              </p>
-              {can("classin.view") && (
+          <div className="notif-drawer-head">
+            <Tabs
+              value={notifTab}
+              onChange={(value) => {
+                setNotifTab(value === "acked" ? "acked" : "unacked");
+                setVisibleNotifCount(20);
+              }}
+              items={[
+                {
+                  value: "unacked",
+                  label: `待知晓（${unackedNotifications.length}）`,
+                },
+                {
+                  value: "acked",
+                  label: `已知晓（${ackedNotifications.length}）`,
+                },
+              ]}
+            />
+            <div className="notif-drawer-tools">
+              {notifTab === "unacked" && unackedNotifications.length > 0 && (
                 <Button
-                  size="sm"
+                  size="xs"
                   variant="ghost"
-                  onClick={() => {
-                    navigate(syncManagementPath);
-                    setNotifications(false);
+                  disabled={preview}
+                  onClick={async () => {
+                    try {
+                      await act({
+                        type: "notification.ackAll",
+                        ids: [
+                          ...new Set(
+                            unackedNotifications.flatMap(
+                              (item) => item.ackIds ?? [item.id],
+                            ),
+                          ),
+                        ],
+                      });
+                      toast("已全部标为已知晓");
+                    } catch (err) {
+                      toast(err instanceof Error ? err.message : "操作失败", {
+                        tone: "error",
+                      });
+                    }
                   }}
                 >
-                  去同步管理 <ArrowRight size={14} />
+                  全部标为已知晓
                 </Button>
               )}
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => {
+                  navigate("/todos");
+                  setNotifications(false);
+                }}
+              >
+                待办事项 <ArrowRight size={13} />
+              </Button>
             </div>
-          )}
+          </div>
+
+          {(() => {
+            const list =
+              notifTab === "unacked"
+                ? unackedNotifications
+                : ackedNotifications;
+            if (!list.length) {
+              return (
+                <div className="inset">
+                  <strong>
+                    {notifTab === "unacked"
+                      ? "暂无待确认的通知"
+                      : "暂无已知晓记录"}
+                  </strong>
+                  <p className="muted" style={{ marginTop: 8 }}>
+                    {notifTab === "unacked"
+                      ? "发给你的重要通知都已确认知晓；需协助他人处理的事项可前往「待办事项」查看。"
+                      : "点击通知卡片上的「我已知晓」后，会在这里保留确认记录。"}
+                  </p>
+                </div>
+              );
+            }
+            return (
+              <>
+                {list.slice(0, visibleNotifCount).map((item) => (
+                  <div className="inset notif-card" key={item.id}>
+                    <div className="notif-card-head">
+                      <Badge
+                        tone={
+                          item.ackedByMe
+                            ? "neutral"
+                            : (item.tone ?? (item.urgent ? "danger" : "info"))
+                        }
+                      >
+                        {item.categoryLabel}
+                      </Badge>
+                      {item.timestamp && (
+                        <small className="muted todos-time">
+                          {formatBeijingDateTime(item.timestamp).slice(5, 16)}
+                        </small>
+                      )}
+                    </div>
+                    <strong>{item.title}</strong>
+                    <div className="notif-meta-row">
+                      {item.studentName && <span>学员：{item.studentName}</span>}
+                      {item.teacherName && <span>老师：{item.teacherName}</span>}
+                      {item.detailLine && <span>{item.detailLine}</span>}
+                    </div>
+                    {item.myAck ? (
+                      <small className="muted">
+                        我已知晓 ·{" "}
+                        {formatBeijingDateTime(item.myAck.at).slice(5, 16)}
+                      </small>
+                    ) : (
+                      item.acks.length > 0 && (
+                        <small className="muted">
+                          已知晓：{item.acks.map((a) => a.name).join("、")}
+                          {item.acks[item.acks.length - 1]?.at
+                            ? ` · ${formatBeijingDateTime(item.acks[item.acks.length - 1].at).slice(5, 16)}`
+                            : ""}
+                        </small>
+                      )
+                    )}
+                    <div className="row wrap" style={{ marginTop: 4 }}>
+                      {item.actions.map((action, idx) => (
+                        <Button
+                          key={action.label + action.path}
+                          size="xs"
+                          variant={idx === 0 ? "secondary" : "ghost"}
+                          onClick={() => {
+                            navigate(action.path);
+                            setNotifications(false);
+                          }}
+                        >
+                          {action.label}
+                          {action.label === "去同步管理" && (
+                            <ArrowRight size={13} />
+                          )}
+                        </Button>
+                      ))}
+                      {!item.ackedByMe && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={preview}
+                          onClick={async () => {
+                            try {
+                              const ackIds = item.ackIds ?? [item.id];
+                              const res = await act(
+                                ackIds.length > 1
+                                  ? { type: "notification.ackAll", ids: ackIds }
+                                  : { type: "notification.ack", id: ackIds[0] },
+                              );
+                              toast(res.message || "已确认知晓");
+                            } catch (err) {
+                              toast(
+                                err instanceof Error
+                                  ? err.message
+                                  : "确认失败",
+                                { tone: "error" },
+                              );
+                            }
+                          }}
+                        >
+                          我已知晓
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {list.length > visibleNotifCount && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setVisibleNotifCount((n) => n + 20)}
+                  >
+                    显示更多（剩余 {list.length - visibleNotifCount} 条）
+                  </Button>
+                )}
+              </>
+            );
+          })()}
+
           <div className="inset">
             <strong>欢迎使用 Crazy Talk</strong>
             <p className="muted" style={{ marginTop: 8 }}>

@@ -9,31 +9,41 @@ import {
 import { operationsNow } from "@crazytalk/shared";
 import ClassInOperationFeedback from "./ClassInOperationFeedback";
 import CourseSyncLink from "./CourseSyncLink";
+import LessonDetailView from "./LessonDetailView";
 import { hasSyncIssue, lessonSyncCategory, lessonSyncReason } from "../lib/lessonSync";
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
   type Lesson,
   cancellationCharge,
   canChangeStudentLesson,
+  isDemoClockEnabled,
+  isLessonInClassInChangeLockWindow,
+  lessonAttendanceBlocker,
+  lessonChangeLockMessage,
+  needsLessonOutcomeReview,
+  schedulingNow,
   teacherName,
-  lessonSchema,
-  adminCancellationAbsenceTag,
-  isAwaitingAttendanceReceipt,
-  studentCancellationLeadMinutes,
-  formatCancellationLead,
-  lessonConflictLabel,
-  lessonConflictReasons,
-  requiresPostClassPhoto,
-  hasPostClassPhoto,
-  pendingConfirmationReasons,
+  isPendingExternalCancelVerification,
   getStudentCancelEntitlement,
   scheduleUnits,
+  findMatchingEffectiveLeaveForLesson,
+  formatBeijingDateTime,
 } from "@crazytalk/shared";
 import { ImageLightbox } from "./ImageLightbox";
+import {
+  LessonReviewDrawer,
+  lessonReviewLabel,
+  shouldShowLessonReviewAction,
+} from "./LessonReviewModal";
+import { RescheduleLessonModal } from "./RescheduleLessonModal";
+import { VerifyExternalCancelModal } from "./VerifyExternalCancelModal";
+import { recordAttendance as lessonRecordAttendance } from "../lib/lessonAttendance";
+import { lessonStatusLabel } from "../lib/lessonStatus";
 import { useStudentEvents } from "../lib/useStudentEvents";
-import { isOverdueLesson } from "../lib/lessonOrder";
+import { isOverdueLesson, lessonStart } from "../lib/lessonOrder";
 import {
   Avatar,
   Badge,
@@ -197,9 +207,47 @@ function formatEntitlementSummary(
 
 function cancellationWaiverLabel(cancellation?: Lesson["cancellation"]) {
   if (!cancellation?.waived) return "";
+  if (cancellation.responsibility === "老师") return "已豁免老师取消扣款";
   if (cancellation.waiverType === "leader_override") return "教务组长特批免扣";
   if (cancellation.waiverType === "entitlement") return "已使用免扣课时权益";
   return "已豁免学员扣课";
+}
+
+const CORRECT_INCIDENT_REASONS = [
+  "学员缺席",
+  "老师缺席",
+  "老师迟到",
+  "老师早退",
+  "老师网络故障",
+  "学员网络故障",
+  "教材错误或重复",
+  "其他异常",
+] as const;
+
+function initialCorrectOutcome(lesson: Lesson): string {
+  if (
+    lesson.incident?.reason &&
+    (CORRECT_INCIDENT_REASONS as readonly string[]).includes(
+      lesson.incident.reason,
+    )
+  ) {
+    return lesson.incident.reason;
+  }
+  if (
+    lesson.attendance === "正常" ||
+    (CORRECT_INCIDENT_REASONS as readonly string[]).includes(lesson.attendance) ||
+    lesson.attendance === "学员迟到" ||
+    lesson.attendance === "学员早退"
+  ) {
+    return lesson.attendance;
+  }
+  return "正常";
+}
+
+function initialCorrectMinutes(lesson: Lesson): string {
+  const raw =
+    lesson.incident?.minutes ?? lesson.classInTeacherExceptionMinutes;
+  return raw !== undefined ? String(raw) : "";
 }
 
 function defaultIncidentDeduct(reason: string, lesson?: Lesson) {
@@ -212,6 +260,8 @@ export function StudentLessonDrawer({
   lessonId,
   studentId,
   candidateLessonIds,
+  initialTab = "overview",
+  now: propNow,
   onClose,
   onReschedule,
   cancelDirectly = false,
@@ -220,6 +270,8 @@ export function StudentLessonDrawer({
   lessonId: string | null;
   studentId?: string | null;
   candidateLessonIds?: string[];
+  initialTab?: "overview" | "network";
+  now?: number;
   onClose: () => void;
   cancelDirectly?: boolean;
   showStudentInDetails?: boolean;
@@ -240,6 +292,9 @@ export function StudentLessonDrawer({
   const [deduct, setDeduct] = useState(true);
   const [units, setUnits] = useState("");
   const [reason, setReason] = useState("");
+  const [reviewing, setReviewing] = useState(false);
+  const [rescheduling, setRescheduling] = useState(false);
+  const [verifyingExternalCancel, setVerifyingExternalCancel] = useState(false);
   const [cancelKind, setCancelKind] = useState("学员请假");
   const [waiverMode, setWaiverMode] = useState<
     "none" | "entitlement" | "leader_override"
@@ -250,10 +305,20 @@ export function StudentLessonDrawer({
   >("学员");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [attendance, setAttendance] = useState<Lesson["attendance"]>("正常");
-  const [result, setResult] = useState<"已完成" | "缺席">("已完成");
+  const [correctOutcome, setCorrectOutcome] = useState("正常");
+  const [correctMinutes, setCorrectMinutes] = useState("");
   const [discard, setDiscard] = useState<"close" | "back" | null>(null);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(schedulingNow);
+  const [opsNow, setOpsNow] = useState(operationsNow);
+  useEffect(() => {
+    if (isDemoClockEnabled()) return;
+    const timer = window.setInterval(() => {
+      setNowMs(schedulingNow());
+      setOpsNow(operationsNow());
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const candidateKey = candidateLessonIds?.join(",") ?? "";
   useEffect(() => {
     setPickedLessonId(lessonId);
@@ -268,18 +333,30 @@ export function StudentLessonDrawer({
     enabled: !!lesson,
     pageSize: 100,
   });
+  const matchingTeacherLeave =
+    lesson?.leaveFlag
+      ? findMatchingEffectiveLeaveForLesson(data.leaves, lesson)
+      : undefined;
+
   useEffect(() => {
+    const prefillTeacherLeave =
+      cancelDirectly && Boolean(pickedLessonId) && Boolean(matchingTeacherLeave);
     setEditing(cancelDirectly && pickedLessonId ? "cancel" : null);
-    setCancelKind("学员请假");
+    setCancelKind(prefillTeacherLeave ? "老师取消" : "学员请假");
     setWaiverMode("none");
-    setResponsibility("学员");
+    setResponsibility(prefillTeacherLeave ? "老师" : "学员");
     setCancelledAt("");
     setIncidentReason("学员缺席");
     setIncidentMinutes("");
     setError("");
-    setReason("");
+    setReason(prefillTeacherLeave ? matchingTeacherLeave?.reason || "" : "");
     setUnits("");
     setDiscard(null);
+    setReviewing(false);
+    setRescheduling(false);
+    setVerifyingExternalCancel(false);
+    setCorrectOutcome("正常");
+    setCorrectMinutes("");
   }, [pickedLessonId, cancelDirectly]);
   const pickerMode = !lesson && Boolean(studentId) && candidateLessons.length > 0;
   if (pickerMode) {
@@ -380,19 +457,29 @@ export function StudentLessonDrawer({
     );
   }
   if (!lesson) return null;
+  const lessonStartMs = lessonStart(lesson);
+  const lessonEndMs = lessonStartMs + lesson.duration * 60_000;
+  const effectiveOpsNow =
+    propNow ??
+    (lesson.status === "未开始" &&
+    nowMs < lessonEndMs &&
+    !isDemoClockEnabled()
+      ? nowMs
+      : opsNow);
   const student = data.students.find((item) => item.id === lesson.studentId);
   const report = data.reports.find((item) => item.lessonId === lesson.id);
-  const changes = lessonEvents
-    .filter(
-      (event) =>
-        event.relatedType === "lesson" && event.relatedId === lesson.id,
-    )
-    .slice()
-    .sort((a, b) =>
-      (b.recordedAt || b.date).localeCompare(a.recordedAt || a.date),
-    );
+  const detailBlocker = lessonAttendanceBlocker(lesson, effectiveOpsNow, data.reports);
+  const isCorrectTeacherAbsent =
+    editing === "correct" && correctOutcome === "老师缺席";
+  const isCorrectTimed =
+    editing === "correct" &&
+    (correctOutcome === "老师迟到" || correctOutcome === "老师早退");
+  const isCorrectIncident = (
+    CORRECT_INCIDENT_REASONS as readonly string[]
+  ).includes(correctOutcome);
+  const effectiveCorrectDeduct = isCorrectTeacherAbsent ? false : deduct;
   const beforeDeducted = lesson.deducted ? lesson.confirmedUnits : 0;
-  const newDeducted = deduct
+  const newDeducted = effectiveCorrectDeduct
     ? units.trim() === ""
       ? undefined
       : Number(units)
@@ -407,14 +494,46 @@ export function StudentLessonDrawer({
     Number.isFinite(newDeducted)
       ? Math.round((currentBalance + beforeDeducted - newDeducted) * 1e8) / 1e8
       : undefined;
-  const pending = lesson.status === "待确认";
-  const overdueUnstarted = isOverdueLesson(lesson, operationsNow());
-  const editableFacts = lesson.status === "已完成" || lesson.status === "缺席";
-  const canCorrect =
-    lesson.date <= DEMO_TODAY &&
+  const overdueUnstarted = isOverdueLesson(lesson, effectiveOpsNow);
+  const lockedByClassInWindow =
+    lesson.status === "未开始" &&
+    !overdueUnstarted &&
+    isLessonInClassInChangeLockWindow(lesson, nowMs);
+  const isAwaitingReturn =
+    lesson.status === "待确认" &&
+    lessonRecordAttendance(lesson, effectiveOpsNow).includes("等待回传");
+  const canChange =
+    can("student.reschedule") &&
+    !overdueUnstarted &&
+    canChangeStudentLesson(student, lesson, nowMs);
+  const studentStatusBlockedChange =
+    lesson.status === "未开始" &&
+    !overdueUnstarted &&
+    !lockedByClassInWindow &&
+    Boolean(student && ["停课", "结课", "退费"].includes(student.status));
+  const canRegisterIncident =
+    lesson.attendance !== "账号待关联" &&
+    (lockedByClassInWindow || isAwaitingReturn) &&
+    can("lesson.correct");
+  const canRegisterFeedback =
+    lesson.status !== "已取消" &&
+    lesson.attendance !== "账号待关联" &&
+    Boolean(lesson.studentId) &&
+    !lockedByClassInWindow &&
+    !isAwaitingReturn &&
     (lesson.status !== "未开始" || overdueUnstarted) &&
-    can(pending || overdueUnstarted ? "lesson.confirm" : "lesson.correct");
-  const canChange = can("student.reschedule") && canChangeStudentLesson(student, lesson);
+    can("feedback.create");
+  const showReview =
+    shouldShowLessonReviewAction(lesson, effectiveOpsNow) &&
+    can("lesson.confirm");
+  const canCorrect =
+    ["已完成", "缺席"].includes(lesson.status) &&
+    !lesson.classInAttendanceIssue &&
+    !needsLessonOutcomeReview(lesson, effectiveOpsNow) &&
+    can("lesson.correct");
+  const canVerifyExternalCancel =
+    isPendingExternalCancelVerification(lesson, data.tasks) &&
+    can("student.edit");
   const canExtraWaive = can("lesson.waive_extra");
   const entitlement = getStudentCancelEntitlement(data, lesson.studentId);
   const cancelAtIso = cancelledAt
@@ -455,17 +574,17 @@ export function StudentLessonDrawer({
       : undefined;
   const dirty =
     editing === "cancel"
-      ? !!reason.trim() ||
-        responsibility !== "学员" ||
+      ? reason !== (matchingTeacherLeave?.reason || "") ||
+        responsibility !== (matchingTeacherLeave ? "老师" : "学员") ||
         waiverMode !== "none" ||
-        cancelKind !== "学员请假"
+        cancelKind !== (matchingTeacherLeave ? "老师取消" : "学员请假")
       : editing === "incident"
         ? !!reason.trim() || !!incidentMinutes.trim()
         : editing === "correct" &&
         (!!reason.trim() ||
-          deduct !== (lesson.deducted || pending) ||
-          (editableFacts &&
-            (attendance !== lesson.attendance || result !== lesson.status)) ||
+          effectiveCorrectDeduct !== lesson.deducted ||
+          correctOutcome !== initialCorrectOutcome(lesson) ||
+          correctMinutes !== initialCorrectMinutes(lesson) ||
           units !==
             (lesson.confirmedUnits === undefined
               ? ""
@@ -481,19 +600,18 @@ export function StudentLessonDrawer({
   }
   function startCorrect() {
     if (!lesson) return;
+    const nextOutcome = initialCorrectOutcome(lesson);
     setEditing("correct");
     setError("");
     setReason("");
-    setDeduct(lesson.deducted || lesson.status === "待确认" || overdueUnstarted);
+    setDeduct(nextOutcome === "老师缺席" ? false : lesson.deducted);
     setUnits(
       lesson.confirmedUnits === undefined
-        ? overdueUnstarted
-          ? String(lesson.plannedUnits ?? scheduleUnits(lesson.duration) ?? 1)
-          : ""
+        ? ""
         : String(lesson.confirmedUnits),
     );
-    setAttendance(lesson.attendance);
-    setResult(lesson.status === "缺席" ? "缺席" : "已完成");
+    setCorrectOutcome(nextOutcome);
+    setCorrectMinutes(initialCorrectMinutes(lesson));
   }
   async function save() {
     if (!lesson || !editing || saving) return;
@@ -547,24 +665,77 @@ export function StudentLessonDrawer({
       }
       return;
     }
-    if (!reason.trim()) {
-      setError(
-        editing === "cancel" ? "请填写取消原因" : "请填写更正或确认原因",
-      );
+    if (editing === "correct") {
+      if (!reason.trim()) {
+        setError("请填写更正原因");
+        return;
+      }
+      if (
+        isCorrectTimed &&
+        (!correctMinutes.trim() ||
+          !Number.isInteger(Number(correctMinutes)) ||
+          Number(correctMinutes) < 0)
+      ) {
+        setError("请填写非负整数异常分钟数");
+        return;
+      }
+      if (
+        effectiveCorrectDeduct &&
+        (!units.trim() || !Number.isFinite(Number(units)) || Number(units) <= 0)
+      ) {
+        setError("请填写已核实的扣课数量");
+        return;
+      }
+      setSaving(true);
+      try {
+        if (isCorrectIncident) {
+          await act({
+            type: "lesson.incident",
+            id: lesson.id,
+            reason: correctOutcome,
+            ...(isCorrectTimed ? { minutes: Number(correctMinutes) } : {}),
+            note: reason.trim(),
+            deduct: effectiveCorrectDeduct,
+            ...(effectiveCorrectDeduct ? { units: Number(units) } : {}),
+          });
+        } else {
+          await act({
+            type: "lesson.correct",
+            id: lesson.id,
+            deduct: effectiveCorrectDeduct,
+            reason: reason.trim(),
+            attendance: correctOutcome as Lesson["attendance"],
+            result: "已完成",
+            ...(effectiveCorrectDeduct ? { units: Number(units) } : {}),
+          });
+        }
+        if (!mounted.current) return;
+        toast("课程结果已更正");
+        setEditing(null);
+      } catch (cause) {
+        setError(
+          cause instanceof Error ? cause.message : "操作未完成，请检查填写内容",
+        );
+      } finally {
+        setSaving(false);
+      }
       return;
     }
-    if (
-      editing === "correct" &&
-      deduct &&
-      (!units.trim() || !Number.isFinite(Number(units)) || Number(units) <= 0)
-    ) {
-      setError("请填写已核实的扣课数量");
+    if (!reason.trim()) {
+      setError("请填写取消原因");
       return;
     }
     setSaving(true);
     try {
       if (editing === "cancel") {
-        if (!canChange) throw new Error("这节课当前无法取消");
+        const liveNow = schedulingNow();
+        if (!canChangeStudentLesson(student, lesson, liveNow)) {
+          throw new Error(
+            isLessonInClassInChangeLockWindow(lesson, liveNow)
+              ? lessonChangeLockMessage("cancel")
+              : "这节课当前无法取消",
+          );
+        }
         const cancelledIso = cancelledAt
           ? cancelledAt.length === 16
             ? `${cancelledAt}:00+08:00`
@@ -583,30 +754,6 @@ export function StudentLessonDrawer({
         if (!mounted.current) return;
         toast(`${student?.name} ${lesson.date} ${lesson.time} 的课程已取消`);
         if (cancelDirectly) onClose();
-      } else if (pending || overdueUnstarted) {
-        await act({
-          type: "lesson.resolve",
-          ids: [lesson.id],
-          decision: deduct
-            ? lesson.attendance === "学员缺席"
-              ? "缺席"
-              : "扣课"
-            : "不扣",
-          ...(overdueUnstarted ? { conclusion: "正常上课" } : {}),
-          reason,
-          ...(deduct ? { units: Number(units) } : {}),
-        });
-        toast("课程结果已确认");
-      } else {
-        await act({
-          type: "lesson.correct",
-          id: lesson.id,
-          deduct,
-          reason,
-          ...(editableFacts ? { attendance, result } : {}),
-          ...(deduct ? { units: Number(units) } : {}),
-        });
-        toast("课程结果已更正");
       }
       setEditing(null);
     } catch (cause) {
@@ -620,10 +767,10 @@ export function StudentLessonDrawer({
   return (
     <>
       <Drawer
-        open
+        open={!reviewing && !rescheduling && !verifyingExternalCancel}
         onClose={() => saving ? onClose() : requestClose("close")}
         title={cancelDirectly ? "取消课程" : "课程详情"}
-        width={620}
+        width={640}
         footer={
           editing ? (
             <div className={editing === "cancel" ? "sc-cancel-footer" : undefined}>
@@ -655,15 +802,42 @@ export function StudentLessonDrawer({
                       ? "确认取消课程"
                       : editing === "incident"
                         ? "提交异常登记"
-                        : pending || overdueUnstarted
-                          ? "确认课程结果"
-                          : "保存更正"}
+                        : "保存更正"}
                 </Button>
               </div>
             </div>
           ) : (
             <>
-              {lesson.status !== "已取消" && (can("lesson.confirm") || can("lesson.correct")) && (
+              {canChange && (
+                <Button
+                  onClick={() => {
+                    if (onReschedule) {
+                      onClose();
+                      onReschedule(lesson.id);
+                    } else {
+                      setRescheduling(true);
+                    }
+                  }}
+                >
+                  调课
+                </Button>
+              )}
+              {canChange && (
+                <Button
+                  variant="danger"
+                  onClick={() => {
+                    setEditing("cancel");
+                    setReason(matchingTeacherLeave?.reason || "");
+                    setError("");
+                    setResponsibility(matchingTeacherLeave ? "老师" : "学员");
+                    setCancelKind(matchingTeacherLeave ? "老师取消" : "学员请假");
+                    setCancelledAt("");
+                  }}
+                >
+                  取消课程
+                </Button>
+              )}
+              {canRegisterIncident && (
                 <Button
                   onClick={() => {
                     const initialReason = lesson.incident?.reason || "学员缺席";
@@ -688,32 +862,32 @@ export function StudentLessonDrawer({
                   异常登记
                 </Button>
               )}
-              {canChange && onReschedule && (
-                <Button
-                  onClick={() => {
-                    onClose();
-                    onReschedule(lesson.id);
-                  }}
+              {canRegisterFeedback && (
+                <Link
+                  to={`/feedback?new=1&student=${lesson.studentId}&lesson=${lesson.id}`}
                 >
-                  调课
-                </Button>
+                  <Button>登记反馈</Button>
+                </Link>
               )}
-              {canChange && (
+              {showReview && (
                 <Button
-                  variant="danger"
-                  onClick={() => {
-                    setEditing("cancel");
-                    setReason("");
-                    setError("");
-                    setResponsibility("学员");
-                  }}
+                  variant="primary"
+                  onClick={() => setReviewing(true)}
                 >
-                  取消课程
+                  {lessonReviewLabel(lesson, effectiveOpsNow, data.reports)}
                 </Button>
               )}
               {canCorrect && (
                 <Button variant="primary" onClick={startCorrect}>
-                  {pending ? "确认课时" : overdueUnstarted ? "人工确认完课" : "更正结果"}
+                  更正结果
+                </Button>
+              )}
+              {canVerifyExternalCancel && (
+                <Button
+                  variant="primary"
+                  onClick={() => setVerifyingExternalCancel(true)}
+                >
+                  核实外部取消
                 </Button>
               )}
               <Button onClick={() => requestClose("close")}>关闭</Button>
@@ -722,183 +896,36 @@ export function StudentLessonDrawer({
         }
       >
         <div className="stack sc-lesson-drawer">
-          {editing !== "cancel" && (
+          {!editing && (
             <>
-              <div className="sc-cancel-summary-card">
-                <div className="sc-cancel-summary-head">
-                  <h3>课程信息</h3>
-                  <div className="sc-detail-badges">
-                    <Badge
-                      tone={
-                        lesson.status === "已取消"
-                          ? "neutral"
-                          : lesson.status === "已完成"
-                            ? "success"
-                            : "info"
-                      }
-                    >
-                      {lesson.status}
-                    </Badge>
-                    {(() => {
-                      const cancelTag = adminCancellationAbsenceTag(lesson);
-                      return cancelTag ? (
-                        <Badge tone={cancelTag === "已豁免" ? "info" : "warning"}>
-                          {cancelTag}
-                        </Badge>
-                      ) : null;
-                    })()}
-                    {lesson.conflict && (
-                      <Badge tone="danger">{lessonConflictLabel(data, lesson)}</Badge>
-                    )}
-                    {requiresPostClassPhoto(lesson) && !hasPostClassPhoto(data.reports, lesson.id) ? (
-                      <Badge tone="warning">待老师传图</Badge>
-                    ) : null}
-                  </div>
-                </div>
-                <dl className="sc-cancel-summary-grid">
-                  <div>
-                    <dt>学员</dt>
-                    <dd>{student?.name || "未关联学员"}</dd>
-                  </div>
-                  <div>
-                    <dt>上课时间</dt>
-                    <dd>
-                      {lesson.date} {weekdayLabel(lesson.date)} {lesson.time}–
-                      {lessonEnd(lesson.time, lesson.duration)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>教学老师</dt>
-                    <dd>{teacherName(data, lesson.teacherId)}</dd>
-                  </div>
-                  <div>
-                    <dt>课程教材</dt>
-                    <dd>{lesson.material || "未填写"}</dd>
-                  </div>
-                  <div>
-                    <dt>课程类型</dt>
-                    <dd>{lesson.kind}</dd>
-                  </div>
-                  <div>
-                    <dt>课程时长</dt>
-                    <dd>{lesson.duration} 分钟</dd>
-                  </div>
-                  <div>
-                    <dt>ClassIn 同步</dt>
-                    <dd className="row wrap">
-                      <Badge
-                        tone={
-                          lesson.syncState === "completed"
-                            ? "success"
-                            : lesson.syncState === "failed" || lesson.sync === "未同步"
-                              ? "danger"
-                              : lesson.syncState === "uncertain" || lesson.syncState === "blocked" || lesson.sync === "处理中"
-                                ? "warning"
-                                : "neutral"
-                        }
-                      >
-                        {lessonSyncCategory(lesson)}
-                      </Badge>
-                      <CourseSyncLink lesson={lesson} detail />
-                      {(hasSyncIssue(lesson) ||
-                        lesson.syncState === "uncertain" ||
-                        lesson.syncState === "blocked") &&
-                      lesson.syncReason ? (
-                        <small className="muted">{lessonSyncReason(lesson)}</small>
-                      ) : null}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>出勤情况</dt>
-                    <dd>
-                      {lesson.status === "未开始"
-                        ? "待上课"
-                        : lesson.status === "已取消"
-                          ? (() => {
-                              const cancelTag = adminCancellationAbsenceTag(lesson);
-                              const waiverText = cancellationWaiverLabel(lesson.cancellation);
-                              return cancelTag === "已豁免"
-                                ? `已豁免（${waiverText === "教务组长特批免扣" ? "教务组长特批免扣" : waiverText === "已使用免扣课时权益" ? "已使用免扣课时权益" : "免扣学员课时"}）`
-                                : cancelTag === "学员缺席"
-                                  ? "学员缺席（课前 3 小时内取消）"
-                                  : "课程已取消";
-                            })()
-                          : isAwaitingAttendanceReceipt(lesson)
-                            ? "待回传"
-                            : lesson.attendance}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>课时结果</dt>
-                    <dd>{lessonCharge(lesson)}</dd>
-                  </div>
-                </dl>
-              </div>
-              {lesson.conflict && (
-                <div className="sc-detail-alert is-danger" role="status">
-                  <div className="sc-detail-alert-head">
-                    <AlertTriangle size={15} />
-                    <strong>排课冲突</strong>
-                  </div>
-                  <p className="sc-detail-alert-body">
-                    冲突说明：{lessonConflictReasons(data, lesson).join("；") || lessonConflictLabel(data, lesson)}，请及时与老师和学员协调调课或取消。
-                  </p>
+              <LessonDetailView
+                lesson={lesson}
+                data={data}
+                allData={data}
+                now={effectiveOpsNow}
+                events={lessonEvents}
+                blockerDetail={detailBlocker?.dataStatus ? detailBlocker.detail : undefined}
+                initialTab={initialTab}
+                canViewFeedback={can("feedback.view")}
+                onNavigateFeedback={() => requestClose("close")}
+                onImageZoom={(src) => setLightboxSrc(src)}
+                extraTopContent={
+                  <ClassInOperationFeedback
+                    studentId={lesson.studentId}
+                    lessonId={lesson.id}
+                  />
+                }
+              />
+              {lockedByClassInWindow && (
+                <div className="notice" role="status">
+                  距开课不足 20 分钟或已开课，ClassIn 已锁定课节，不可取消或调课；请使用「异常登记」处理，如需补课请手动补课时。
                 </div>
               )}
-              {(() => {
-                const pendingReasons = pendingConfirmationReasons(lesson, data.reports);
-                if (!pendingReasons.length) return null;
-                return (
-                  <div className="sc-detail-alert is-warning">
-                    <div className="sc-detail-alert-head">
-                      <Clock3 size={15} />
-                      <strong>待确认原因</strong>
-                    </div>
-                    {pendingReasons.length === 1 ? (
-                      <p className="sc-detail-alert-body">{pendingReasons[0]}</p>
-                    ) : (
-                      <ul className="sc-detail-alert-list">
-                        {pendingReasons.map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                );
-              })()}
-              {lesson.incident && (
-                <div className="sc-detail-alert is-warning">
-                  <div className="sc-detail-alert-head">
-                    <ShieldAlert size={15} />
-                    <strong>
-                      异常记录 · {lesson.incident.reason}
-                      {lesson.incident.minutes != null ? `（${lesson.incident.minutes} 分钟）` : ""}
-                    </strong>
-                  </div>
-                  <p className="sc-detail-alert-body">{lesson.incident.note}</p>
-                  <small className="sc-detail-alert-meta">
-                    登记人：{lesson.incident.operator}
-                  </small>
+              {studentStatusBlockedChange && student && (
+                <div className="notice" role="status">
+                  学员当前为{student.status}状态，不可调课或取消。
                 </div>
               )}
-              {lesson.status === "已取消" && lesson.cancellation && (() => {
-                const lead = studentCancellationLeadMinutes(lesson);
-                const waiverText = cancellationWaiverLabel(lesson.cancellation);
-                return (
-                  <div
-                    className={`sc-detail-alert ${lesson.cancellation.waived ? "is-info" : "is-neutral"}`}
-                  >
-                    <div className="sc-detail-alert-head">
-                      <Info size={15} />
-                      <strong>取消记录 · {lesson.cancellation.kind}</strong>
-                    </div>
-                    <p className="sc-detail-alert-body">
-                      {lead !== null ? `（${formatCancellationLead(lead)}）` : "课程已取消"}
-                      {waiverText ? ` · ${waiverText}` : ""}
-                    </p>
-                  </div>
-                );
-              })()}
             </>
           )}
           {editing === "incident" && (
@@ -993,50 +1020,75 @@ export function StudentLessonDrawer({
           )}
           {editing === "correct" && (
             <section {...(saving ? {inert:""}: {})} className="sc-editor">
-              <h3>{pending ? "确认本节课时" : overdueUnstarted ? "人工确认完课" : "更正本节记录"}</h3>
-              {editableFacts && (
-                <>
-                  <p className="sc-caption">
-                    原记录：{lesson.status} · {lesson.attendance}
-                  </p>
-                  <Field label="课程结果">
-                    <Select
-                      value={result}
-                      onValueChange={(value) => {
-                        if (value === "已完成" || value === "缺席")
-                          setResult(value);
-                      }}
-                    >
-                      <option value="已完成">已完成</option>
-                      <option value="缺席">缺席</option>
-                    </Select>
-                  </Field>
-                  <Field label="出勤情况">
-                    <Select
-                      value={attendance}
-                      onValueChange={(value) => {
-                        const parsed =
-                          lessonSchema.shape.attendance.safeParse(value);
-                        if (parsed.success) setAttendance(parsed.data);
-                      }}
-                    >
-                      {lessonSchema.shape.attendance.options.map((value) => (
-                        <option key={value}>{value}</option>
-                      ))}
-                    </Select>
-                  </Field>
-                </>
-              )}
-              <Field label="课时处理">
+              <h3>更正本节记录</h3>
+              <p className="sc-caption">
+                原记录：{lessonStatusLabel(lesson.status)} ·{" "}
+                {lesson.incident?.reason || lesson.attendance}
+              </p>
+              <Field label="考勤 / 异常结论" required>
                 <Select
-                  value={deduct ? "扣课" : "不扣"}
-                  onValueChange={(value) => setDeduct(value === "扣课")}
+                  value={correctOutcome}
+                  onValueChange={(value) => {
+                    setCorrectOutcome(value);
+                    if (value === "老师缺席") setDeduct(false);
+                  }}
                 >
-                  <option value="扣课">扣课</option>
-                  <option value="不扣">不扣课时</option>
+                  {[
+                    "正常",
+                    ...CORRECT_INCIDENT_REASONS,
+                    ...(lesson.attendance === "学员迟到" ||
+                    lesson.attendance === "学员早退"
+                      ? [lesson.attendance]
+                      : []),
+                  ].map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
                 </Select>
               </Field>
-              {deduct && (
+              {isCorrectTimed && (
+                <Field label="异常分钟数" required>
+                  <input
+                    aria-label="异常分钟数"
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={correctMinutes}
+                    onChange={(event) => setCorrectMinutes(event.target.value)}
+                  />
+                </Field>
+              )}
+              <Field
+                label="课时处理"
+                required
+                hint={
+                  isCorrectTeacherAbsent
+                    ? "老师缺席不扣学员课时，保存后将自动退回或免扣"
+                    : undefined
+                }
+              >
+                <Select
+                  value={effectiveCorrectDeduct ? "扣课" : "不扣"}
+                  onValueChange={(value) => {
+                    if (isCorrectTeacherAbsent && value === "扣课") return;
+                    setDeduct(value === "扣课");
+                  }}
+                >
+                  {(isCorrectTeacherAbsent
+                    ? [{ value: "不扣", label: "不扣课时" }]
+                    : [
+                        { value: "扣课", label: "扣课" },
+                        { value: "不扣", label: "不扣课时" },
+                      ]
+                  ).map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              {effectiveCorrectDeduct && (
                 <Field
                   label="本节扣课数量"
                   required
@@ -1057,7 +1109,7 @@ export function StudentLessonDrawer({
                   ? "；余额尚无法核算"
                   : `；确认后余额 ${previewBalance} 课时（当前 ${currentBalance}）`}
               </p>
-              <Field label={pending || overdueUnstarted ? "确认说明" : "更正原因"} required>
+              <Field label="更正原因" required>
                 <textarea
                   value={reason}
                   onChange={(event) => setReason(event.target.value)}
@@ -1065,7 +1117,9 @@ export function StudentLessonDrawer({
               </Field>
             </section>
           )}
-          <ClassInOperationFeedback studentId={lesson.studentId} lessonId={lesson.id} />
+          {editing && editing !== "cancel" && (
+            <ClassInOperationFeedback studentId={lesson.studentId} lessonId={lesson.id} />
+          )}
           {editing === "cancel" && (
             <>
               <div className="sc-cancel-summary-card">
@@ -1289,6 +1343,24 @@ export function StudentLessonDrawer({
                     </div>
                   );
                 })()}
+                {responsibility === "老师" && matchingTeacherLeave && (
+                  <div className="sc-entitlement-card is-free">
+                    <div className="sc-entitlement-head">
+                      <Info size={16} />
+                      <strong>
+                        关联老师请假/取消课记录
+                        {matchingTeacherLeave.waiveCancelPenalty
+                          ? " · TM 已标记豁免取消扣款"
+                          : ""}
+                      </strong>
+                    </div>
+                    <p className="sc-entitlement-desc">
+                      {matchingTeacherLeave.submittedAt
+                        ? `提交基准时间：${formatBeijingDateTime(matchingTeacherLeave.submittedAt).slice(0, 16)}（留空下方实际取消时间时，将按该提交时间计算提前量，不因审批/跟进延迟误罚老师）。`
+                        : "当前取消将关联老师请假记录。"}
+                    </p>
+                  </div>
+                )}
                 <Field label="实际取消时间（北京时间，选填）" hint="补录取消或核对课前时间差时填写，留空按当前操作时间计算。">
                   <input
                     aria-label="实际取消时间"
@@ -1312,96 +1384,6 @@ export function StudentLessonDrawer({
               {error}
             </p>
           )}
-          {!editing && (
-            <>
-              <section className="sc-detail-section">
-                <h3>教材进度</h3>
-                {report ? (
-                  <div className="sc-report">
-                    <strong>{report.material}</strong>
-                    {report.screenshot ? (
-                      <button
-                        type="button"
-                        style={{
-                          border: 0,
-                          background: "transparent",
-                          padding: 0,
-                          cursor: "zoom-in",
-                        }}
-                        onClick={() => setLightboxSrc(report.screenshot!)}
-                      >
-                        <img
-                          src={report.screenshot}
-                          width={240}
-                          alt="当节教材结束页"
-                          style={{
-                            borderRadius: 10,
-                            border: "1px solid var(--ct-gray-200)",
-                            display: "block",
-                          }}
-                        />
-                      </button>
-                    ) : null}
-                    <p className="muted">
-                      {report.date} · {teacherName(data, report.teacherId)}
-                    </p>
-                    {report.recordedAt && (
-                      <small className="muted">
-                        提交于 {reportSubmittedAt(report.recordedAt)}
-                      </small>
-                    )}
-                    {report.rating > 0 && <p>评分：{report.rating} 分</p>}
-                    {report.comment && <p>{report.comment}</p>}
-                  </div>
-                ) : (
-                  <p className="muted">尚未上传本节教材进度图</p>
-                )}
-              </section>
-              <section className="sc-detail-section">
-                <h3>课程备注</h3>
-                {lesson.note ? (
-                  <p className="sc-note-text">{lesson.note}</p>
-                ) : (
-                  <p className="muted">暂无备注</p>
-                )}
-              </section>
-              {changes.length > 0 && (
-                <section className="sc-detail-section">
-                  <h3>变更记录</h3>
-                  <ol className="sc-change-timeline">
-                    {changes.map((change) => {
-                      const parsed = parseLessonChange(change);
-                      return (
-                        <li key={change.id} className="sc-change-item">
-                          <div className="sc-change-body">
-                            <div className="sc-change-head">
-                              <span className="sc-change-title">
-                                <strong>{change.type}</strong>
-                                {parsed.tag && (
-                                  <span
-                                    className={`sc-change-tag is-${parsed.tagTone ?? "neutral"}`}
-                                  >
-                                    {parsed.tag}
-                                  </span>
-                                )}
-                              </span>
-                              <time className="sc-change-time">
-                                {formatChangeTimestamp(change.recordedAt, change.date)}
-                              </time>
-                            </div>
-                            <p className="sc-change-desc">{parsed.body}</p>
-                            <small className="sc-change-meta">
-                              操作人：{change.operator}
-                            </small>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ol>
-                </section>
-              )}
-            </>
-          )}
         </div>
       </Drawer>
       <ImageLightbox
@@ -1411,6 +1393,7 @@ export function StudentLessonDrawer({
       />
       <Modal
         open={discard !== null}
+        width={400}
         onClose={() => setDiscard(null)}
         title="放弃本次修改？"
         description="尚未保存的内容将不会保留。"
@@ -1434,6 +1417,19 @@ export function StudentLessonDrawer({
       >
         <p>可以继续编辑并保存，或放弃本次修改。</p>
       </Modal>
+      <LessonReviewDrawer
+        lesson={reviewing ? lesson : null}
+        now={effectiveOpsNow}
+        onClose={() => setReviewing(false)}
+      />
+      <RescheduleLessonModal
+        lesson={rescheduling ? lesson : null}
+        onClose={() => setRescheduling(false)}
+      />
+      <VerifyExternalCancelModal
+        lesson={verifyingExternalCancel ? lesson : null}
+        onClose={() => setVerifyingExternalCancel(false)}
+      />
     </>
   );
 }

@@ -42,13 +42,16 @@ import {
 } from "./state-response";
 import { extractFileIds } from "./integrations/file-access";
 import {
+  LEGACY_SESSION_COOKIE,
   optionalIdentity,
   requireIdentity,
   assertOrigin,
   passwordHash,
   passwordMatches,
+  sessionCookieName,
   tokenHash,
   sessionToken,
+  sessionTokenWithCookie,
 } from "./auth";
 import { checkRateLimit, clientIp } from "./rate-limit";
 import { applyBusinessEffects } from "../../../packages/shared/src/businessEffects";
@@ -74,9 +77,22 @@ import {
   canBusiness,
   type BusinessIdentity,
 } from "../../../packages/shared/src/access";
-import { studentInScope } from "../../../packages/shared/src/organization";
+import { studentInScope, tmStudentIds } from "../../../packages/shared/src/organization";
 import { transition } from "../../../packages/shared/src/domain";
 import { configureBusinessClock, isTeacherAccount, type DemoState } from "../../../packages/shared/src/model";
+import {
+  CLASSIN_NETWORK_ABNORMAL_THRESHOLD,
+  calcThreeTierPercentages,
+  formatClassInDevice,
+  formatClassInExitReason,
+  isAbnormalExitReason,
+  isNetworkDisconnectReason,
+  summarizeNetworkReports,
+  type ClassInClassroomExitItem,
+  type ClassInNetworkReportItem,
+  type LessonNetworkReportsResponse,
+  type ParticipantNetworkSummary,
+} from "../../../packages/shared/src/classInNetwork";
 async function readAccountLanguage(
   db: Pick<Prisma.TransactionClient, "account">,
   accountId: string,
@@ -158,6 +174,19 @@ function visibleEventsForIdentity(
   const canAudit = canBusiness(state, identity, "audit.view");
   if (identity.teacherId) {
     return state.events.filter((e) => e.teacherId === identity.teacherId);
+  }
+  if (account.roleId === "tm") {
+    const managedTeacherIds = new Set(
+      state.teachers
+        .filter((t) => t.tmAccountId === account.id)
+        .map((t) => t.id),
+    );
+    const visibleStudentIds = tmStudentIds(state, account.id);
+    return state.events.filter(
+      (e) =>
+        (e.teacherId && managedTeacherIds.has(e.teacherId)) ||
+        (e.studentId && visibleStudentIds.has(e.studentId)),
+    );
   }
   if (account.scope === "全部") {
     return canAudit ? state.events : state.events.filter((e) => !!e.studentId);
@@ -242,6 +271,68 @@ const loginSchema = z.object({
   password: z.string().min(1),
   portal: z.enum(["admin", "teacher"]).optional(),
 });
+function buildParticipantNetworkSummary(
+  role: "teacher" | "student",
+  name: string,
+  device: number | undefined,
+  firstInTime: string | undefined,
+  reports: ClassInNetworkReportItem[],
+  exits: ClassInClassroomExitItem[],
+): ParticipantNetworkSummary {
+  const roleReports = reports.filter((item) => item.role === role);
+  const roleExits = exits.filter((item) => item.role === role);
+  const abnormalExits = roleExits.filter((item) => item.isAbnormal);
+  let totalSamples = 0;
+  let totalGood = 0;
+  let totalNormal = 0;
+  let totalBad = 0;
+  let totalPoor = 0;
+  let totalNotReach = 0;
+  let poorReportCount = 0;
+  let offlineReportCount = 0;
+  let issueCount = 0;
+  for (const r of roleReports) {
+    totalSamples += r.total;
+    totalGood += r.good;
+    totalNormal += r.normal;
+    totalBad += r.bad;
+    totalPoor += r.poor;
+    totalNotReach += r.notReach;
+    if (r.isPoor) poorReportCount += 1;
+    if (r.isOffline) offlineReportCount += 1;
+    if (r.isIssue) issueCount += 1;
+  }
+  const status: ParticipantNetworkSummary["status"] =
+    roleReports.length === 0
+      ? "暂无数据"
+      : issueCount >= CLASSIN_NETWORK_ABNORMAL_THRESHOLD
+        ? "网络异常"
+        : "正常";
+  return {
+    role,
+    name,
+    device,
+    deviceLabel: formatClassInDevice(device),
+    firstInTime,
+    totalReports: roleReports.length,
+    issueCount,
+    poorReportCount,
+    offlineReportCount,
+    status,
+    percentages: calcThreeTierPercentages(
+      totalGood,
+      totalNormal,
+      totalBad,
+      totalPoor,
+      totalNotReach,
+      totalSamples,
+    ),
+    reports: roleReports,
+    abnormalExits,
+    allExits: roleExits,
+  };
+}
+
 @Controller()
 export class BusinessController {
   @Post("session")
@@ -281,9 +372,11 @@ export class BusinessController {
         expiresAt: new Date(Date.now() + 86400000),
       },
     });
+    const cookieName = sessionCookieName(isTeacher ? "teacher" : "admin");
     res.setHeader(
       "Set-Cookie",
-      "ct_session=" +
+      cookieName +
+        "=" +
         token +
         "; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400" +
         (process.env.NODE_ENV === "production" ? "; Secure" : ""),
@@ -309,13 +402,28 @@ export class BusinessController {
     @Req() req: IncomingMessage,
     @Res({ passthrough: true }) res: ServerResponse,
   ) {
-    await requireIdentity(req, true);
-    await database.session.deleteMany({
-      where: { id: tokenHash(sessionToken(req)) },
-    });
+    const identity = await requireIdentity(req, true);
+    const active = sessionTokenWithCookie(req);
+    const activeToken = active?.token || sessionToken(req);
+    if (activeToken) {
+      await database.session.deleteMany({
+        where: { id: tokenHash(activeToken) },
+      });
+    }
+    const isTeacher =
+      identity.roleId === "teacher" || Boolean(identity.teacherId);
+    const portalCookie = sessionCookieName(isTeacher ? "teacher" : "admin");
+    const clearCookie = (name: string) =>
+      name +
+      "=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0" +
+      (process.env.NODE_ENV === "production" ? "; Secure" : "");
+    const cookiesToClear =
+      active?.cookieName === LEGACY_SESSION_COOKIE
+        ? [clearCookie(portalCookie), clearCookie(LEGACY_SESSION_COOKIE)]
+        : [clearCookie(portalCookie)];
     res.setHeader(
       "Set-Cookie",
-      "ct_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0",
+      cookiesToClear.length === 1 ? cookiesToClear[0] : cookiesToClear,
     );
     return { message: "已退出" };
   }
@@ -659,6 +767,136 @@ export class BusinessController {
       pageSize,
       total: filtered.length,
       items: filtered.slice(skip, skip + pageSize),
+    };
+  }
+  @Get("lessons/:id/network-reports") async lessonNetworkReports(
+    @Req() req: IncomingMessage,
+    @Param("id") lessonId: string,
+  ): Promise<LessonNetworkReportsResponse> {
+    const identity = await requireIdentity(req);
+    const snapshot = await readAuthoritativeSnapshot();
+    const state = snapshot.state;
+    const lesson = state.lessons.find((item) => item.id === lessonId);
+    if (!lesson) {
+      throw new NotFoundException("找不到这节课");
+    }
+    if (identity.teacherId) {
+      if (lesson.teacherId !== identity.teacherId) {
+        throw new ForbiddenException("课程不在当前老师范围内");
+      }
+    } else if (!canViewStudent(state, identity, lesson.studentId)) {
+      throw new ForbiddenException("学员不在当前数据范围内");
+    }
+
+    const [rawReports, rawExits] = await Promise.all([
+      database.classInNetworkReport.findMany({
+        where: { lessonId },
+        orderBy: [{ reportTime: "asc" }, { actionTime: "asc" }],
+      }),
+      database.classInClassroomExit.findMany({
+        where: { lessonId },
+        orderBy: { actionTime: "asc" },
+      }),
+    ]);
+
+    const reports: ClassInNetworkReportItem[] = rawReports.map((r) => ({
+      id: r.id,
+      lessonId: r.lessonId,
+      uid: r.uid,
+      role: r.role === "teacher" ? "teacher" : "student",
+      actionTime: r.actionTime,
+      reportTime: r.reportTime,
+      mediaDuration: r.mediaDuration,
+      localIP: r.localIP,
+      socket: r.socket === "TCP" ? "TCP" : "UDP",
+      mediaPort: r.mediaPort,
+      good: r.good,
+      normal: r.normal,
+      bad: r.bad,
+      poor: r.poor,
+      notReach: r.notReach,
+      total: r.total,
+      avgDelay: r.avgDelay,
+      avgVariance: r.avgVariance,
+      loss: r.loss,
+      udpTotalPkts: r.udpTotalPkts,
+      isPoor: r.isPoor,
+      isOffline: r.isOffline,
+      isIssue: r.isIssue,
+      gatewayGood: r.gatewayGood,
+      gatewayNormal: r.gatewayNormal,
+      gatewayBad: r.gatewayBad,
+      gatewayPoor: r.gatewayPoor,
+      gatewayNotReach: r.gatewayNotReach,
+      gatewayTotal: r.gatewayTotal,
+      gatewayAvgDelay: r.gatewayAvgDelay,
+      gatewayAvgVariance: r.gatewayAvgVariance,
+      gatewayLoss: r.gatewayLoss,
+      gatewayAddress: r.gatewayAddress,
+      gateway2Good: r.gateway2Good,
+      gateway2Normal: r.gateway2Normal,
+      gateway2Bad: r.gateway2Bad,
+      gateway2Poor: r.gateway2Poor,
+      gateway2NotReach: r.gateway2NotReach,
+      gateway2Total: r.gateway2Total,
+      gateway2AvgDelay: r.gateway2AvgDelay,
+      gateway2AvgVariance: r.gateway2AvgVariance,
+      gateway2Loss: r.gateway2Loss,
+      gateway2Address: r.gateway2Address,
+      cpuLow: r.cpuLow,
+      cpuMedium: r.cpuMedium,
+      cpuHigh: r.cpuHigh,
+      cpuBusy: r.cpuBusy,
+      cpuTotal: r.cpuTotal,
+    }));
+
+    const exits: ClassInClassroomExitItem[] = rawExits.map((e) => ({
+      id: e.id,
+      lessonId: e.lessonId,
+      uid: e.uid,
+      role: e.role === "teacher" ? "teacher" : "student",
+      clientId: e.clientId,
+      actionTime: e.actionTime,
+      reason: e.reason,
+      reasonLabel: formatClassInExitReason(e.reason),
+      isAbnormal: isAbnormalExitReason(e.reason),
+      isDisconnect: isNetworkDisconnectReason(e.reason),
+    }));
+
+    const teacherDevice =
+      lesson.classInTeacherDevice ?? lesson.classInNetworkSummary?.teacherDevice;
+    const studentDevice =
+      lesson.classInStudentDevice ?? lesson.classInNetworkSummary?.studentDevice;
+    const summary =
+      summarizeNetworkReports(reports, exits, { teacherDevice, studentDevice }) ??
+      lesson.classInNetworkSummary ??
+      null;
+    const teacherName =
+      state.teachers.find((t) => t.id === lesson.teacherId)?.name || "授课老师";
+    const studentName =
+      state.students.find((s) => s.id === lesson.studentId)?.name || "上课学员";
+
+    return {
+      lessonId,
+      summary,
+      participants: {
+        teacher: buildParticipantNetworkSummary(
+          "teacher",
+          teacherName,
+          teacherDevice,
+          lesson.teacherIn || undefined,
+          reports,
+          exits,
+        ),
+        student: buildParticipantNetworkSummary(
+          "student",
+          studentName,
+          studentDevice,
+          lesson.studentIn || undefined,
+          reports,
+          exits,
+        ),
+      },
     };
   }
   @Get("payroll/half-month") async halfMonthPayroll(

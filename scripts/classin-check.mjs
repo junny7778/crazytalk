@@ -1,10 +1,13 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-const text = readFileSync(new URL("../apps/admin/.env.local", import.meta.url), "utf8");
-const values = Object.fromEntries(text.split(/\r?\n/).filter(line => /^[A-Z_]+=/.test(line)).map(line => {
-  const index = line.indexOf("=");
-  return [line.slice(0,index),line.slice(index+1).trim().replace(/^["']|["']$/g,"")];
-}));
+const text = readFileSync(new URL("../apps/api/.env", import.meta.url), "utf8");
+const values = {
+  ...Object.fromEntries(text.split(/\r?\n/).filter(line => /^[A-Z_]+=/.test(line)).map(line => {
+    const index = line.indexOf("=");
+    return [line.slice(0,index),line.slice(index+1).trim().replace(/^["']|["']$/g,"")];
+  })),
+  ...process.env,
+};
 for (const key of ["CLASSIN_API_BASE","CLASSIN_SID","CLASSIN_SECRET"])
   if (!values[key]) throw new Error("缺少 " + key);
 const timestamp=String(Math.floor(Date.now()/1000));

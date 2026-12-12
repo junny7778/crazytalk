@@ -4,6 +4,7 @@ import { CalendarDays, ChevronRight, FileText, Image as ImageIcon, Users } from 
 import {
   formatFeedbackCycleTitle,
   formatFeedbackDateShort,
+  isTeacherAbsent,
   isTeacherStudentAbsent,
   requiresPostClassPhoto,
   type Lesson,
@@ -35,7 +36,7 @@ function getLessonStatusMeta(
   if (lesson.status === "已取消") {
     return { key: "cancelled", cls: "" };
   }
-  if (lesson.status === "缺席") {
+  if (isTeacherAbsent(lesson)) {
     return { key: "teacherAbsent", cls: "bad" };
   }
   const report = reports.find((r) => r.lessonId === lesson.id);

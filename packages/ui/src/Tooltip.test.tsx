@@ -69,4 +69,57 @@ describe("Tooltip", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByRole("tooltip")).toBeNull();
   });
+
+  it("openDelay 为 0 时鼠标悬停立即同步展示，closeDelay 为 0 时立即关闭", () => {
+    render(
+      <Tooltip title="队伍 / 组别" content="A队 / 一组" openDelay={0} closeDelay={0}>
+        <span>即时触发</span>
+      </Tooltip>,
+    );
+
+    const anchor = screen.getByText("即时触发");
+    fireEvent.mouseEnter(anchor);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("队伍 / 组别");
+    expect(tooltip.textContent).toContain("A队 / 一组");
+
+    fireEvent.mouseLeave(anchor);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
+  it("shouldOpen 为 false 时悬停不打开，变为 true 时首次悬停即打开并支持移入保持", async () => {
+    let allowOpen = false;
+    render(
+      <Tooltip
+        title="事项说明"
+        content="超过两行截断后的完整说明内容"
+        shouldOpen={() => allowOpen}
+        openDelay={20}
+        closeDelay={20}
+      >
+        <span>条件触发文本</span>
+      </Tooltip>,
+    );
+
+    const anchor = screen.getByText("条件触发文本");
+    fireEvent.mouseEnter(anchor);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(screen.queryByRole("tooltip")).toBeNull();
+
+    allowOpen = true;
+    fireEvent.mouseLeave(anchor);
+    fireEvent.mouseEnter(anchor);
+
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("事项说明");
+    expect(tooltip.textContent).toContain("超过两行截断后的完整说明内容");
+
+    fireEvent.mouseLeave(anchor);
+    fireEvent.mouseEnter(tooltip);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(screen.getByRole("tooltip")).toBeTruthy();
+
+    fireEvent.mouseLeave(tooltip);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
 });

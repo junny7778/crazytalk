@@ -436,13 +436,14 @@ export async function verifyTeacherAccounts(
     cookie: tmSession.headers.get("set-cookie")!.split(";")[0],
     "x-csrf-token": tmIdentity.csrfToken,
   };
+  const tmTeacherLogin = "tm-ok-" + randomUUID().slice(0, 6);
   assert.equal(
     (
       await command(
         {
           type: "teacher.account.create",
           teacherId: tmTeacherAssigned.id,
-          login: "tm-ok-" + randomUUID().slice(0, 6),
+          login: tmTeacherLogin,
           initialPassword,
         },
         tmHeaders,
@@ -473,6 +474,173 @@ export async function verifyTeacherAccounts(
       })
     ).status,
     403,
+  );
+
+  // 9. Dual-track teacher leave workflow + delta sync adminTodos + Option B persistence
+  const tmTeacherLoginRes = await fetch(`${baseUrl}/api/session`, {
+    method: "POST",
+    headers: teacherOrigin,
+    body: JSON.stringify({
+      login: tmTeacherLogin,
+      password: initialPassword,
+      portal: "teacher",
+    }),
+  });
+  assert.equal(tmTeacherLoginRes.status, 201);
+  const tmTeacherIdentity = await tmTeacherLoginRes.json();
+  const tmTeacherHeaders = {
+    ...teacherOrigin,
+    cookie: tmTeacherLoginRes.headers.get("set-cookie")!.split(";")[0],
+    "x-csrf-token": tmTeacherIdentity.csrfToken,
+  };
+
+  // Ensure tmTeacherAssigned has a future unstarted lesson
+  const futureStudent = state.students[0];
+  let targetLesson = state.lessons.find(
+    (l) => l.teacherId === tmTeacherAssigned.id && l.status === "未开始",
+  );
+  if (!targetLesson) {
+    const scheduleDate = "2099-05-10";
+    const scheduleTime = "19:00";
+    assert.equal(
+      (
+        await command({
+          type: "teacher.save",
+          teacher: {
+            ...tmTeacherAssigned,
+            tmAccountId: tmId,
+            availability: [{ day: new Date(`${scheduleDate}T12:00:00+08:00`).getUTCDay(), start: "18:00", end: "21:00" }],
+          },
+        })
+      ).status,
+      201,
+    );
+    const schedRes = await command({
+      type: "lesson.schedule",
+      lesson: {
+        studentId: futureStudent.id,
+        teacherId: tmTeacherAssigned.id,
+        date: scheduleDate,
+        time: scheduleTime,
+        duration: 25,
+        kind: "临时课",
+        material: futureStudent.material,
+      },
+    });
+    assert.equal(schedRes.status, 201);
+    const schedData = (await schedRes.json()).data as DemoState;
+    targetLesson = schedData.lessons.find(
+      (l) => l.teacherId === tmTeacherAssigned.id && l.date === scheduleDate && l.time === scheduleTime,
+    )!;
+  }
+
+  // Capture TM baseline revision & scopeHash before teacher submits leave.request
+  const tmBaselineRes = await fetch(`${baseUrl}/api/state`, { headers: tmHeaders });
+  assert.equal(tmBaselineRes.status, 200);
+  const tmBaseline = (await tmBaselineRes.json()) as {
+    mode: string;
+    scopeHash: string;
+    data: DemoState;
+  };
+
+  // Teacher submits lessons-mode leave.request
+  const leaveReqRes = await command(
+    {
+      type: "leave.request",
+      leave: {
+        teacherId: tmTeacherAssigned.id,
+        mode: "lessons",
+        lessonIds: [targetLesson.id],
+        reason: "集成测试申请取消本节",
+      },
+    },
+    tmTeacherHeaders,
+  );
+  assert.equal(leaveReqRes.status, 201, "teacher can submit leave.request");
+  const afterLeaveReq = (await leaveReqRes.json()).data as DemoState;
+  const submittedLeave = afterLeaveReq.leaves.find(
+    (lv) => lv.teacherId === tmTeacherAssigned.id && lv.reason === "集成测试申请取消本节",
+  )!;
+  assert.equal(submittedLeave.status, "待审批");
+
+  // TM delta sync receives updated adminTodos with leave_review
+  const tmDeltaRes = await fetch(
+    `${baseUrl}/api/state?sinceRevision=${tmBaseline.data.revision}&scopeHash=${encodeURIComponent(tmBaseline.scopeHash)}`,
+    { headers: tmHeaders },
+  );
+  assert.equal(tmDeltaRes.status, 200);
+  const tmDelta = (await tmDeltaRes.json()) as {
+    mode: string;
+    settingsPatch?: {
+      adminTodos?: { kind: string; leaveId?: string; status: string }[];
+    };
+  };
+  assert.equal(tmDelta.mode, "delta");
+  const reviewTodo = tmDelta.settingsPatch?.adminTodos?.find(
+    (item) => item.kind === "leave_review" && item.leaveId === submittedLeave.id,
+  );
+  assert.ok(reviewTodo, "TM delta sync includes new leave_review todo");
+  assert.equal(reviewTodo?.status, "待处理");
+
+  // TM approves with waiveCancelPenalty + note
+  const reviewRes = await command(
+    {
+      type: "leave.review",
+      id: submittedLeave.id,
+      approve: true,
+      waiveCancelPenalty: true,
+      note: "同意",
+    },
+    tmHeaders,
+  );
+  assert.equal(reviewRes.status, 201, "TM can approve leave.review");
+  const afterReview = (await reviewRes.json()).data as DemoState;
+  const reviewedLeave = afterReview.leaves.find((lv) => lv.id === submittedLeave.id)!;
+  assert.equal(reviewedLeave.status, "已通过");
+  assert.equal(reviewedLeave.waiveCancelPenalty, true);
+  assert.equal(reviewedLeave.reviewNote, "同意");
+  const flaggedLesson = afterReview.lessons.find((l) => l.id === targetLesson!.id)!;
+  assert.equal(flaggedLesson.status, "未开始", "Option B: lesson stays unstarted");
+  assert.equal(flaggedLesson.leaveFlag, true);
+  const csTodo = afterReview.adminTodos?.find(
+    (item) => item.kind === "teacher_leave" && item.lessonId === targetLesson!.id,
+  );
+  assert.ok(csTodo, "CS teacher_leave todo created after approval");
+
+  // Teacher submits time_range leave and withdraws it
+  const leaveReq2Res = await command(
+    {
+      type: "leave.request",
+      leave: {
+        teacherId: tmTeacherAssigned.id,
+        mode: "time_range",
+        start: "2099-06-01T10:00",
+        end: "2099-06-01T12:00",
+        reason: "集成测试待撤回",
+      },
+    },
+    tmTeacherHeaders,
+  );
+  assert.equal(leaveReq2Res.status, 201);
+  const afterLeaveReq2 = (await leaveReq2Res.json()).data as DemoState;
+  const withdrawTarget = afterLeaveReq2.leaves.find(
+    (lv) => lv.reason === "集成测试待撤回",
+  )!;
+  const withdrawRes = await command(
+    { type: "leave.withdraw", id: withdrawTarget.id },
+    tmTeacherHeaders,
+  );
+  assert.equal(withdrawRes.status, 201, "teacher can withdraw pending leave");
+  const afterWithdraw = (await withdrawRes.json()).data as DemoState;
+  assert.equal(
+    afterWithdraw.leaves.find((lv) => lv.id === withdrawTarget.id)?.status,
+    "已撤回",
+  );
+  assert.ok(
+    !afterWithdraw.adminTodos?.some(
+      (item) => item.kind === "leave_review" && item.leaveId === withdrawTarget.id,
+    ),
+    "withdrawn leave does not appear in adminTodos",
   );
 
   process.stdout.write(

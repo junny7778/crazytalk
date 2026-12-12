@@ -29,7 +29,7 @@ describe("DEF-003..011 共享域与格式化修复验证", () => {
     expect(maskLoginIdentifier("")).toBe("—");
   });
 
-  it("差评在「等待判定」状态经 TM 终审后自动流转为「已完成」并对老师端可见，未送审差评保持原状态 (DEF-004)", () => {
+  it("差评经 TM 判定后不自动结单，需联系学员确认无异议后手动结单；处理成功扣款对老师端仍可见，归档 3–5 星对老师端不可见 (DEF-004)", () => {
     const base = createSeed();
     const t1 = base.teachers.find((t) => t.id === "t1")!;
     base.accounts.push({
@@ -42,7 +42,7 @@ describe("DEF-003..011 共享域与格式化修复验证", () => {
       enabled: true,
     });
 
-    // 1. 待TM判定 -> 等待判定 -> TM 终审后变为 已完成，且 teacherId scopeState 可见
+    // 1. 待TM判定 -> 等待判定 -> TM 判定后流转为 处理中（不自动结单），手动确认结单后才变为 已完成
     for (const verdictResult of ["处理成功", "处理失败", "无需处理"]) {
       let state = createSeed();
       state.accounts = [...base.accounts];
@@ -73,6 +73,26 @@ describe("DEF-003..011 共享域与格式化修复验证", () => {
         note: `TM 结论：${verdictResult}`,
       }).data;
 
+      const afterTm = state.feedback.find((f) => f.id === target.id)!;
+      expect(afterTm.status).toBe("处理中");
+
+      const teacherVisibleAfterTm = scopeState(state, {
+        accountId: "acc-t1-fb",
+        roleId: "teacher",
+        teacherId: t1.id,
+        name: t1.name,
+      });
+      expect(
+        teacherVisibleAfterTm.feedback.some((f) => f.id === target.id),
+      ).toBe(verdictResult === "处理成功");
+
+      state = transition(state, {
+        type: "feedback.customer",
+        id: target.id,
+        progress: "已完成",
+        result: verdictResult,
+        note: "已联系学员确认方案无异议，结单",
+      }).data;
       const updated = state.feedback.find((f) => f.id === target.id)!;
       expect(updated.status).toBe("已完成");
       expect(updated.customerProgress).toBe("已完成");
@@ -86,7 +106,45 @@ describe("DEF-003..011 共享域与格式化修复验证", () => {
       expect(teacherVisible.feedback.some((f) => f.id === target.id)).toBe(true);
     }
 
-    // 2. 待补充信息为非终审结果，保持 等待判定
+    // 2. ClassIn 3–5 星自动归档评价对老师端不可见
+    const archivedState = transition(
+      { ...createSeed(), accounts: [...base.accounts] },
+      {
+        type: "feedback.create",
+        feedback: {
+          studentId: base.students[0].id,
+          teacherId: t1.id,
+          lessonId: "",
+          date: "2026-10-31",
+          owner: "Rita",
+          source: "K12",
+          teacherName: t1.name,
+          so: t1.so,
+          stage: "",
+          grade: "四星",
+          categories: [],
+          rating: "好评",
+          content: "ClassIn 4星自动归档",
+          screenshots: [],
+        },
+        entrySource: "classin",
+        autoArchived: true,
+        classInScore: 4,
+        classInComment: "ClassIn 4星自动归档",
+      },
+    ).data;
+    const archivedId = archivedState.feedback[0].id;
+    const teacherVisibleArchived = scopeState(archivedState, {
+      accountId: "acc-t1-fb",
+      roleId: "teacher",
+      teacherId: t1.id,
+      name: t1.name,
+    });
+    expect(
+      teacherVisibleArchived.feedback.some((f) => f.id === archivedId),
+    ).toBe(false);
+
+    // 3. 待补充信息为非终审结果，保持 等待判定
     let holdState = createSeed();
     const holdTarget = holdState.feedback.find(
       (f) => f.teacherId === t1.id && f.rating === "差评",

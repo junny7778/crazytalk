@@ -203,7 +203,7 @@ describe("学员课程列表、日历与详情", () => {
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "下一周" })); });
     await testAct(async () => { fireEvent.click(course("2026-11-02")); });
     const detail = screen.getByRole("dialog", { name: "课程详情" });
-    expect(within(detail).getByText("55 分钟")).toBeTruthy();
+    expect(within(detail).getByText(/55 分钟/)).toBeTruthy();
     expect(within(detail).getByText("待确认")).toBeTruthy();
     expect(within(detail).queryByText(/已扣 2/)).toBeNull();
     await testAct(async () => { fireEvent.click(within(detail).getAllByRole("button", { name: "关闭" })[0]); });
@@ -310,8 +310,8 @@ describe("学员课程列表、日历与详情", () => {
       expect(demoRepository.read().students[0].balance).toBe(balance - 0.5),
     );
     expect(
-      within(screen.getByRole("dialog")).getByText("已扣 1.5 课时"),
-    ).toBeTruthy();
+      demoRepository.read().lessons.find((l) => l.id === "sc-done")?.confirmedUnits,
+    ).toBe(1.5);
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "更正结果" })); });
     await choose("课时处理", "不扣课时");
     await testAct(async () => { fireEvent.change(screen.getByLabelText("更正原因"), {
@@ -472,7 +472,7 @@ describe("学员课程列表、日历与详情", () => {
     expect(dialog.getByText("已取消")).toBeTruthy();
     expect(dialog.getByText("已豁免")).toBeTruthy();
     expect(dialog.getByText("已豁免（免扣学员课时）")).toBeTruthy();
-    expect(dialog.getByText(/（课前 15 分钟取消） · 已豁免学员扣课/)).toBeTruthy();
+    expect(dialog.getByText(/课前 15 分钟取消 · 已豁免学员扣课/)).toBeTruthy();
   });
   it("课程详情规整展示课程信息卡、语义异常提示与浅灰缺省备注，无标题副标题重复", async () => {
     const state = demoRepository.read();
@@ -511,10 +511,10 @@ describe("学员课程列表、日历与详情", () => {
     // 抽屉头部不再重复显示学员与时间副标题
     expect(dialogEl.querySelector("#overlay-description")).toBeNull();
 
-    // 课程信息卡片包含 8 个规整字段且课程类型不混入右上角状态标签
+    // 课程信息卡片包含 6 个规整字段且课程类型不混入右上角状态标签
     const cardEl = dialog.getByRole("heading", { name: "课程信息" }).closest(".sc-cancel-summary-card")! as HTMLElement;
     const card = within(cardEl);
-    for (const label of ["学员", "上课时间", "教学老师", "课程教材", "课程类型", "课程时长", "出勤情况", "课时结果"]) {
+    for (const label of ["学员", "老师", "类型", "上课时间", "课程教材", "考勤情况"]) {
       expect(card.getByText(label)).toBeTruthy();
     }
     expect(card.getByText(/2026-10-30 周五 18:00–18:25/)).toBeTruthy();
@@ -529,7 +529,7 @@ describe("学员课程列表、日历与详情", () => {
     expect(dialog.getByText("登记人：Rita")).toBeTruthy();
 
     // 缺省备注与缺省教材进度同样使用浅灰 muted 样式
-    expect(dialog.getByText("尚未提交本节教材进度").className).toContain("muted");
+    expect(dialog.getByText("尚未上传本节教材进度图").className).toContain("muted");
     expect(dialog.getByText("暂无备注").className).toContain("muted");
   });
   it("待确认课程展示明确待确认原因，异常登记一步定论扣课并结束待确认状态", async () => {

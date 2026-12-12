@@ -19,14 +19,12 @@ type Props = {
     | { kind: "student"; value: Student }
     | { kind: "teacher"; value: Teacher };
   onStart: (mode: "auto" | "custom" | "temp") => void;
-  onLesson: (id: string) => void;
   onReschedule: (id: string) => void;
   onTeacherProfile: () => void;
 };
 export function ScheduleOverview({
   person,
   onStart,
-  onLesson,
   onReschedule,
   onTeacherProfile,
 }: Props) {

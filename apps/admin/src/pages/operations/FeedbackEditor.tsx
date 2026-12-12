@@ -9,8 +9,10 @@ import {
   type FeedbackDetailsInput,
 } from "@crazytalk/shared";
 import { Button, Drawer, Field, Select, Modal } from "@crazytalk/ui";
-import { Plus, X, ImagePlus } from "lucide-react";
+import { X } from "lucide-react";
+import ScreenshotUploader from "../../components/ScreenshotUploader";
 import { useBusinessAction } from "./common";
+import "./feedback.css";
 
 export const feedbackStages = [
   "≤3节课",
@@ -115,25 +117,50 @@ function initialRecord(
     screenshots: record?.screenshots || [],
   };
 }
-async function compressedScreenshot(file: File): Promise<string> {
-  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type))
-    throw new Error("请选择 JPG、PNG 或 WebP 图片");
-  if (file.size > 8 * 1024 * 1024) throw new Error("单张图片不能超过 8 MB");
-  const bitmap = await createImageBitmap(file);
-  try {
-    const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-    const context = canvas.getContext("2d");
-    if (!context) throw new Error("无法读取图片，请重新选择");
-    context.fillStyle = "white";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/jpeg", 0.8);
-  } finally {
-    bitmap.close();
-  }
+function normalizeTeacherName(value?: string) {
+  return (value || "").trim().replace(/^T\.\s*/i, "").toLowerCase();
+}
+function studentTeacherOptions(
+  data: ReturnType<typeof useDemo>["data"],
+  studentId: string,
+  currentTeacherId: string,
+) {
+  if (!studentId) return data.teachers;
+  const student = data.students.find((item) => item.id === studentId);
+  if (!student) return data.teachers;
+  const relatedIds = new Set<string>(
+    [
+      student.teacherId,
+      currentTeacherId,
+      ...data.lessons
+        .filter((lesson) => lesson.studentId === student.id)
+        .map((lesson) => lesson.teacherId),
+    ].filter(Boolean),
+  );
+  const relatedNames = new Set<string>(
+    [
+      student.teacherName,
+      student.originalTeacher,
+      student.firstChangedTeacher,
+      student.secondChangedTeacher,
+      ...(student.teacherChanges || []).flatMap((change) => [
+        change.fromTeacher,
+        change.toTeacher,
+      ]),
+    ]
+      .map(normalizeTeacherName)
+      .filter(Boolean),
+  );
+  const matched = data.teachers.filter(
+    (teacher) =>
+      relatedIds.has(teacher.id) ||
+      relatedNames.has(normalizeTeacherName(teacher.name)),
+  );
+  if (!matched.length) return data.teachers;
+  return [...matched].sort(
+    (a, b) =>
+      Number(b.id === student.teacherId) - Number(a.id === student.teacherId),
+  );
 }
 export default function FeedbackEditor({
   record,
@@ -160,7 +187,6 @@ export default function FeedbackEditor({
   const [classification, setClassification] = useState(["", "", ""]);
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
-  const [preview, setPreview] = useState<string | null>(null);
   const patch = (value: Partial<FeedbackDetailsInput>) =>
     setDraft((current) => ({ ...current, ...value }));
   const paths = feedbackCategoryOptions(data.catalog);
@@ -218,13 +244,17 @@ export default function FeedbackEditor({
       onSaved,
     );
   }
+  const selectedStudent = data.students.find((item) => item.id === draft.studentId);
+  const studentDisplay = selectedStudent
+    ? `${selectedStudent.name}${selectedStudent.groupName ? ` · ${selectedStudent.groupName}` : ""}`
+    : "";
+  const lockOwner = lockStudent && Boolean(initial.owner.trim());
   return (
     <>
       <Drawer
         open
         onClose={requestClose}
         title={record ? "编辑反馈资料" : "登记反馈"}
-        description="按《学生反馈》登记原始信息，客服处理与 TM 跟进可稍后补充。"
         width={760}
         footer={
           <>
@@ -248,55 +278,74 @@ export default function FeedbackEditor({
                 />
               </Field>
               <Field label="项目／渠道">
-                <input
-                  value={draft.source}
-                  onChange={(event) => patch({ source: event.target.value })}
-                  placeholder="例如 K12、黄子妈妈"
-                />
+                {lockStudent ? (
+                  <div
+                    className={`feedback-readonly-value${draft.source ? "" : " is-empty"}`}
+                  >
+                    {draft.source || "未填写"}
+                  </div>
+                ) : (
+                  <input
+                    value={draft.source}
+                    onChange={(event) => patch({ source: event.target.value })}
+                    placeholder="例如 K12、黄子妈妈"
+                  />
+                )}
               </Field>
               <Field label="教务" required>
-                <OptionalSelect
-                  label="教务"
-                  value={draft.owner}
-                  onChange={(owner) => patch({ owner })}
-                  options={[
-                    ...data.students.map((item) => item.owner),
-                    ...(businessMode() ? data.accounts.map(a => a.name) : ["Rita", "Roma"]),
-                  ]}
-                  placeholder="选择教务"
-                />
+                {lockOwner ? (
+                  <div className="feedback-readonly-value">{draft.owner}</div>
+                ) : (
+                  <OptionalSelect
+                    label="教务"
+                    value={draft.owner}
+                    onChange={(owner) => patch({ owner })}
+                    options={[
+                      ...data.students.map((item) => item.owner),
+                      ...(businessMode() ? data.accounts.map(a => a.name) : ["Rita", "Roma"]),
+                    ]}
+                    placeholder="选择教务"
+                  />
+                )}
               </Field>
               <Field label="学员" required>
-                <Select
-                  disabled={lockStudent}
-                  value={draft.studentId}
-                  onValueChange={(id) => {
-                    const student = data.students.find(
-                      (item) => item.id === id,
-                    );
-                    const teacher = data.teachers.find(
-                      (item) => item.id === student?.teacherId,
-                    );
-                    patch({
-                      studentId: id,
-                      owner: student?.owner || "",
-                      source: student?.project || "",
-                      lessonId: "",
-                      teacherId: teacher?.id || "",
-                      teacherName: teacher?.name || "",
-                      so: teacher?.so || "",
-                    });
-                  }}
-                  searchable
-                >
-                  <option value="">选择学员</option>
-                  {data.students.map((student) => (
-                    <option key={student.id} value={student.id}>
-                      {student.name}
-                      {student.groupName ? ` · ${student.groupName}` : ""}
-                    </option>
-                  ))}
-                </Select>
+                {lockStudent ? (
+                  <div
+                    className={`feedback-readonly-value${studentDisplay ? "" : " is-empty"}`}
+                  >
+                    {studentDisplay || "未填写"}
+                  </div>
+                ) : (
+                  <Select
+                    value={draft.studentId}
+                    onValueChange={(id) => {
+                      const student = data.students.find(
+                        (item) => item.id === id,
+                      );
+                      const teacher = data.teachers.find(
+                        (item) => item.id === student?.teacherId,
+                      );
+                      patch({
+                        studentId: id,
+                        owner: student?.owner || "",
+                        source: student?.project || "",
+                        lessonId: "",
+                        teacherId: teacher?.id || "",
+                        teacherName: teacher?.name || "",
+                        so: teacher?.so || "",
+                      });
+                    }}
+                    searchable
+                  >
+                    <option value="">选择学员</option>
+                    {data.students.map((student) => (
+                      <option key={student.id} value={student.id}>
+                        {student.name}
+                        {student.groupName ? ` · ${student.groupName}` : ""}
+                      </option>
+                    ))}
+                  </Select>
+                )}
               </Field>
               <Field label="老师" required>
                 <Select
@@ -315,18 +364,23 @@ export default function FeedbackEditor({
                   searchable
                 >
                   <option value="">选择老师</option>
-                  {data.teachers.map((teacher) => (
+                  {studentTeacherOptions(
+                    data,
+                    draft.studentId,
+                    draft.teacherId,
+                  ).map((teacher) => (
                     <option key={teacher.id} value={teacher.id}>
-                      {teacher.name} · {teacher.so}
+                      {teacher.name}
                     </option>
                   ))}
                 </Select>
               </Field>
               <Field label="SO">
-                <input
-                  value={draft.so}
-                  onChange={(event) => patch({ so: event.target.value })}
-                />
+                <div
+                  className={`feedback-readonly-value${draft.so ? "" : " is-empty"}`}
+                >
+                  {draft.so || "未填写"}
+                </div>
               </Field>
               <Field label="关联课程" hint="没有具体课程时可留空。">
                 <Select
@@ -422,6 +476,7 @@ export default function FeedbackEditor({
               </div>
               <Button
                 size="sm"
+                variant="primary"
                 disabled={!classification[0]}
                 onClick={() => {
                   const path = classification.filter(Boolean).join(" / ");
@@ -431,8 +486,7 @@ export default function FeedbackEditor({
                   setClassification(["", "", ""]);
                 }}
               >
-                <Plus size={14} />
-                添加分类
+                确定添加
               </Button>
             </div>
             {draft.rating === "好评" && (
@@ -443,7 +497,7 @@ export default function FeedbackEditor({
             {classification[0] && (
               <small className="muted">
                 当前已选「{classification.filter(Boolean).join(" / ")}
-                」，直接保存将自动纳入问题分类；如需多选请点“添加分类”。
+                」，直接保存将自动纳入问题分类；如需多选请点“确定添加”。
               </small>
             )}
             <div className="feedback-category-tags">
@@ -465,10 +519,7 @@ export default function FeedbackEditor({
                 </span>
               ))}
             </div>
-            <Field
-              label="学员反馈（原话）"
-              hint="没有原话时可留空，请保留原始分类；不要将核实结论写成学员原话。"
-            >
+            <Field label="学员反馈（原话）">
               <textarea
                 rows={4}
                 value={draft.content}
@@ -476,92 +527,18 @@ export default function FeedbackEditor({
                 placeholder="记录学员或家长的原始反馈"
               />
             </Field>
-            <Field
-              label="截图"
-              hint="最多 3 张，支持 JPG、PNG、WebP，单张不超过 8 MB。"
-            >
-              <div className="feedback-screenshots">
-                {draft.screenshots.map((shot) => (
-                  <div key={shot.id}>
-                    <button
-                      onClick={() => setPreview(shot.dataUrl)}
-                      aria-label={`预览 ${shot.name}`}
-                    >
-                      <img src={shot.dataUrl} alt={shot.name} />
-                    </button>
-                    <button
-                      className="feedback-shot-remove"
-                      aria-label={`删除截图 ${shot.name}`}
-                      onClick={() =>
-                        patch({
-                          screenshots: draft.screenshots.filter(
-                            (item) => item.id !== shot.id,
-                          ),
-                        })
-                      }
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                ))}
-                <label className="feedback-upload">
-                  <ImagePlus size={20} />
-                  {uploading ? "正在读取…" : "添加截图"}
-                  <input
-                    aria-label="反馈截图"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp"
-                    multiple
-                    disabled={uploading || draft.screenshots.length >= 3}
-                    onChange={async (event) => {
-                      const files = Array.from(event.target.files || []);
-                      event.target.value = "";
-                      setError("");
-                      if (files.length + draft.screenshots.length > 3) {
-                        setError("最多添加 3 张截图");
-                        return;
-                      }
-                      setUploading(true);
-                      try {
-                        const added = await Promise.all(
-                          files.map(async (file) => ({
-                            id: crypto.randomUUID(),
-                            name: file.name,
-                            dataUrl: await compressedScreenshot(file),
-                          })),
-                        );
-                        const screenshots = [...draft.screenshots, ...added];
-                        if (
-                          screenshots.reduce(
-                            (sum, item) => sum + item.dataUrl.length,
-                            0,
-                          ) > 1_000_000
-                        )
-                          throw new Error(
-                            "图片内容较大，请减少截图数量或使用较小的图片",
-                          );
-                        patch({ screenshots });
-                      } catch (error) {
-                        setError(
-                          error instanceof Error
-                            ? error.message
-                            : "读取图片失败，请重新选择",
-                        );
-                      } finally {
-                        setUploading(false);
-                      }
-                    }}
-                  />
-                </label>
-              </div>
+            <Field label="截图">
+              <ScreenshotUploader
+                value={draft.screenshots}
+                onChange={(screenshots) => patch({ screenshots })}
+                onError={setError}
+                uploading={uploading}
+                onUploadingChange={setUploading}
+                pasteActive={!discard}
+                inputLabel="反馈截图"
+              />
             </Field>
           </section>
-          {!record && (
-            <p className="muted">
-              保存后可继续填写客服处理进度、客服备注、客服处理结果，以及 TM
-              判定和跟进记录。
-            </p>
-          )}
           {error && (
             <p role="alert" className="danger">
               {error}
@@ -571,6 +548,7 @@ export default function FeedbackEditor({
       </Drawer>
       <Modal
         open={discard}
+        width={400}
         onClose={() => setDiscard(false)}
         title="放弃未保存的内容？"
         footer={
@@ -583,20 +561,6 @@ export default function FeedbackEditor({
         }
       >
         <p>当前反馈尚未保存，关闭后将丢失本次填写的内容。</p>
-      </Modal>
-      <Modal
-        open={!!preview}
-        onClose={() => setPreview(null)}
-        title="截图预览"
-        width={850}
-      >
-        {preview && (
-          <img
-            className="feedback-preview-image"
-            src={preview}
-            alt="反馈截图预览"
-          />
-        )}
       </Modal>
     </>
   );

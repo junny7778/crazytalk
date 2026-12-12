@@ -22,6 +22,7 @@ export const studentFieldGroups: { title: string; fields: StudentField[] }[] = [
     title: "订单与续课",
     fields: [
       { key: "channel", label: "渠道" },
+      { key: "project", label: "项目" },
       { key: "orderStatus", label: "订单状态" },
       { key: "purchaseDate", label: "买单日期" },
       { key: "totalUnits", label: "总课时" },

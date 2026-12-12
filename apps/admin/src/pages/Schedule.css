@@ -283,7 +283,6 @@
   overflow: auto;
   border-top: 1px solid var(--ct-gray-200);
   border-bottom: 1px solid var(--ct-gray-200);
-  scrollbar-width: thin;
 }
 .schedule-grid {
   display: grid;

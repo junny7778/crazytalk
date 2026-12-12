@@ -5,13 +5,14 @@ export { BusinessProvider, type BusinessLoginProps } from "./businessReact";
 export { businessRequest, businessMode, businessHeaders, businessAccountId, waitForBusinessOperation } from "./businessClient";
 import { sharedBalanceGroup } from "./packageBalances";
 import { withScopedReservations } from "./scheduleCredits";
-import { studentInScope, scopeLabel } from "./organization";
+import { studentInScope, scopeLabel, tmStudentIds } from "./organization";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
+import { buildAdminTodos, effectiveAckAccountId } from "./adminWork";
 import { useMemo, createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import { getStateIndexes, type StateIndexes } from "./stateIndexes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { demoRepository, DEMO_STORAGE_KEY } from "./repository";
-import type { Command } from "./model";
+import { isOpsRole, type Command } from "./model";
 const AccessContext = createContext({
   roleId: "admin",
   preview: false,
@@ -99,7 +100,113 @@ function useLocalDemo() {
   function act(command: Command) {
     if (access.preview) throw new Error("正在预览角色，退出预览后才能提交操作");
     if (access.accountId && !activeAccount) throw new Error("团队账号已停用");
-    if (scope !== "全部") {
+    if (
+      command.type === "notification.ack" ||
+      command.type === "notification.ackAll"
+    ) {
+      const ackAccountId = effectiveAckAccountId(data, {
+        roleId: access.roleId,
+        accountId: activeAccount?.id || access.accountId || undefined,
+      });
+      const ackAccount = data.accounts.find((a) => a.id === ackAccountId);
+      const operator =
+        activeAccount?.name ||
+        ackAccount?.name ||
+        role?.name ||
+        "管理员";
+      const result = demoRepository.execute({
+        ...command,
+        operator,
+        operatorAccountId: ackAccountId,
+      });
+      queryClient.setQueryData(["demo"], demoRepository.read());
+      return result;
+    }
+    if (command.type === "checkin.resolve") {
+      const record = (data.teacherCheckIns ?? []).find((item) => item.id === command.id);
+      if (!record) throw new Error("找不到这条打卡提醒");
+      const teacher = data.teachers.find((item) => item.id === record.teacherId);
+      const allowed =
+        access.roleId === "admin" ||
+        isOpsRole(access.roleId) ||
+        (activeAccount ? record.alertRecipientIds.includes(activeAccount.id) : false) ||
+        (access.roleId === "tm" && (!activeAccount || teacher?.tmAccountId === activeAccount.id));
+      if (!allowed) throw new Error("你没有处理这条未打卡提醒的权限");
+      const operator =
+        activeAccount?.name ||
+        data.accounts.find((account) => account.enabled && account.roleId === access.roleId)?.name ||
+        role?.name ||
+        "教务";
+      const result = demoRepository.execute({
+        ...command,
+        operator,
+        operatorAccountId: activeAccount?.id || (access.roleId === "admin" ? "u1" : undefined),
+      });
+      queryClient.setQueryData(["demo"], demoRepository.read());
+      return result;
+    }
+    if (command.type === "lesson.attendanceFollowUp.resolve") {
+      const lesson = data.lessons.find((item) => item.id === command.lessonId);
+      if (!lesson) throw new Error("找不到这节课程");
+      if (command.person === "老师") {
+        const teacher = data.teachers.find((item) => item.id === lesson.teacherId);
+        const student = data.students.find((item) => item.id === lesson.studentId);
+        const allowed =
+          access.roleId === "admin" ||
+          (Boolean(student) && isOpsRole(access.roleId)) ||
+          (access.roleId === "tm" && (!activeAccount || teacher?.tmAccountId === activeAccount.id));
+        if (!allowed) throw new Error("仅老师直属 TM、教务或管理员可处理老师未到堂提醒");
+      } else {
+        const student = data.students.find((item) => item.id === lesson.studentId);
+        const allowed =
+          access.roleId === "admin" ||
+          (Boolean(student) && isOpsRole(access.roleId));
+        if (!allowed) throw new Error("你没有处理该学员未到堂提醒的权限");
+      }
+      const operator =
+        activeAccount?.name ||
+        data.accounts.find((account) => account.enabled && account.roleId === access.roleId)?.name ||
+        role?.name ||
+        "教务";
+      const result = demoRepository.execute({
+        ...command,
+        operator,
+        operatorAccountId: activeAccount?.id || (access.roleId === "admin" ? "u1" : undefined),
+      });
+      queryClient.setQueryData(["demo"], demoRepository.read());
+      return result;
+    }
+    if (command.type === "lesson.networkAlert.resolve") {
+      const lesson = data.lessons.find((item) => item.id === command.lessonId);
+      if (!lesson) throw new Error("找不到这节课程");
+      const student = data.students.find((item) => item.id === lesson.studentId);
+      const teacher = data.teachers.find((item) => item.id === lesson.teacherId);
+      const includesTeacher = lesson.networkAlertSides?.includes("老师") ?? false;
+      const allowed =
+        access.roleId === "admin" ||
+        (Boolean(student) && isOpsRole(access.roleId)) ||
+        (includesTeacher &&
+          access.roleId === "tm" &&
+          (!activeAccount || teacher?.tmAccountId === activeAccount.id));
+      if (!allowed) throw new Error("你没有处理这条课中网络异常提醒的权限");
+      const operator =
+        activeAccount?.name ||
+        data.accounts.find((account) => account.enabled && account.roleId === access.roleId)?.name ||
+        role?.name ||
+        "教务";
+      const result = demoRepository.execute({
+        ...command,
+        operator,
+        operatorAccountId: activeAccount?.id || (access.roleId === "admin" ? "u1" : undefined),
+      });
+      queryClient.setQueryData(["demo"], demoRepository.read());
+      return result;
+    }
+    const allowCrossScopeTodo =
+      (command.type === "teacher.offboard.notifyStudent" ||
+        command.type === "task.complete") &&
+      (access.roleId === "admin" || isOpsRole(access.roleId));
+    if (scope !== "全部" && !allowCrossScopeTodo) {
       const within=(studentId:string|undefined)=>{if(!studentId || !ids.has(studentId))throw new Error("记录不在当前数据范围内");};
       if(command.type==="survey.issue")within(command.id);
       if(command.type==="lesson.resolve")command.ids.forEach(id=>within(data.lessons.find(l=>l.id===id)?.studentId));
@@ -121,10 +228,17 @@ function useLocalDemo() {
       activeAccount?.roleId === "tm" &&
       (command.type === "teacher.save" ||
         command.type === "teacher.account.create" ||
-        command.type === "teacher.account.status")
+        command.type === "teacher.account.status" ||
+        command.type === "teacher.leave" ||
+        command.type === "leave.review" ||
+        command.type === "leave.withdraw")
     ) {
       const targetTeacherId =
-        command.type === "teacher.save" ? command.teacher.id : command.teacherId;
+        command.type === "teacher.save"
+          ? command.teacher.id
+          : command.type === "leave.review" || command.type === "leave.withdraw"
+            ? data.leaves.find((item) => item.id === command.id)?.teacherId
+            : command.teacherId;
       const existing = data.teachers.find((t) => t.id === targetTeacherId);
       if (
         existing?.tmAccountId !== activeAccount.id ||
@@ -182,16 +296,31 @@ function useLocalDemo() {
     const result = demoRepository.execute({
       ...command,
       operator,
-      operatorAccountId: activeAccount?.id,
+      operatorAccountId:
+        activeAccount?.id || (access.roleId === "admin" ? "u1" : undefined),
     });
     queryClient.setQueryData(["demo"], demoRepository.read());
     return result;
   }
-  const scope = (access.roleId === "admin" && (!access.accountId || activeAccount)) || activeAccount?.scope === "全部" ? "全部" : activeAccount?.scope === "本队" ? "本队" : "本组";
+  const isTm = activeAccount?.roleId === "tm";
+  const scope = isTm
+    ? "直属老师"
+    : (access.roleId === "admin" && (!access.accountId || activeAccount)) ||
+        activeAccount?.scope === "全部"
+      ? "全部"
+      : activeAccount?.scope === "本队"
+        ? "本队"
+        : "本组";
+  const tmVisibleStudents =
+    isTm && activeAccount ? tmStudentIds(data, activeAccount.id) : null;
   const scopedStudents =
     scope === "全部"
       ? data.students
-      : data.students.filter(s => studentInScope(data, s, scope, activeAccount));
+      : tmVisibleStudents
+        ? data.students.filter((s) => tmVisibleStudents.has(s.id))
+        : data.students.filter((s) =>
+            studentInScope(data, s, scope, activeAccount),
+          );
   const ids = new Set(scopedStudents.map((s) => s.id));
   const scopedData =
     scope === "全部"
@@ -254,9 +383,17 @@ function useLocalDemo() {
             ...scopedData,
             teachers: scopedData.teachers.map(maskTeacherOffboarding),
           };
+  const visibleWithTodos = {
+    ...visible,
+    adminTodos: buildAdminTodos(data, {
+      roleId: access.roleId,
+      accountId: activeAccount?.id || access.accountId || undefined,
+      can,
+    }),
+  };
   return {
     teacherId: undefined,
-    data: withScopedReservations(data, visible),
+    data: withScopedReservations(data, visibleWithTodos),
     payrollRevision: data.revision,
     act,
     can,
@@ -312,6 +449,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "action.confirm": "teacher_action.confirm",
   "teacher.save": "teacher.edit",
   "teacher.leave": "teacher.leave",
+  "leave.review": "teacher.leave",
   "teacher.offboard": "teacher.offboard",
   "teacher.offboard.update": "teacher.offboard",
   "teacher.offboard.cancel": "teacher.offboard",

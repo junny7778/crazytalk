@@ -175,3 +175,26 @@ it("最终回传的老师缺席不扣学员课时，刚结束的课继续等待�
   expect(slots.map(r => r.teacher)).toEqual(Array(7).fill(8 * nora.rate));
   expect(halfMonthStatement(data, nora, "2026-11-1", DEMO_NOW).rows.filter(r => r.title === "OP 固定时段")).toEqual([]);
 });
+
+it("为默认老师 T. Carol 生成 2026-10-1 完整已发放工资单供老师端与管理端查验", () => {
+  demoRepository.initializeDemoSamples();
+  const data = demoRepository.read();
+  const carolSlip = data.halfMonthPayroll?.find(
+    (r) => r.teacherId === "t1" && r.period === "2026-10-1",
+  );
+  expect(carolSlip).toBeTruthy();
+  expect(carolSlip!.status).toBe("已发放");
+  const rows = carolSlip!.snapshot!.rows;
+  const sum = (cat: string) =>
+    rows
+      .filter((r) => r.category === cat)
+      .reduce((acc, r) => acc + r.teacher, 0);
+  expect(sum("底薪")).toBe(990);
+  expect(sum("奖金")).toBe(1050);
+  expect(sum("扣款")).toBe(-62);
+  expect(sum("人工调整")).toBe(150);
+  expect(rows.reduce((acc, r) => acc + r.teacher, 0)).toBe(2128);
+  expect(
+    rows.reduce((acc, r) => acc + r.office, 0),
+  ).toBe(330);
+});

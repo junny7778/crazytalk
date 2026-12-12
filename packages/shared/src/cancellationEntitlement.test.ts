@@ -19,6 +19,7 @@ function setupStudentWithOrders(shared = false) {
   data.students.push(buyer, sibling);
 
   const teacher = data.teachers[0];
+  teacher.team = "A队";
   teacher.payMode = "NP";
   teacher.rate = 180;
   teacher.availability = Array.from({ length: 7 }, (_, day) => ({

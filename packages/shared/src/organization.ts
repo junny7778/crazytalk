@@ -5,19 +5,78 @@ import {
   type CatalogEntry,
   type DemoState,
   type Student,
+  type Teacher,
 } from "./model";
 
 export function scopeLabel(_catalog: CatalogEntry[], scope: string) {
   return scope;
 }
 
+export function tmStudentIds(data: DemoState, tmAccountId: string): Set<string> {
+  const managedTeacherIds = new Set(
+    data.teachers
+      .filter((teacher) => teacher.tmAccountId === tmAccountId)
+      .map((teacher) => teacher.id),
+  );
+  const ids = new Set<string>();
+  if (!managedTeacherIds.size) return ids;
+  for (const s of data.students) {
+    if (s.teacherId && managedTeacherIds.has(s.teacherId)) ids.add(s.id);
+  }
+  for (const l of data.lessons) {
+    if (managedTeacherIds.has(l.teacherId)) ids.add(l.studentId);
+  }
+  for (const f of data.feedback) {
+    if (f.teacherId && managedTeacherIds.has(f.teacherId)) ids.add(f.studentId);
+  }
+  return ids;
+}
+
+export function teacherTeamMatchIssue(
+  data: DemoState,
+  student: Pick<Student, "owner" | "ownerAccountId" | "roster">,
+  teacher: Pick<Teacher, "name" | "team">,
+): string | null {
+  const studentOrg = studentOrganization(
+    data.accounts,
+    student.owner,
+    student.roster,
+    student.ownerAccountId,
+  );
+  if (studentOrg.team === "待分配") {
+    return "该学员所属教务尚未配置所属队伍，请先完善负责教务的所属队伍";
+  }
+  if (!teacher.team) {
+    return `${teacher.name} 尚未配置所属队伍，无法为 ${studentOrg.team} 学员排课`;
+  }
+  if (teacher.team !== studentOrg.team) {
+    return `${teacher.name} 属于 ${teacher.team}，不能为 ${studentOrg.team} 学员排课`;
+  }
+  return null;
+}
+
 export function studentInScope(
   data: DemoState,
-  student: Pick<Student, "owner" | "ownerAccountId" | "project" | "channel" | "roster">,
+  student: Pick<Student, "owner" | "ownerAccountId" | "project" | "channel" | "roster"> & {
+    id?: string;
+    teacherId?: string;
+  },
   scope: string,
   account?: Account,
 ) {
-  if (account?.roleId === "admin" || scope === "全部") return true;
+  if (account?.roleId === "admin") return true;
+  if (account?.roleId === "tm") {
+    if (
+      student.teacherId &&
+      data.teachers.some(
+        (t) => t.id === student.teacherId && t.tmAccountId === account.id,
+      )
+    ) {
+      return true;
+    }
+    return student.id ? tmStudentIds(data, account.id).has(student.id) : false;
+  }
+  if (scope === "全部") return true;
   if (scope === "本组" || scope === "本队") {
     const owner = studentOrganization(data.accounts,student.owner,student.roster,student.ownerAccountId);
     if (!owner || !account) return false;
@@ -32,12 +91,11 @@ export function studentInScope(
 }
 
 export function assignSampleTeams(data: DemoState) {
-  const batch = "sample-teams-v2";
+  const batch = "sample-teams-v3";
   if (data.importedBatches?.includes(batch)) return false;
   for (const [id, name, team, group] of [
     ["u2", "Rita", "A队", "二组"],
     ["u3", "Roma", "B队", "一组"],
-    ["u4", "Tina", "A队", "二组"],
   ]) {
     const account = data.accounts.find(a => a.id === id && a.name === name);
     if (!account || (account.team && account.team !== team)) continue;
@@ -49,11 +107,21 @@ export function assignSampleTeams(data: DemoState) {
       account.scope = "本人";
       continue;
     }
+    if (account.roleId === "tm") {
+      delete account.team;
+      delete account.group;
+      account.scope = "直属老师";
+      continue;
+    }
     account.scope = account.roleId === "admin" || account.scope === "全部" ? "全部" : account.scope === "本队" ? "本队" : "本组";
   }
   for (const role of data.roles) {
     if (role.id === "teacher") {
       role.scope = "本人";
+      continue;
+    }
+    if (role.id === "tm") {
+      role.scope = "直属老师";
       continue;
     }
     role.scope = role.id === "admin" ? "全部" : "本组";
@@ -75,36 +143,53 @@ export function migrateTmTeacherAccountPermission(data: DemoState): boolean {
   return changed || true;
 }
 
-const defaultDemoTeacherTeams: Record<string, readonly [string, string]> = {
-  t1: ["B队", "一组"],
-  t2: ["A队", "二组"],
-  t3: ["A队", "二组"],
-  t4: ["B队", "一组"],
-  t5: ["A队", "二组"],
-  t6: ["A队", "二组"],
-  t7: ["B队", "一组"],
-  "demo-tutor-theo": ["A队", "二组"],
+export function migratePayrollExportPermissions(data: DemoState): boolean {
+  const batch = "payroll-export-permissions-v1";
+  if (data.importedBatches?.includes(batch)) return false;
+  let changed = false;
+  const tmRole = data.roles.find((role) => role.id === "tm");
+  if (tmRole) {
+    for (const perm of ["payroll.view", "payroll.export", "field.pay_amount"]) {
+      if (!tmRole.permissions.includes(perm)) {
+        tmRole.permissions = [...tmRole.permissions, perm];
+        changed = true;
+      }
+    }
+  }
+  const financeRole = data.roles.find((role) => role.id === "finance");
+  if (financeRole && !financeRole.permissions.includes("payroll.export")) {
+    financeRole.permissions = [...financeRole.permissions, "payroll.export"];
+    changed = true;
+  }
+  (data.importedBatches ??= []).push(batch);
+  return changed || true;
+}
+
+const defaultDemoTeacherTeams: Record<string, string> = {
+  t1: "B队",
+  t2: "A队",
+  t3: "A队",
+  t4: "B队",
+  t5: "A队",
+  t6: "A队",
+  t7: "B队",
+  "demo-tutor-theo": "A队",
 };
 
 export function migrateTeacherTeams(data: DemoState) {
-  const batch = "sample-teacher-teams-v1";
+  const batch = "sample-teacher-teams-v2";
   if (data.importedBatches?.includes(batch)) return false;
   let changed = false;
   for (const teacher of data.teachers) {
-    if (teacher.team || teacher.group) continue;
+    if (teacher.group) {
+      delete teacher.group;
+      changed = true;
+    }
+    if (teacher.team) continue;
     const preset = defaultDemoTeacherTeams[teacher.id];
     if (preset) {
-      [teacher.team, teacher.group] = preset;
+      teacher.team = preset;
       changed = true;
-      continue;
-    }
-    if (teacher.tmAccountId) {
-      const tm = data.accounts.find((a) => a.id === teacher.tmAccountId);
-      if (tm?.team && tm?.group) {
-        teacher.team = tm.team;
-        teacher.group = tm.group;
-        changed = true;
-      }
     }
   }
   (data.importedBatches ??= []).push(batch);
@@ -177,11 +262,11 @@ export function migrateProjectChannels(data: DemoState) {
     if (!project.channelIds) {
       project.channelIds = project.parentId ? [project.parentId] : data.catalog
         .filter(c => c.type === "渠道" && data.students.some(s => s.project === project.name && s.channel === c.name)).map(c => c.id);
-      project.scopeChannelId = project.parentId;
       changed = true;
     }
-    if (!project.parentId && project.channelIds.length) {
-      project.parentId = project.channelIds[0];
+    if (project.parentId || project.scopeChannelId) {
+      delete project.parentId;
+      delete project.scopeChannelId;
       changed = true;
     }
   }

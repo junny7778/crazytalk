@@ -5,7 +5,13 @@ import { act as testAct } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider } from "@crazytalk/shared/react";
-import { DEMO_TODAY, demoRepository, feedbackPeriodForDate } from "@crazytalk/shared";
+import {
+  DEMO_TODAY,
+  demoRepository,
+  feedbackPeriodForDate,
+  isTeacherAbsent,
+  isTeacherStudentAbsent,
+} from "@crazytalk/shared";
 import { useState, type ReactNode } from "react";
 import TeacherApp from "../App";
 import { H5SheetModal } from "../components/H5SheetModal";
@@ -147,14 +153,107 @@ describe("Teacher H5 Portal V2", () => {
     expect(screen.queryByRole("group", { name: "Language" })).toBeNull();
   });
 
-  it("我的考勤包含课程考勤/上班打卡/请假 3 个 Tab，请假只读", () => {
+  it("我的考勤包含课程考勤/上班打卡/请假 3 个 Tab，支持老师按时段请假、指定取消课节与撤回申请", async () => {
+    const state = demoRepository.read();
+    const upcomingLesson = state.lessons.find(
+      (l) => l.teacherId === "t1" && l.date >= DEMO_TODAY && l.status === "未开始",
+    );
+    expect(upcomingLesson).toBeTruthy();
+    const upcomingStudent = state.students.find((s) => s.id === upcomingLesson!.studentId)!;
+
     mountTeacher("/me/attendance");
     expect(screen.getByRole("tab", { name: "课程考勤" })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "上班打卡" })).toBeTruthy();
     const leaveTab = screen.getByRole("tab", { name: "请假" });
     fireEvent.click(leaveTab);
-    expect(screen.getByText(/暂不支持自助提交请假/)).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /提交请假/ })).toBeNull();
+
+    // 1. 吸底「申请请假 / 取消课」按钮 -> 按时间段提交请假申请
+    const leaveBtn = screen.getByRole("button", { name: "申请请假 / 取消课" });
+    expect(leaveBtn.closest("footer.th5-footer")).toBeTruthy();
+    fireEvent.click(leaveBtn);
+    const modal1 = await screen.findByRole("dialog", { name: "申请请假 / 取消课" });
+    expect(modal1.querySelectorAll('input[type="date"], input[type="time"]')).toHaveLength(0);
+    const startDateInput = within(modal1).getByLabelText("开始日期") as HTMLInputElement;
+    const endDateInput = within(modal1).getByLabelText("结束日期") as HTMLInputElement;
+    const startTimeInput = within(modal1).getByLabelText("开始时刻") as HTMLInputElement;
+    const endTimeInput = within(modal1).getByLabelText("结束时刻") as HTMLInputElement;
+    expect(startDateInput.value).toBe("");
+    expect(endDateInput.value).toBe("");
+    expect(startTimeInput.value).toBe("00:00:00");
+    expect(endTimeInput.value).toBe("23:59:59");
+    expect(
+      within(modal1).getByText("共有 0 节课程受影响，审批通过后相关课程将取消"),
+    ).toBeTruthy();
+
+    fireEvent.click(within(modal1).getByRole("button", { name: "开始时刻 选择时间" }));
+    const timePopup = screen.getByRole("dialog", { name: "开始时刻" });
+    expect(timePopup.classList.contains("ct-time-popup-seconds")).toBe(true);
+    expect(within(timePopup).getByText("小时")).toBeTruthy();
+    expect(within(timePopup).getByText("分钟")).toBeTruthy();
+    expect(within(timePopup).getByText("秒")).toBeTruthy();
+    fireEvent.click(within(timePopup).getByRole("button", { name: "01 时" }));
+    expect(startTimeInput.value).toBe("01:00:00");
+    fireEvent.click(within(timePopup).getByRole("button", { name: "00 时" }));
+    fireEvent.click(within(timePopup).getByRole("button", { name: "确定" }));
+    expect(screen.queryByRole("dialog", { name: "开始时刻" })).toBeNull();
+    expect(startTimeInput.value).toBe("00:00:00");
+
+    fireEvent.change(startDateInput, { target: { value: upcomingLesson!.date } });
+    expect(endDateInput.value).toBe(upcomingLesson!.date);
+    expect(
+      within(modal1).getByText(/共有 [1-9]\d* 节课程受影响，审批通过后相关课程将取消/),
+    ).toBeTruthy();
+
+    fireEvent.change(within(modal1).getByPlaceholderText(/请填写具体原因/), {
+      target: { value: "医院复查半天" },
+    });
+    await testAct(async () => {
+      fireEvent.click(within(modal1).getByRole("button", { name: "提交申请" }));
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "申请请假 / 取消课" })).toBeNull();
+    });
+    expect(screen.getByText("医院复查半天")).toBeTruthy();
+    expect(screen.getByText("待审批")).toBeTruthy();
+    expect(
+      demoRepository
+        .read()
+        .leaves.some(
+          (lv) =>
+            lv.reason === "医院复查半天" &&
+            lv.start === `${upcomingLesson!.date}T00:00:00` &&
+            lv.end === `${upcomingLesson!.date}T23:59:59`,
+        ),
+    ).toBe(true);
+
+    // 2. 切换「取消指定课节」提交取消课申请
+    fireEvent.click(screen.getByRole("button", { name: "申请请假 / 取消课" }));
+    const modal2 = await screen.findByRole("dialog", { name: "申请请假 / 取消课" });
+    fireEvent.click(within(modal2).getByRole("tab", { name: "取消指定课节" }));
+    const lessonCheckbox = within(modal2).getAllByRole("checkbox", {
+      name: new RegExp(upcomingStudent.name),
+    })[0];
+    fireEvent.click(lessonCheckbox);
+    fireEvent.change(within(modal2).getByPlaceholderText(/请填写具体原因/), {
+      target: { value: "突发停电取消该节" },
+    });
+    await testAct(async () => {
+      fireEvent.click(within(modal2).getByRole("button", { name: "提交申请" }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText("突发停电取消该节")).toBeTruthy();
+    });
+
+    // 3. 撤回其中一条待审批申请
+    const withdrawButtons = screen.getAllByRole("button", { name: "撤回申请" });
+    expect(withdrawButtons).toHaveLength(2);
+    await testAct(async () => {
+      fireEvent.click(withdrawButtons[0]);
+    });
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: "撤回申请" })).toHaveLength(1);
+    });
+    expect(demoRepository.read().leaves.some((lv) => lv.status === "已撤回")).toBe(true);
   });
 
   it("消息中心移除置顶公告并支持筛选与全部已读", async () => {
@@ -364,7 +463,8 @@ describe("Teacher H5 Portal V2", () => {
         l.teacherId === "t1" &&
         l.status !== "未开始" &&
         l.status !== "已取消" &&
-        l.status !== "缺席" &&
+        !isTeacherAbsent(l) &&
+        !isTeacherStudentAbsent(l) &&
         !state.reports.some((r) => r.lessonId === l.id && r.screenshot),
     );
     expect(expectedLesson).toBeTruthy();
@@ -1055,5 +1155,133 @@ describe("Teacher H5 Portal V2", () => {
 
     const fbView = mountTeacher("/me/feedback");
     expect(fbView.container.textContent).toContain(badFb.content);
+  });
+
+  it("Training Kit 支持 PDF 与视频全屏查看，并清晰区分单选与多选题", async () => {
+    demoRepository.execute({
+      type: "trainingCourse.save",
+      course: {
+        id: "tk-media-multi",
+        title: "音视频全屏与多选专项培训",
+        summary: "测试 PDF/Video 全屏查看及多选考核",
+        required: true,
+        passScore: 100,
+        active: true,
+        materials: [
+          {
+            id: "mat-pdf-real",
+            kind: "pdf",
+            title: "试听手册.pdf",
+            url: "/api/files/sample-pdf-1",
+            sizeText: "2.4 MB",
+          },
+          {
+            id: "mat-video-real",
+            kind: "video",
+            title: "课堂示范.mp4",
+            url: "/api/files/sample-video-1",
+            sizeText: "18.0 MB",
+          },
+        ],
+        questions: [
+          {
+            id: "q-single",
+            prompt: "标准热身时长建议为？",
+            options: ["2 分钟", "15 分钟"],
+            answerIndices: [0],
+            multi: false,
+          },
+          {
+            id: "q-multi",
+            prompt: "以下哪些属于课堂正向引导？（多选）",
+            options: ["微笑与肢体动作", "打断学生抢答", "分步拆解句型"],
+            answerIndices: [0, 2],
+            multi: true,
+          },
+        ],
+      },
+    });
+
+    mountTeacher("/me/training/tk-media-multi");
+
+    // 1. 点击真实 PDF -> 打开应用内全屏查看器并带 iframe + 全屏按钮 + 新窗口兜底
+    fireEvent.click(screen.getByRole("button", { name: /试听手册\.pdf/ }));
+    const pdfDialog = within(screen.getByRole("dialog", { name: "试听手册.pdf" }));
+    const iframe = pdfDialog.getByTitle("试听手册.pdf");
+    expect(iframe.tagName).toBe("IFRAME");
+    expect(iframe.getAttribute("src")).toBe("/api/files/sample-pdf-1");
+    expect(pdfDialog.getByRole("button", { name: "全屏" })).toBeTruthy();
+    expect(pdfDialog.getAllByRole("link", { name: "新窗口打开" }).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(pdfDialog.getByRole("button", { name: "关闭" }));
+
+    // 2. 点击真实 Video -> 打开应用内全屏视频播放器 + 全屏按钮
+    fireEvent.click(screen.getByRole("button", { name: /课堂示范\.mp4/ }));
+    const videoDialog = screen.getByRole("dialog", { name: "课堂示范.mp4" });
+    const videoEl = videoDialog.querySelector("video");
+    expect(videoEl).toBeTruthy();
+    expect(videoEl!.getAttribute("src")).toBe("/api/files/sample-video-1");
+    expect(within(videoDialog).getByRole("button", { name: "全屏" })).toBeTruthy();
+    fireEvent.click(within(videoDialog).getByRole("button", { name: "关闭" }));
+
+    // 3. 测验页面清晰标识「单选」与「多选」，多选题可勾选多项并满分通过
+    expect(screen.getByText("单选")).toBeTruthy();
+    expect(screen.getByText("多选")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "2 分钟" }));
+    fireEvent.click(screen.getByRole("button", { name: "微笑与肢体动作" }));
+    fireEvent.click(screen.getByRole("button", { name: "分步拆解句型" }));
+
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /提交答案/ }));
+    });
+    await waitFor(() => {
+      expect(screen.getByText("测验结果")).toBeTruthy();
+      expect(screen.getByText("100")).toBeTruthy();
+    });
+  });
+
+  it("老师缺席已结案课次在考勤列表、详情页与学员课表统一显示老师缺席且不露出传图入口 (l93)", () => {
+    demoRepository.initializeDemoSamples();
+    const state = demoRepository.read();
+    const l93 = state.lessons.find((l) => l.id === "l93")!;
+    expect(l93).toMatchObject({ status: "已完成", attendance: "老师缺席" });
+    const l93Student = state.students.find((s) => s.id === l93.studentId)!;
+    expect(l93Student.name).toBe("唐书瑶");
+
+    // 1. 我的考勤列表 -> 显示缺席
+    const attView = mountTeacher("/me/attendance");
+    expect(attView.container.textContent).toContain(l93Student.name);
+    expect(screen.getAllByText("缺席").length).toBeGreaterThanOrEqual(1);
+    cleanup();
+
+    // 2. 课程详情页 /lessons/l93 -> 显示「老师缺席」而非「已完课」，且隐藏传图与下课打卡按钮
+    const detailView = mountTeacher("/lessons/l93");
+    const statusBadge = detailView.container.querySelector(".th5-lesson-hero .th5-tag");
+    expect(statusBadge?.textContent).toBe("老师缺席");
+    expect(statusBadge?.classList.contains("bad")).toBe(true);
+    expect(screen.queryByText("已完课")).toBeNull();
+    expect(screen.queryByRole("button", { name: /下课打卡/ })).toBeNull();
+    expect(screen.queryByText("拍照或选择图片")).toBeNull();
+    expect(screen.getByText("本节未上课")).toBeTruthy();
+    expect(screen.getByText("无需上传教材进度图片。")).toBeTruthy();
+    cleanup();
+
+    // 3. 学员档案全部课程 /students/:id/lessons -> 显示「老师缺席」而非「已完课」
+    const studentLessonsView = mountTeacher(`/students/${l93.studentId}/lessons`);
+    const row = Array.from(
+      studentLessonsView.container.querySelectorAll(".th5-profile-list-row"),
+    ).find(
+      (node) => node.textContent?.includes("10/30") && node.textContent?.includes("20:30"),
+    );
+    expect(row).toBeTruthy();
+    expect(row?.querySelector(".th5-tag")?.textContent).toBe("老师缺席");
+    cleanup();
+
+    // 4. 今日待填课后记录抽屉 -> 不将缺席课 l93 作为待打卡课次列出
+    mountTeacher("/");
+    const trigger = screen.getByRole("button", { name: /待下课打卡|待填课后记录/ });
+    fireEvent.click(trigger);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).not.toContain("20:30");
   });
 });

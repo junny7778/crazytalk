@@ -35,10 +35,17 @@
   z-index: 1600;
   width: 220px;
   padding: 12px;
-  background: white;
+  background: var(--ct-white);
   border: 1px solid var(--ct-gray-200);
   border-radius: 8px;
   box-shadow: 0 8px 24px rgba(31, 35, 41, 0.14);
+  color: var(--ct-gray-900);
+  font-family: inherit;
+  font-size: 14px;
+}
+.ct-time-popup-seconds {
+  width: 264px;
+  max-width: calc(100vw - 24px);
 }
 .ct-time-popup-heading {
   display: flex;
@@ -50,6 +57,10 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 12px;
+}
+.ct-time-columns-seconds {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
 .ct-time-columns section > strong {
   display: block;
@@ -71,6 +82,9 @@
   border-radius: 6px;
   background: transparent;
   color: var(--ct-gray-700);
+  font: inherit;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
 .ct-time-options button:hover {
@@ -84,4 +98,26 @@
 .ct-time-options button:focus-visible {
   outline: 2px solid var(--ct-gray-500);
   outline-offset: -2px;
+}
+.ct-time-popup-footer {
+  display: flex;
+  justify-content: flex-end;
+  border-top: 1px solid var(--ct-gray-200);
+  margin-top: 10px;
+  padding-top: 8px;
+}
+.ct-time-popup-footer button {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ct-brand-700);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ct-time-popup-footer button:hover {
+  background: var(--ct-brand-50);
 }

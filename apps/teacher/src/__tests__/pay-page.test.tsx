@@ -1,0 +1,193 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DemoProvider } from "@crazytalk/shared/react";
+import { configureDemoClock, demoRepository } from "@crazytalk/shared";
+import TeacherApp from "../App";
+
+function mountPay(initialEntry = "/me/pay") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={client}>
+      <DemoProvider>
+        <MemoryRouter initialEntries={[initialEntry]}>
+          <TeacherApp />
+        </MemoryRouter>
+      </DemoProvider>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  configureDemoClock();
+  demoRepository.initializeDemoSamples();
+  demoRepository.execute({ type: "language.set", language: "zh" });
+  window.scrollTo = vi.fn();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  cleanup();
+});
+
+describe("Teacher PayPage", () => {
+  it("Mock 环境默认展示 T. Carol 2026-10-1 完整已发放工资单，脱敏 SO 与操作人并支持分类筛选与跳课", () => {
+    const view = mountPay("/me/pay");
+
+    // Defaults to 2026-10-1 latest confirmed payslip when current 2026-10-2 is pending
+    expect(screen.getByText("2,128")).toBeTruthy();
+    expect(screen.getByText("已发放")).toBeTruthy();
+    expect(screen.getByText("PHP (₱)")).toBeTruthy();
+    expect(screen.queryByText(/单位：/)).toBeNull();
+    expect(screen.getByText("2026/10/01 – 10/15")).toBeTruthy();
+
+    // Summary rows with clean amounts & units
+    expect(screen.getByText("5 节 · 6 课时")).toBeTruthy();
+    expect(screen.getByText("+990")).toBeTruthy();
+    expect(screen.getByText("+1,050")).toBeTruthy();
+    expect(screen.getByText("−62")).toBeTruthy();
+    expect(screen.getAllByText("+150").length).toBeGreaterThanOrEqual(2);
+
+    // No duplicate deduction section, no SO / ₱60 / operator / internal IDs
+    expect(screen.queryByRole("heading", { name: "扣款明细" })).toBeNull();
+    const pageText = view.container.textContent || "";
+    expect(pageText).not.toContain("SO");
+    expect(pageText).not.toContain("₱60");
+    expect(pageText).not.toContain("Rita");
+    expect(pageText).not.toContain("demo-payroll-");
+    expect(pageText).toContain("国庆排班代课补贴");
+    expect(pageText).toContain("陆明轩");
+    expect(pageText).toContain("曹安琪");
+
+    // Category pill filtering & summary row filtering
+    const tabs = within(view.container.querySelector(".th5-pay-filters")!);
+    fireEvent.click(tabs.getByRole("tab", { name: /扣款/ }));
+    expect(view.container.querySelectorAll(".th5-pay-item")).toHaveLength(2);
+    expect(view.container.textContent).toContain("6 分钟 × 2/分钟");
+
+    fireEvent.click(tabs.getByRole("tab", { name: /奖金/ }));
+    expect(view.container.querySelectorAll(".th5-pay-item")).toHaveLength(2);
+    expect(view.container.textContent).toContain("学员续费前最后一节完课");
+
+    fireEvent.click(tabs.getByRole("tab", { name: /全部/ }));
+    expect(view.container.querySelectorAll(".th5-pay-item")).toHaveLength(10);
+
+    // Clicking a lesson-linked payroll item navigates to LessonDetailPage
+    const jumpRow = view.container
+      .querySelectorAll(".th5-pay-item.th5-pay-jumpbtn")[0] as HTMLButtonElement;
+    expect(jumpRow).toBeTruthy();
+    fireEvent.click(jumpRow);
+    expect(screen.getByText(/课程详情|Lesson detail/)).toBeTruthy();
+  });
+
+  it("英文模式下本地化展示所有薪资标题、算式与学员英文名，不透出后端中文枚举", () => {
+    demoRepository.execute({ type: "language.set", language: "en" });
+    const view = mountPay("/me/pay");
+
+    expect(screen.getByText("2,128")).toBeTruthy();
+    expect(screen.getByText("PHP (₱)")).toBeTruthy();
+    expect(screen.queryByText(/Unit:/)).toBeNull();
+    expect(screen.getByText("Paid")).toBeTruthy();
+    expect(screen.getAllByText("Completed lesson")).toHaveLength(4);
+    expect(screen.getByText("Renewal bonus")).toBeTruthy();
+    expect(screen.getByText("Late / early leave")).toBeTruthy();
+    expect(screen.getByText("Manual addition")).toBeTruthy();
+
+    const text = view.container.textContent || "";
+    expect(text).toContain("Oliver");
+    expect(text).toContain("Emma");
+    expect(text).toContain("6 min × 2/min");
+    expect(text).not.toContain("NP 正常完课");
+    expect(text).not.toContain("好评奖");
+    expect(text).not.toContain("迟到或早退");
+    expect(text).not.toContain("SO");
+  });
+
+  it("切换到未确认的 2026-10 下半月显示待确认态，点击快捷入口可返回已确认工资单", () => {
+    mountPay("/me/pay");
+
+    const secondHalfTab = screen.getByRole("tab", { name: "下半月 · 16–月末" });
+    fireEvent.click(secondHalfTab);
+    expect(screen.getByText("工资单待确认")).toBeTruthy();
+
+    const jumpLatest = screen.getByRole("button", {
+      name: /查看最近已确认工资单.*2026\/10 上半月/,
+    });
+    fireEvent.click(jumpLatest);
+    expect(screen.getByText("2,128")).toBeTruthy();
+  });
+
+  it("OP 老师工资单正确显示时段与净课时统计，请假扣回文案准确且不泄露 SO", () => {
+    const state = structuredClone(demoRepository.read());
+    const nora = state.teachers.find((t) => t.id === "demo-tutor-nora")!;
+    nora.payMode = "OP";
+    state.halfMonthPayroll = [
+      ...(state.halfMonthPayroll ?? []).filter(
+        (r) => !(r.teacherId === nora.id && r.period === "2026-10-1"),
+      ),
+      {
+        teacherId: nora.id,
+        period: "2026-10-1",
+        status: "已确认",
+        adjustments: [],
+        snapshot: {
+          name: nora.name,
+          so: nora.so,
+          mode: "OP",
+          teacherRate: nora.rate,
+          rules: state.halfMonthPayroll![0].snapshot!.rules,
+          rows: [
+            {
+              key: "op:2026-10-08:17:00",
+              date: "2026-10-08",
+              category: "底薪",
+              title: "OP 固定时段",
+              detail: "8 课时 × 老师 ₱180 / SO ₱60 × 100%",
+              source: "17:00–21:00",
+              teacher: 1440,
+              office: 0,
+              quantity: 8,
+              quantityUnit: "课时",
+              teacherUnitPrice: 180,
+              payRatio: 1,
+            },
+            {
+              key: "reversal:leave:2026-10-08:17:00",
+              date: "2026-10-08",
+              category: "底薪",
+              title: "OP 请假底薪扣减",
+              detail: "2 课时 × 老师 ₱180 / SO ₱60 × -100%",
+              source: "17:00–21:00",
+              teacher: -360,
+              office: 0,
+              quantity: 2,
+              quantityUnit: "课时",
+              teacherUnitPrice: 180,
+              payRatio: -1,
+            },
+          ],
+        },
+      },
+    ];
+    // Mount with t1 switched to nora's id by adjusting state so teacherId defaults to nora in demo
+    state.teachers = [nora];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    const view = mountPay("/me/pay");
+    expect(screen.getByText("1,080")).toBeTruthy();
+    expect(screen.getByText("PHP (₱)")).toBeTruthy();
+    expect(screen.getByText("1 时段 · 6 课时")).toBeTruthy();
+    expect(screen.queryByText(/2 节/)).toBeNull();
+    expect(view.container.textContent).toContain("固定时段底薪");
+    expect(view.container.textContent).toContain("请假时段扣回");
+    expect(view.container.textContent).toContain("已批请假时段扣回 · 2 课时 × 180");
+    expect(view.container.textContent).not.toContain("SO");
+    expect(view.container.textContent).not.toContain("₱60");
+  });
+});

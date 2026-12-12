@@ -10,13 +10,14 @@ import {
   FileText,
   GraduationCap,
   Headphones,
+  Maximize2,
   Mic,
 } from "lucide-react";
 import { useToast } from "@crazytalk/ui";
 import type { TrainingMaterial } from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SheetDetailShell, SubpageShell } from "../layouts/H5Layouts";
-import { H5SheetModal } from "../components/H5SheetModal";
+import { TrainingMaterialViewer } from "../components/TrainingMaterialViewer";
 
 export function TrainingListPage() {
   const { trainingCourses, trainingAttempts, go, t } = useTeacherPortal();
@@ -217,14 +218,6 @@ export function TrainingDetailPage() {
   }
 
   function openMaterial(mat: TrainingMaterial) {
-    if (mat.url.startsWith("/api/files/") || /^https?:\/\//.test(mat.url)) {
-      if (mat.kind === "video") {
-        setPreviewMaterial(mat);
-      } else {
-        window.open(mat.url, "_blank", "noopener");
-      }
-      return;
-    }
     setPreviewMaterial(mat);
   }
 
@@ -302,6 +295,8 @@ export function TrainingDetailPage() {
                 <span className="th5-fileact" aria-hidden="true">
                   {mat.kind === "video" ? (
                     <CirclePlay size={16} />
+                  ) : mat.kind === "pdf" ? (
+                    <Maximize2 size={16} />
                   ) : mat.kind === "doc" ? (
                     <BookOpen size={16} />
                   ) : (
@@ -347,14 +342,23 @@ export function TrainingDetailPage() {
               const selected = answers[q.id] ?? [];
               return (
                 <div key={q.id} className="th5-question">
-                  <h3>
-                    {qIdx + 1}. {q.prompt}
-                  </h3>
+                  <div className="th5-question-head">
+                    <span
+                      className={`th5-q-type ${q.multi ? "multi" : "single"}`}
+                    >
+                      {q.multi
+                        ? t("quizMultiChoiceBadge")
+                        : t("quizSingleChoiceBadge")}
+                    </span>
+                    <h3>
+                      {qIdx + 1}. {q.prompt}
+                    </h3>
+                  </div>
                   {q.options.map((opt, optIdx) => (
                     <button
                       key={`${q.id}-${optIdx}`}
                       type="button"
-                      className={`th5-answer ${
+                      className={`th5-answer ${q.multi ? "multi" : ""} ${
                         selected.includes(optIdx) ? "on" : ""
                       }`}
                       onClick={() => selectOption(q.id, optIdx, q.multi)}
@@ -369,29 +373,11 @@ export function TrainingDetailPage() {
         </>
       ) : null}
 
-      <H5SheetModal
-        open={Boolean(previewMaterial)}
-        title={previewMaterial?.title || t("trainingMaterialsTitle")}
+      <TrainingMaterialViewer
+        material={previewMaterial}
+        courseSummary={course.summary}
         onClose={() => setPreviewMaterial(null)}
-      >
-        {previewMaterial ? (
-          previewMaterial.kind === "video" &&
-          (previewMaterial.url.startsWith("/api/files/") ||
-            /^https?:\/\//.test(previewMaterial.url)) ? (
-            <video src={previewMaterial.url} controls playsInline />
-          ) : (
-            <div className="th5-stack">
-              <p className="th5-sub">{course.summary}</p>
-              <small className="th5-muted">
-                {previewMaterial.kind.toUpperCase()}
-                {previewMaterial.sizeText
-                  ? ` · ${previewMaterial.sizeText}`
-                  : ""}
-              </small>
-            </div>
-          )
-        ) : null}
-      </H5SheetModal>
+      />
     </SheetDetailShell>
   );
 }

@@ -2,7 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PassThrough, Readable } from "node:stream";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { NotFoundException } from "@nestjs/common";
+import { BadRequestException, NotFoundException, PayloadTooLargeException } from "@nestjs/common";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { demoRepository } from "../../../../packages/shared/src/repository";
 import { FilesController } from "./files.controller";
 import * as auth from "../auth";
@@ -320,5 +323,165 @@ describe("FilesController", () => {
       if (prevRedirect === undefined) delete process.env.OSS_DIRECT_REDIRECT;
       else process.env.OSS_DIRECT_REDIRECT = prevRedirect;
     }
+  });
+
+  it("training 范围上传严格校验 PDF/MP4/WebM 格式、魔数与大小上限，且 PDF 内联响应", async () => {
+    const tempDir = await mkdtemp(join(tmpdir(), "ct-files-training-"));
+    const prevUploadDir = process.env.UPLOAD_DIRECTORY;
+    const prevOssBucket = process.env.OSS_BUCKET;
+    process.env.UPLOAD_DIRECTORY = tempDir;
+    delete process.env.OSS_BUCKET;
+
+    try {
+      const state = demoRepository.read();
+      const adminAccount =
+        state.accounts.find((a) => a.roleId === "admin" && a.enabled) ?? state.accounts[0];
+      vi.spyOn(auth, "requireIdentity").mockResolvedValue({
+        accountId: adminAccount.id,
+        roleId: adminAccount.roleId,
+        teacherId: adminAccount.teacherId,
+        name: adminAccount.name,
+        csrfToken: "csrf",
+      });
+
+      const attachments = new Map<
+        string,
+        { id: string; ownerId: string; mime: string; size: number; path: string }
+      >();
+      vi.spyOn(store.database.attachment, "create").mockImplementation(
+        (async ({ data }: { data: { id: string; ownerId: string; mime: string; size: number; path: string } }) => {
+          attachments.set(data.id, data);
+          return data;
+        }) as never,
+      );
+      vi.spyOn(store.database.attachment, "findUnique").mockImplementation(
+        (async ({ where }: { where: { id: string } }) =>
+          attachments.get(where.id) ?? null) as never,
+      );
+
+      const controller = new FilesController();
+
+      const createUploadReq = (contentType: string, body: Buffer, contentLength?: number) => {
+        const req = Readable.from([body]) as unknown as IncomingMessage;
+        req.headers = {
+          "content-type": contentType,
+          ...(contentLength !== undefined ? { "content-length": String(contentLength) } : {}),
+        };
+        return req;
+      };
+
+      // 1. 合法 PDF / MP4 / WebM 均可上传
+      const pdfBytes = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n");
+      const pdfRes = await controller.uploadRaw(createUploadReq("application/pdf", pdfBytes), "training");
+      expect(pdfRes.url).toBe(`/api/files/${pdfRes.id}`);
+
+      const mp4Header = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+      const mp4Res = await controller.uploadRaw(createUploadReq("video/mp4", mp4Header), "training");
+      expect(mp4Res.url).toBe(`/api/files/${mp4Res.id}`);
+
+      const webmHeader = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81]);
+      const webmRes = await controller.uploadRaw(createUploadReq("video/webm", webmHeader), "training");
+      expect(webmRes.url).toBe(`/api/files/${webmRes.id}`);
+
+      // 2. 非 PDF/MP4/WebM（如图片）被拒绝
+      await expect(
+        controller.uploadRaw(createUploadReq("image/png", Buffer.from([0x89, 0x50, 0x4e, 0x47])), "training"),
+      ).rejects.toThrowError(/仅支持 PDF 文档或 MP4\/WebM 视频/);
+
+      // 3. 伪造 MIME 的坏魔数文件被拒绝
+      await expect(
+        controller.uploadRaw(
+          createUploadReq("application/pdf", Buffer.from("NOT_A_REAL_PDF_PAYLOAD")),
+          "training",
+        ),
+      ).rejects.toBeInstanceOf(BadRequestException);
+
+      // 4. PDF 超过 30 MB 与视频超过 500 MB 被拒绝
+      await expect(
+        controller.uploadRaw(
+          createUploadReq("application/pdf", pdfBytes, 30 * 1024 * 1024 + 1),
+          "training",
+        ),
+      ).rejects.toThrowError(/30 MB/);
+
+      await expect(
+        controller.uploadRaw(
+          createUploadReq("video/mp4", mp4Header, 500 * 1024 * 1024 + 1),
+          "training",
+        ),
+      ).rejects.toThrowError(/500 MB/);
+
+      // 5. 读取 PDF 时 Content-Disposition 为 inline
+      const readRes = createMockResponse();
+      await controller.read(
+        { headers: {} } as IncomingMessage,
+        pdfRes.id,
+        undefined,
+        readRes.response,
+      );
+      expect(readRes.headers.get("content-type")).toBe("application/pdf");
+      expect(readRes.headers.get("content-disposition")).toBe("inline");
+    } finally {
+      if (prevUploadDir === undefined) delete process.env.UPLOAD_DIRECTORY;
+      else process.env.UPLOAD_DIRECTORY = prevUploadDir;
+      if (prevOssBucket !== undefined) process.env.OSS_BUCKET = prevOssBucket;
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("双端同时在线加载附件时，主身份无权限会回退校验请求中的另一端有效身份", async () => {
+    const state = demoRepository.read();
+    const otherAccount = state.accounts.find((a) => a.enabled) ?? state.accounts[0];
+    const adminOwnerId = "admin-owner-dual";
+    vi.spyOn(auth, "requireIdentity").mockResolvedValue({
+      accountId: otherAccount.id,
+      roleId: otherAccount.roleId,
+      teacherId: otherAccount.teacherId,
+      name: otherAccount.name,
+      csrfToken: "csrf-tch",
+    });
+    vi.spyOn(auth, "optionalIdentities").mockResolvedValue([
+      {
+        accountId: otherAccount.id,
+        roleId: otherAccount.roleId,
+        teacherId: otherAccount.teacherId,
+        name: otherAccount.name,
+        csrfToken: "csrf-tch",
+      },
+      {
+        accountId: adminOwnerId,
+        roleId: "admin",
+        name: "AdminOwner",
+        csrfToken: "csrf-adm",
+      },
+    ]);
+    vi.spyOn(store.database.attachment, "findUnique").mockResolvedValue({
+      id: "file-dual-1",
+      ownerId: adminOwnerId,
+      mime: "image/png",
+      size: 3,
+      path: "oss://bucket-1/attachments/file-dual-1",
+    } as never);
+    vi.spyOn(store, "readStateReadOnly").mockResolvedValue(state);
+    vi.spyOn(ossModule, "attachmentOss").mockResolvedValue({
+      getStream: async () => ({
+        stream: Readable.from([Buffer.from("png")]),
+        res: {
+          status: 200,
+          headers: { "content-type": "image/png", "content-length": "3" },
+        },
+      }),
+    } as unknown as Awaited<ReturnType<typeof ossModule.attachmentOss>>);
+
+    const controller = new FilesController();
+    const res = createMockResponse();
+    await controller.read(
+      { headers: {} } as IncomingMessage,
+      "file-dual-1",
+      undefined,
+      res.response,
+    );
+    expect(res.headers.get("content-type")).toBe("image/png");
+    expect(res.body().toString()).toBe("png");
   });
 });

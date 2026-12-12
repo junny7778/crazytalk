@@ -136,15 +136,19 @@ it("没有异常时通知不显示同步告警", async () => {
 
 it("老师未到自动生成站内信，通知打开对应的上课记录", async () => {
   fixture();
-  const lesson = demoRepository
-    .read()
-    .lessons.find((l) => l.status === "待确认")!;
+  const data = demoRepository.read();
+  const lesson = data.lessons.find((l) => l.status === "待确认")!;
+  lesson.date = "2099-01-15";
+  lesson.time = "17:50";
+  lesson.duration = 25;
+  lesson.status = "未开始";
+  lesson.teacherIn = "";
   demoRepository.execute({
     type: "lesson.attendance",
     id: lesson.id,
     person: "老师",
     result: "未到堂",
-    at: new Date().toISOString(),
+    at: "2099-01-15T17:52:00+08:00",
   });
   mount("/lessons");
   {
@@ -154,7 +158,7 @@ it("老师未到自动生成站内信，通知打开对应的上课记录", asyn
     });
   }
   const inbox = within(screen.getByRole("dialog", { name: "通知" }));
-  expect(inbox.getByText("提醒 TM 老师没来")).toBeTruthy();
+  expect(inbox.getByText("老师开课未进教室")).toBeTruthy();
   await testAct(async () => {
     fireEvent.click(inbox.getByRole("button", { name: "查看上课记录" }));
   });

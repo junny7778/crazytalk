@@ -1,6 +1,7 @@
 import { DEMO_DATE, DEMO_NOW, isDemoClockEnabled, operationsNow } from "./clock";
 import { halfMonthRecord, payRuleValues, type HalfMonthCommand } from "./halfMonthPayrollSchema";
 import { matchingSurveyAnswers, studentSurveyPrefillSchema } from "./studentSurvey";
+import { classInNetworkSummarySchema } from "./classInNetwork";
 import { z } from "zod";
 export const scheduleIntentSchema = z
   .object({
@@ -381,9 +382,28 @@ export const lessonSchema = z.object({
   classInAttendanceReceived: z.boolean().optional(),
   classInAttendanceIssue: z.string().optional(),
   classInSummaryAt: z.number().optional(),
+  classInTeacherDevice: z.number().int().optional(),
+  classInStudentDevice: z.number().int().optional(),
+  classInNetworkSummary: classInNetworkSummarySchema.optional(),
+  networkAlertAt: z.string().optional(),
+  networkAlertSides: z.array(z.enum(["老师", "学员"])).optional(),
+  networkHandled: z
+    .object({
+      at: z.string(),
+      by: z.string(),
+      byAccountId: z.string().optional(),
+      byRoleId: z.string().optional(),
+      note: z.string().optional(),
+    })
+    .optional(),
   teacherRescheduleDates: z.array(z.string()).optional(),
   incident:z.object({networkOutcome:z.enum(["正常完课","取消"]).optional(),minutes:z.number().nonnegative().optional(),reason:z.string(),note:z.string(),at:z.string(),operator:z.string()}).optional(),
   attendanceMessages: z.object({ 学员: z.string().optional(), 老师: z.string().optional() }).optional(),
+  absenceNotifications: z.object({ 学员: z.string().optional(), 老师: z.string().optional() }).optional(),
+  attendanceHandled: z.object({
+    学员: z.object({ at: z.string(), by: z.string(), byAccountId: z.string().optional(), byRoleId: z.string().optional(), note: z.string().optional() }).optional(),
+    老师: z.object({ at: z.string(), by: z.string(), byAccountId: z.string().optional(), byRoleId: z.string().optional(), note: z.string().optional() }).optional(),
+  }).optional(),
   attendanceFinal: z.object({ 学员: z.boolean().optional(), 老师: z.boolean().optional() }).optional(),
   attendanceUpdates: z.object({ 学员: z.string().optional(), 老师: z.string().optional() }).optional(),
   absenceNotice:z.enum(["待发送","已送达","发送失败"]).optional(),noticeError:z.string().optional(),
@@ -464,7 +484,7 @@ export const feedbackScreenshotSchema = z.object({
       "请上传 PNG、JPEG 或 WebP 图片",
     ),
 });
-const feedbackScreenshotsSchema = z
+export const feedbackScreenshotsSchema = z
   .array(feedbackScreenshotSchema)
   .max(3, "最多上传 3 张截图")
   .refine(
@@ -473,6 +493,25 @@ const feedbackScreenshotsSchema = z
       1024 * 1024,
     "截图总大小不能超过 1 MB",
   );
+export type FeedbackScreenshot = z.infer<typeof feedbackScreenshotSchema>;
+const visitScreenshotLegacyPattern = /^(?:data:image\/|https?:\/\/|\/api\/files\/)/;
+export function visitScreenshots(
+  visit?: {
+    evidence?: string;
+    screenshots?: FeedbackScreenshot[];
+    stars?: number;
+    stage?: string;
+    text?: string;
+  },
+): FeedbackScreenshot[] {
+  if (!visit) return [];
+  if (visit.screenshots?.length) return visit.screenshots;
+  const evidence = visit.evidence?.trim();
+  if (evidence && visitScreenshotLegacyPattern.test(evidence)) {
+    return [{ id: "visit-evidence-legacy", name: "回访截图", dataUrl: evidence }];
+  }
+  return [];
+}
 export const feedbackFollowUpSchema = z.object({
   id: z.string(),
   date: z.string(),
@@ -532,6 +571,15 @@ export const feedbackSchema = z.object({
   tmNote: z.string().default(""),
   screenshots: feedbackScreenshotsSchema.default([]),
   followUps: z.array(feedbackFollowUpSchema).default([]),
+  entrySource: z.enum(["cs", "classin"]).optional(),
+  autoArchived: z.boolean().optional(),
+  classInScore: z.number().int().min(1).max(5).optional(),
+  classInComment: z.string().optional(),
+  createdAt: z.string().optional(),
+  completedAt: z.string().optional(),
+  completedBy: z.string().optional(),
+  completedByAccountId: z.string().optional(),
+  completedByRoleId: z.string().optional(),
   offsets: z
     .array(
       z.object({
@@ -598,17 +646,27 @@ export const serviceTaskSchema = z.object({
   result: z.string(),
   completedAt: z.string(),
   completedBy: z.string().optional(),
+  completedByAccountId: z.string().optional(),
+  completedByRoleId: z.string().optional(),
   createdAt: z.string().optional(),
   createdBy: z.string().optional(),
   sourceType: z
-    .enum(["manual", "teacher", "feedback", "lesson", "student", "reminder"])
+    .enum(["manual", "teacher", "feedback", "lesson", "student", "reminder", "risk"])
     .optional(),
   sourceId: z.string().optional(),
   teacherId: z.string().optional(),
   lessonIds: z.array(z.string()).optional(),
 });
 export const eventSchema = z.object({
-  visit:z.object({stars:z.number().int().min(1).max(5),stage:z.string(),text:z.string(),evidence:z.string()}).optional(),
+  visit: z
+    .object({
+      stars: z.number().int().min(1).max(5),
+      stage: z.string(),
+      text: z.string(),
+      evidence: z.string().default(""),
+      screenshots: feedbackScreenshotsSchema.optional(),
+    })
+    .optional(),
   serviceStopResults: studentSchema.shape.serviceStopResults.optional(),
   id: z.string(),
   studentId: z.string(),
@@ -714,6 +772,81 @@ export const teacherCheckInSchema = z.object({
   alertSentAt: z.string().optional(),
   alertRecipientIds: z.array(z.string()).default([]),
   resolvedAt: z.string().optional(),
+  resolvedBy: z.string().optional(),
+  resolvedByAccountId: z.string().optional(),
+  resolvedByRoleId: z.string().optional(),
+  resolutionNote: z.string().optional(),
+});
+export const notificationAckSchema = z.object({
+  accountId: z.string(),
+  name: z.string(),
+  at: z.string(),
+});
+export const adminTodoItemSchema = z.object({
+  id: z.string(),
+  kind: z.enum([
+    "offboard_notice",
+    "offboard_rebooking",
+    "teacher_leave",
+    "leave_review",
+    "availability_conflict",
+    "missed_checkin",
+    "teacher_absence",
+    "student_absence",
+    "in_class_network",
+    "student_frequent_cancel",
+    "student_frequent_absence",
+    "sync_issue",
+    "feedback",
+    "task_other",
+  ]),
+  categoryLabel: z.string(),
+  urgent: z.boolean().optional(),
+  title: z.string(),
+  summary: z.string(),
+  status: z.enum(["待处理", "已完成"]),
+  ownerRole: z.enum(["ops", "tm", "ops_and_tm", "admin"]),
+  ownerName: z.string(),
+  opsOwnerName: z.string().optional(),
+  tmOwnerName: z.string().optional(),
+  ownerAccountIds: z.array(z.string()),
+  team: z.string().optional(),
+  group: z.string().optional(),
+  studentId: z.string().optional(),
+  studentName: z.string().optional(),
+  teacherId: z.string().optional(),
+  teacherName: z.string().optional(),
+  lessonId: z.string().optional(),
+  feedbackId: z.string().optional(),
+  taskId: z.string().optional(),
+  checkInId: z.string().optional(),
+  leaveId: z.string().optional(),
+  leaveMode: z.enum(["time_range", "lessons"]).optional(),
+  leaveReason: z.string().optional(),
+  affectedLessonCount: z.number().int().nonnegative().optional(),
+  person: z.enum(["学员", "老师"]).optional(),
+  notificationId: z.string().optional(),
+  acks: z.array(notificationAckSchema).optional(),
+  canDirectNotifyOffboard: z.boolean().optional(),
+  canReviewLeave: z.boolean().optional(),
+  canVerifyExternalCancel: z.boolean().optional(),
+  canNavigateStudent: z.boolean().optional(),
+  canNavigateTeacher: z.boolean().optional(),
+  createdAt: z.string(),
+  completedAt: z.string().optional(),
+  completedBy: z.string().optional(),
+  completedByAccountId: z.string().optional(),
+  completedByRoleId: z.string().optional(),
+  isProxyCompletion: z.boolean().optional(),
+  result: z.string().optional(),
+  actionPath: z.string().optional(),
+  actionLabel: z.string().optional(),
+  secondaryActionPath: z.string().optional(),
+  secondaryActionLabel: z.string().optional(),
+  completionMode: z.enum(["auto", "manual", "auto_or_manual"]),
+  canAct: z.boolean(),
+  canNavigate: z.boolean(),
+  mine: z.boolean(),
 });
 export const announcementSchema = z.object({
   id: z.string(),
@@ -827,10 +960,24 @@ export const catalogSchema = z.object({
 export const leaveSchema = z.object({
   id: z.string(),
   teacherId: z.string(),
+  mode: z.enum(["time_range", "lessons"]).optional(),
   start: z.string(),
   end: z.string(),
+  lessonIds: z.array(z.string()).optional(),
+  affectedLessonIds: z.array(z.string()).optional(),
   reason: z.string(),
-  status: z.enum(["已登记","待审批", "已通过", "已驳回"]),
+  status: z.enum(["已登记", "待审批", "已通过", "已驳回", "已撤回"]),
+  source: z.enum(["teacher", "tm"]).optional(),
+  submittedAt: z.string().optional(),
+  submittedBy: z.string().optional(),
+  submittedByAccountId: z.string().optional(),
+  reviewedAt: z.string().optional(),
+  reviewedBy: z.string().optional(),
+  reviewedByAccountId: z.string().optional(),
+  reviewedByRoleId: z.string().optional(),
+  reviewNote: z.string().optional(),
+  waiveCancelPenalty: z.boolean().optional(),
+  withdrawnAt: z.string().optional(),
 });
 export const payTermsSchema=z.object({
   teacherId:z.string(),month:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),so:z.string().min(1),mode:z.enum(["OP","NP"]), hourly:z.number().positive(),soHourly:z.number().nonnegative(), paidMinutes:z.number().positive(),
@@ -880,6 +1027,8 @@ export const stateSchema = z.object({
   trainingCourses: z.array(trainingCourseSchema).default([]),
   trainingAttempts: z.array(trainingAttemptSchema).default([]),
   studentFeedbacks: z.array(studentFeedbackSchema).default([]),
+  notificationAcks: z.record(z.string(), z.array(notificationAckSchema)).optional(),
+  adminTodos: z.array(adminTodoItemSchema).optional(),
   rules: z.object({
     lowBalance: z.number(),
     trainingRequired: z.boolean(),
@@ -917,6 +1066,8 @@ export type TrainingQuestion = z.infer<typeof trainingQuestionSchema>;
 export type TrainingCourse = z.infer<typeof trainingCourseSchema>;
 export type TrainingAttempt = z.infer<typeof trainingAttemptSchema>;
 export type StudentFeedback = z.infer<typeof studentFeedbackSchema>;
+export type NotificationAck = z.infer<typeof notificationAckSchema>;
+export type AdminTodoItem = z.infer<typeof adminTodoItemSchema>;
 export function studentOrderStatus(status: Student["status"]): string {
   return status === "退费"
     ? "退款"
@@ -1052,7 +1203,11 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       type: "service.add";
       studentId: string;
       content: string;
-      satisfaction?: string; stars?:number; stage?:string; evidence?:string;
+      satisfaction?: string;
+      stars?: number;
+      stage?: string;
+      evidence?: string;
+      screenshots?: FeedbackScreenshot[];
     }
   | {
       type: "lesson.schedule";
@@ -1101,6 +1256,16 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       responsibility: "学员" | "老师" | "平台";
     }
   | {
+      type: "lesson.verifyCancel";
+      id: string;
+      responsibility: "学员" | "老师" | "平台";
+      kind: string;
+      reason: string;
+      cancelledAt?: string;
+      waived?: boolean;
+      waiverMode?: "none" | "entitlement" | "leader_override";
+    }
+  | {
       type: "lesson.changeTeacher";
       studentId: string;
       originalTeacherId: string;
@@ -1143,6 +1308,11 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
             | "content"
           >
         | FeedbackDetailsInput;
+      entrySource?: "cs" | "classin";
+      autoArchived?: boolean;
+      classInScore?: number;
+      classInComment?: string;
+      createdAt?: string;
     }
   | { type: "feedback.edit"; id: string; feedback: FeedbackDetailsInput }
   | {
@@ -1203,10 +1373,13 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
   | {
       type: "teacher.leave";
       teacherId: string;
-      start: string;
-      end: string;
+      mode?: "time_range" | "lessons";
+      start?: string;
+      end?: string;
+      lessonIds?: string[];
       reason: string;
-      cancelLessons: boolean;
+      cancelLessons?: boolean;
+      waiveCancelPenalty?: boolean;
     }
   | {
       type: "teacher.offboard";
@@ -1258,8 +1431,25 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       reason: string;
     }
   | { type: "report.save"; report: Omit<Report, "id"> }
-  | { type: "leave.request"; leave: Omit<Leave, "id" | "status"> }
-  | { type: "leave.review"; id: string; approve: boolean }
+  | {
+      type: "leave.request";
+      leave: {
+        teacherId: string;
+        mode?: "time_range" | "lessons";
+        start?: string;
+        end?: string;
+        lessonIds?: string[];
+        reason: string;
+      };
+    }
+  | {
+      type: "leave.review";
+      id: string;
+      approve: boolean;
+      note?: string;
+      waiveCancelPenalty?: boolean;
+    }
+  | { type: "leave.withdraw"; id: string }
   | { type: "language.set"; language: "zh" | "en" }
   | { type: "checkin.submit"; teacherId: string; date?: string }
   | {
@@ -1302,15 +1492,45 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
         content: string;
       };
     }
+  | { type: "notification.ack"; id: string }
+  | { type: "notification.ackAll"; ids: string[] }
+  | { type: "checkin.resolve"; id: string; note?: string }
+  | {
+      type: "lesson.attendanceFollowUp.resolve";
+      lessonId: string;
+      person: "学员" | "老师";
+      note?: string;
+    }
+  | {
+      type: "lesson.networkAlert.resolve";
+      lessonId: string;
+      note?: string;
+    }
 );
 // Demo keeps its reference date. Business entry points refresh this before reading or writing.
 export let DEMO_TODAY = DEMO_DATE;
 let businessNow: number | undefined;
-export function schedulingNow() { return businessNow ?? (isDemoClockEnabled() ? DEMO_NOW : Date.parse(DEMO_TODAY + "T00:00:00+08:00")); }
-export function configureBusinessClock(now = Date.now()) {
+let businessClockLive = false;
+export function schedulingNow() {
+  if (businessClockLive) return Date.now();
+  return businessNow ?? (isDemoClockEnabled() ? DEMO_NOW : Date.parse(DEMO_TODAY + "T00:00:00+08:00"));
+}
+export function configureBusinessClock(now?: number) {
+  if (now === undefined) {
+    businessClockLive = true;
+    businessNow = undefined;
+    DEMO_TODAY = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    return DEMO_TODAY;
+  }
+  businessClockLive = false;
   businessNow = now;
   DEMO_TODAY = new Date(now + 8 * 60 * 60 * 1000).toISOString().slice(0, 10);
   return DEMO_TODAY;
+}
+export function resetBusinessClock() {
+  businessClockLive = false;
+  businessNow = undefined;
+  DEMO_TODAY = DEMO_DATE;
 }
 export function addDays(date: string, days: number) {
   const d = new Date(`${date}T12:00:00+08:00`);
@@ -1475,6 +1695,9 @@ export function staffRoles(): Role[] {
         "teacher_action.deduct",
         "teacher_action.confirm",
         "lesson.view",
+        "payroll.view",
+        "payroll.export",
+        "field.pay_amount",
       ],
       scope: "本组",
     },

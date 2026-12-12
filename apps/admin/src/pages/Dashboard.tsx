@@ -95,8 +95,8 @@ export default function Dashboard() {
             p.type === "项目" &&
             (channel === "全部渠道" ||
               !channelEntry ||
-              p.parentId === channelEntry.id ||
-              p.channelIds?.includes(channelEntry.id)),
+              p.channelIds?.includes(channelEntry.id) ||
+              (p.channelIds === undefined && p.parentId === channelEntry.id)),
         )
         .map((p) => p.name),
       ...data.students

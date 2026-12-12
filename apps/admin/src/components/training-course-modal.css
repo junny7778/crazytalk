@@ -1,0 +1,697 @@
+.tkm-modal-body {
+  display: grid;
+  gap: 16px;
+}
+
+.tkm-stepper {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 2px 2px 14px;
+  border-bottom: 1px solid var(--ct-gray-100);
+}
+
+.tkm-step-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ct-gray-500);
+  font-size: 14px;
+  font-weight: 400;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.tkm-step-btn:hover:not(:disabled) {
+  color: var(--ct-gray-900);
+}
+
+.tkm-step-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.tkm-step-btn.is-active {
+  color: var(--ct-gray-900);
+  font-weight: 600;
+}
+
+.tkm-step-btn.is-done {
+  color: var(--ct-gray-700);
+  font-weight: 500;
+}
+
+.tkm-step-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--ct-gray-100);
+  color: var(--ct-gray-500);
+  flex-shrink: 0;
+}
+
+.tkm-step-btn.is-active .tkm-step-num {
+  background: var(--ct-brand-500);
+  color: var(--ct-white);
+}
+
+.tkm-step-btn.is-done .tkm-step-num {
+  background: var(--ct-brand-50);
+  color: var(--ct-brand-600);
+  border: 1px solid var(--ct-brand-200);
+}
+
+.tkm-step-divider {
+  flex: 1;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--ct-gray-200);
+  min-width: 16px;
+  transition: background-color 0.2s ease;
+}
+
+.tkm-step-divider.is-done {
+  background: var(--ct-brand-500);
+}
+
+.tkm-section {
+  display: grid;
+  gap: 12px;
+}
+
+.tkm-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tkm-section-head strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ct-gray-900);
+}
+
+.tkm-hint {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+}
+
+.tkm-error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ct-danger-bg);
+  color: var(--ct-danger);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.tkm-dropzone {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  max-width: 100%;
+  justify-self: start;
+  padding: 12px 18px;
+  border: 1px dashed var(--ct-gray-300);
+  border-radius: 10px;
+  background: var(--ct-gray-50);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.tkm-dropzone:hover,
+.tkm-dropzone.is-dragging {
+  border-color: var(--ct-brand-500);
+  background: var(--ct-brand-50);
+}
+
+.tkm-dropzone.is-disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.tkm-dropzone input[type="file"] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.tkm-dropzone-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.tkm-dropzone-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ct-white);
+  border: 1px solid var(--ct-gray-200);
+  color: var(--ct-brand-600);
+  flex-shrink: 0;
+}
+
+.tkm-dropzone-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tkm-dropzone-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ct-gray-900);
+}
+
+.tkm-dropzone-sub {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+}
+
+.tkm-material-list {
+  display: grid;
+  gap: 8px;
+}
+
+.tkm-material-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ct-gray-200);
+  background: var(--ct-white);
+}
+
+.tkm-material-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tkm-material-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.tkm-material-badge.pdf {
+  background: var(--ct-brand-50);
+  color: var(--ct-brand-700);
+}
+
+.tkm-material-badge.video {
+  background: var(--ct-info-bg);
+  color: var(--ct-info);
+}
+
+.tkm-material-badge.legacy {
+  background: var(--ct-gray-100);
+  color: var(--ct-gray-700);
+}
+
+.tkm-material-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ct-gray-900);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tkm-material-size {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+  flex-shrink: 0;
+}
+
+.tkm-icon-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.tkm-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ct-gray-500);
+  cursor: pointer;
+}
+
+.tkm-icon-btn:hover:not(:disabled) {
+  background: var(--ct-gray-100);
+  color: var(--ct-gray-900);
+}
+
+.tkm-icon-btn.danger:hover:not(:disabled) {
+  background: var(--ct-danger-bg);
+  color: var(--ct-danger);
+}
+
+.tkm-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Step 2: Form-style Quiz Builder */
+.tkm-quiz-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ct-gray-50);
+  border: 1px solid var(--ct-gray-200);
+}
+
+.tkm-quiz-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ct-gray-700);
+}
+
+.tkm-quiz-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tkm-empty-quiz {
+  padding: 28px 20px;
+  border-radius: 10px;
+  border: 1px dashed var(--ct-gray-300);
+  background: var(--ct-gray-50);
+  text-align: center;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+
+.tkm-empty-quiz strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ct-gray-900);
+}
+
+.tkm-empty-quiz p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ct-gray-500);
+}
+
+.tkm-qcard-list {
+  display: grid;
+  gap: 12px;
+}
+
+.tkm-qcard {
+  border-radius: 10px;
+  border: 1px solid var(--ct-gray-200);
+  border-left: 3px solid var(--ct-brand-500);
+  background: var(--ct-white);
+  padding: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.tkm-qcard.is-collapsed {
+  border-left-color: var(--ct-gray-300);
+}
+
+.tkm-qcard.has-error {
+  border-color: var(--ct-danger);
+  border-left-color: var(--ct-danger);
+}
+
+.tkm-qcard-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tkm-qcard-titlegroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tkm-q-index {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ct-gray-900);
+}
+
+.tkm-type-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--ct-gray-100);
+  gap: 2px;
+}
+
+.tkm-type-pill {
+  border: 0;
+  border-radius: 6px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  background: transparent;
+  color: var(--ct-gray-500);
+  cursor: pointer;
+}
+
+.tkm-type-pill.is-active {
+  background: var(--ct-white);
+  color: var(--ct-brand-700);
+  font-weight: 600;
+}
+
+.tkm-qcard-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ct-gray-50);
+  font-size: 13px;
+  color: var(--ct-gray-700);
+  cursor: pointer;
+}
+
+.tkm-qcard-summary-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.tkm-qcard-summary-ans {
+  font-size: 12px;
+  color: var(--ct-success);
+  background: var(--ct-success-bg);
+  padding: 2px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.tkm-option-list {
+  display: grid;
+  gap: 8px;
+}
+
+.tkm-option-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ct-gray-200);
+  background: var(--ct-gray-50);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.tkm-option-row.is-correct {
+  border-color: var(--ct-success);
+  background: var(--ct-success-bg);
+}
+
+.tkm-answer-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.tkm-answer-toggle input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ct-success);
+  cursor: pointer;
+}
+
+.tkm-option-letter {
+  width: 22px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ct-gray-700);
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.tkm-option-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 6px 8px;
+  background: var(--ct-white);
+  color: var(--ct-gray-900);
+  font-size: 13px;
+}
+
+.tkm-option-input:focus {
+  outline: none;
+  border-color: var(--ct-brand-500);
+}
+
+.tkm-correct-tag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--ct-white);
+  color: var(--ct-success);
+  border: 1px solid var(--ct-success);
+  flex-shrink: 0;
+}
+
+.tkm-qcard-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tkm-qcard-error {
+  font-size: 12px;
+  color: var(--ct-danger);
+}
+
+.tkm-quiz-bottom-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.tkm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+
+.tkm-footer-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Training Kit Course Cards Grid */
+.tkm-course-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1120px) {
+  .tkm-course-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .tkm-course-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.tkm-course-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--ct-gray-200);
+  background: var(--ct-white);
+  transition: border-color 0.15s ease;
+}
+
+.tkm-course-card:hover {
+  border-color: var(--ct-gray-300);
+}
+
+.tkm-course-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tkm-course-body {
+  display: grid;
+  gap: 6px;
+}
+
+.tkm-course-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ct-gray-900);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tkm-course-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ct-gray-500);
+  min-height: 39px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tkm-course-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 0;
+  border-top: 1px solid var(--ct-gray-100);
+  border-bottom: 1px solid var(--ct-gray-100);
+}
+
+.tkm-course-metric {
+  display: grid;
+  gap: 3px;
+}
+
+.tkm-course-metric span {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+}
+
+.tkm-course-metric strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ct-gray-900);
+}
+
+.tkm-course-progress {
+  display: grid;
+  gap: 6px;
+}
+
+.tkm-course-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.tkm-course-progress-head span {
+  color: var(--ct-gray-500);
+}
+
+.tkm-course-progress-head strong {
+  font-weight: 600;
+  color: var(--ct-gray-700);
+}
+
+.tkm-course-progress-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--ct-gray-100);
+  overflow: hidden;
+}
+
+.tkm-course-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ct-brand-500);
+  transition: width 0.2s ease;
+}
+
+.tkm-course-progress-fill.is-complete {
+  background: var(--ct-success);
+}
+
+.tkm-course-footer {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.tkm-course-updated {
+  font-size: 12px;
+  color: var(--ct-gray-400);
+}

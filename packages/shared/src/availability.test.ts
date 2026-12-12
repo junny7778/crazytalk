@@ -8,6 +8,7 @@ import {
   availableSlotsOnDate,
   availabilitySummary,
   isRegularTime,
+  overlapsLeave,
 } from "./availability";
 
 function fixture() {
@@ -167,9 +168,15 @@ describe("教师可用时间与临时排课", () => {
   it("常规时间仍不能绕过老师和学员冲突、请假和培训", () => {
     const { data } = fixture();
     data.students.forEach((student) => {
-      if (student.id === "s5") {student.balance = 8;student.materialIds=["m3"];}
+      if (student.id === "s5") {
+        student.balance = 8;
+        student.materialIds = ["m3"];
+        student.owner = "Roma";
+        student.ownerAccountId = "u3";
+      }
     });
     const t3 = data.teachers.find((item) => item.id === "t3")!;
+    t3.team = "B队";
     t3.availability = [{ day: 1, start: "19:00", end: "21:00" }];
     t3.availabilityFrom = "";
     const command = schedule({
@@ -254,7 +261,7 @@ describe("教师可用时间与临时排课", () => {
     expect(result.lessons[0].status).toBe("已取消");
     expect(result.teachers).toEqual(booked.teachers);
   });
-  it("保存时间拦截重叠区间，合法缩减时间保留已有课程并提示冲突", () => {
+  it("保存时间拦截重叠区间，且与未来未开始课程冲突时拦截保存并支持延后生效", () => {
     const { data, teacher } = fixture();
     const booked = transition(data, schedule()).data;
     expect(() =>
@@ -269,14 +276,56 @@ describe("教师可用时间与临时排课", () => {
         },
       }),
     ).toThrow("重叠");
-    const result = transition(booked, {
+    expect(() =>
+      transition(booked, {
+        type: "teacher.save",
+        teacher: { ...teacher, availability: [] },
+      }),
+    ).toThrow(/未开始课程冲突/);
+    expect(booked.lessons[0]).toMatchObject({
+      status: "未开始",
+      conflict: false,
+    });
+
+    // 延后到冲突课次（2026-11-02）次日起生效可正常保存；之后若有依赖课程则禁止撤销待生效课表
+    const futureSaved = transition(booked, {
       type: "teacher.save",
       teacher: { ...teacher, availability: [] },
+      scheduleEffectiveDate: "2026-11-03",
     }).data;
-    expect(result.lessons[0]).toMatchObject({
-      status: "未开始",
-      conflict: true,
+    expect(futureSaved.teachers[0].pendingSchedule).toEqual({
+      effectiveDate: "2026-11-03",
+      slots: [],
     });
+
+    // 若新课表扩充时段并在待生效期排入新课，则撤销待生效课表时同样被拦截
+    const expanded = transition(booked, {
+      type: "teacher.save",
+      teacher: {
+        ...teacher,
+        availability: [
+          ...teacher.availability,
+          { day: 2, start: "19:00", end: "21:00" },
+        ],
+      },
+      scheduleEffectiveDate: "2026-11-03",
+    }).data;
+    const expandedWithLesson = transition(
+      expanded,
+      schedule({
+        slots: [{ date: "2026-11-03", time: "19:00" }],
+        duration: 25,
+        plannedUnits: 1,
+        confirmedTeacher: true,
+      }),
+    ).data;
+    expect(() =>
+      transition(expandedWithLesson, {
+        type: "teacher.save",
+        teacher: expandedWithLesson.teachers[0],
+        clearPendingSchedule: true,
+      }),
+    ).toThrow(/依赖待生效课表/);
   });
   it("旧存储转为分日时间且保留原资料与课程，不重置演示数据", () => {
     const { data, teacher } = fixture();
@@ -316,4 +365,43 @@ it("旧培训中和请假中资料归为在职，培训标记与请假记录保�
  expect(teacherSchema.parse({...teacher,status:"已离职"}).status).toBe("已离职");
  expect(stateSchema.parse(data).leaves).toEqual(data.leaves);
  expect(data.teachers.every(t=>t.status==="在职" || t.status==="已离职")).toBe(true);
+});
+
+it("overlapsLeave 支持 YYYY-MM-DDT00:00:00 到 YYYY-MM-DDT23:59:59 及精确到秒的跨日/半日区间", () => {
+  expect(
+    overlapsLeave(
+      "2026-11-01",
+      "00:00",
+      30,
+      "2026-11-01T00:00:00",
+      "2026-11-01T23:59:59",
+    ),
+  ).toBe(true);
+  expect(
+    overlapsLeave(
+      "2026-11-01",
+      "23:30",
+      25,
+      "2026-11-01T00:00:00",
+      "2026-11-01T23:59:59",
+    ),
+  ).toBe(true);
+  expect(
+    overlapsLeave(
+      "2026-11-01",
+      "19:00",
+      55,
+      "2026-11-01T09:00:00",
+      "2026-11-01T12:00:00",
+    ),
+  ).toBe(false);
+  expect(
+    overlapsLeave(
+      "2026-11-01",
+      "11:30",
+      55,
+      "2026-11-01T09:00:00",
+      "2026-11-01T12:00:00",
+    ),
+  ).toBe(true);
 });

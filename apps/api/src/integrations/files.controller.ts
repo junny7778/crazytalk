@@ -1,4 +1,4 @@
-import { Body, Controller, Get, NotFoundException, Param, PayloadTooLargeException, Post, Query, Req, Res } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, NotFoundException, Param, PayloadTooLargeException, Post, Query, Req, Res } from "@nestjs/common";
 import { createWriteStream, createReadStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Readable, Transform } from "node:stream";
@@ -6,7 +6,7 @@ import { IncomingMessage, ServerResponse } from "node:http";
 import { mkdir, open, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { z } from "zod";
-import { requireIdentity } from "../auth";
+import { optionalIdentities, requireIdentity } from "../auth";
 import { scopeState } from "../../../../packages/shared/src/access";
 import { database, readStateReadOnly } from "../store";
 import { randomUUID } from "node:crypto";
@@ -25,10 +25,53 @@ function cacheVisibleFiles(key: string, ids: Set<string>) {
   visibleFilesCache.set(key, ids);
 }
 
-const MAX_IMAGE_OR_DOC_BYTES = 10 * 1024 * 1024;
-const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_PDF_BYTES = 30 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 500 * 1024 * 1024;
+const RAW_ALLOWED_MIMES = [
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+  "video/mp4",
+  "video/webm",
+  "application/pdf",
+] as const;
+const TRAINING_ALLOWED_MIMES = [
+  "application/pdf",
+  "video/mp4",
+  "video/webm",
+] as const;
+
 function maxBytesForMime(mime: string) {
-  return mime.startsWith("video/") ? MAX_VIDEO_BYTES : MAX_IMAGE_OR_DOC_BYTES;
+  if (mime.startsWith("video/")) return MAX_VIDEO_BYTES;
+  if (mime === "application/pdf") return MAX_PDF_BYTES;
+  return MAX_IMAGE_BYTES;
+}
+
+function sizeLimitMessageForMime(mime: string) {
+  if (mime.startsWith("video/")) return "视频大小不能超过 500 MB";
+  if (mime === "application/pdf") return "PDF 文件大小不能超过 30 MB";
+  return "图片大小不能超过 10 MB";
+}
+
+export function hasValidTrainingSignature(mime: string, header: Buffer): boolean {
+  if (mime === "application/pdf") {
+    return header.length >= 5 && header.subarray(0, 5).toString("ascii") === "%PDF-";
+  }
+  if (mime === "video/mp4") {
+    return header.length >= 8 && header.subarray(4, 8).toString("ascii") === "ftyp";
+  }
+  if (mime === "video/webm") {
+    return (
+      header.length >= 4 &&
+      header[0] === 0x1a &&
+      header[1] === 0x45 &&
+      header[2] === 0xdf &&
+      header[3] === 0xa3
+    );
+  }
+  return false;
 }
 
 const uploadSchema = z.object({ data: z.string().regex(/^data:((image\/(png|jpeg|webp|gif)|video\/(mp4|webm)|application\/pdf));base64,[A-Za-z0-9+/]+=*$/) });
@@ -42,21 +85,49 @@ export class FilesController {
     const mime = input.data.slice(5, input.data.indexOf(";"));
     const bytes = Buffer.from(input.data.slice(comma + 1), "base64");
     if (bytes.length > maxBytesForMime(mime)) {
-      throw new PayloadTooLargeException(
-        mime.startsWith("video/") ? "视频大小不能超过 200 MB" : "图片大小不能超过 10 MB",
-      );
+      throw new PayloadTooLargeException(sizeLimitMessageForMime(mime));
     }
     return this.save(identity.accountId, mime, Readable.from([bytes]));
   }
 
   @Post("raw")
-  async uploadRaw(@Req() request: IncomingMessage) {
+  async uploadRaw(@Req() request: IncomingMessage, @Query("scope") scope?: string) {
     const identity = await requireIdentity(request, true);
-    const mime = z.enum(["image/png", "image/jpeg", "image/webp", "image/gif", "video/mp4", "video/webm", "application/pdf"]).parse(request.headers["content-type"]);
-    return this.save(identity.accountId, mime, request);
+    const rawType = String(request.headers["content-type"] ?? "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    const isTraining = scope === "training";
+    const parsed = isTraining
+      ? z.enum(TRAINING_ALLOWED_MIMES).safeParse(rawType)
+      : z.enum(RAW_ALLOWED_MIMES).safeParse(rawType);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        isTraining
+          ? "培训资料仅支持 PDF 文档或 MP4/WebM 视频"
+          : "不支持的文件格式",
+      );
+    }
+    const mime = parsed.data;
+    const contentLengthHeader = Number(request.headers["content-length"]);
+    if (
+      Number.isFinite(contentLengthHeader) &&
+      contentLengthHeader > 0 &&
+      contentLengthHeader > maxBytesForMime(mime)
+    ) {
+      throw new PayloadTooLargeException(sizeLimitMessageForMime(mime));
+    }
+    return this.save(identity.accountId, mime, request, {
+      verifyTrainingMagic: isTraining,
+    });
   }
 
-  private async save(ownerId: string, mime: string, source: Readable) {
+  private async save(
+    ownerId: string,
+    mime: string,
+    source: Readable,
+    options?: { verifyTrainingMagic?: boolean },
+  ) {
     const bucket = newAttachmentBucket();
     const id = randomUUID();
     const key = "attachments/" + id;
@@ -67,20 +138,55 @@ export class FilesController {
     const handle = await open(localPath, "wx", 0o600);
     let size = 0;
     const limitBytes = maxBytesForMime(mime);
+    const verifyTrainingMagic = Boolean(options?.verifyTrainingMagic);
+    const headerChunks: Buffer[] = [];
+    let headerBytes = 0;
+    let headerVerified = false;
     const count = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         size += chunk.length;
         if (size > limitBytes) {
-          callback(
-            new PayloadTooLargeException(
-              mime.startsWith("video/")
-                ? "视频大小不能超过 200 MB"
-                : "文件大小不能超过 10 MB",
-            ),
-          );
+          callback(new PayloadTooLargeException(sizeLimitMessageForMime(mime)));
           return;
         }
+        if (verifyTrainingMagic && !headerVerified) {
+          const needed = Math.max(0, 12 - headerBytes);
+          if (needed > 0) {
+            const slice = chunk.subarray(0, needed);
+            headerChunks.push(slice);
+            headerBytes += slice.length;
+          }
+          if (headerBytes >= 12) {
+            headerVerified = true;
+            if (!hasValidTrainingSignature(mime, Buffer.concat(headerChunks))) {
+              callback(
+                new BadRequestException(
+                  "文件内容与格式不符，请上传有效的 PDF 文档或 MP4/WebM 视频",
+                ),
+              );
+              return;
+            }
+          }
+        }
         callback(null, chunk);
+      },
+      flush(callback) {
+        if (verifyTrainingMagic && size === 0) {
+          callback(new BadRequestException("文件内容不能为空"));
+          return;
+        }
+        if (verifyTrainingMagic && !headerVerified) {
+          headerVerified = true;
+          if (!hasValidTrainingSignature(mime, Buffer.concat(headerChunks))) {
+            callback(
+              new BadRequestException(
+                "文件内容与格式不符，请上传有效的 PDF 文档或 MP4/WebM 视频",
+              ),
+            );
+            return;
+          }
+        }
+        callback();
       },
     });
     let uploaded = false;
@@ -147,10 +253,11 @@ export class FilesController {
     @Query("thumb") thumb: string | undefined,
     @Res() response: ServerResponse,
   ) {
-    const identity = await requireIdentity(request);
+    const primary = await requireIdentity(request);
     const file = await database.attachment.findUnique({ where: { id } });
     if (!file) throw new NotFoundException();
-    if (file.ownerId !== identity.accountId) {
+    const canAccess = async (identity: typeof primary) => {
+      if (file.ownerId === identity.accountId) return true;
       const state = await readStateReadOnly();
       const cacheKey = `${state.revision}:${identity.accountId}:${identity.roleId}:${identity.teacherId ?? ""}:${identity.name}`;
       let visibleIds = visibleFilesCache.get(cacheKey);
@@ -159,7 +266,24 @@ export class FilesController {
         extractFileIds(scopeState(state, identity), visibleIds);
         cacheVisibleFiles(cacheKey, visibleIds);
       }
-      if (!visibleIds.has(id)) throw new NotFoundException();
+      return visibleIds.has(id);
+    };
+    const primaryAllowed = await canAccess(primary).catch((err) => ({ err }));
+    if (primaryAllowed !== true) {
+      const extras = (await optionalIdentities(request)).filter(
+        (candidate) => candidate.accountId !== primary.accountId,
+      );
+      let allowed = false;
+      for (const candidate of extras) {
+        if ((await canAccess(candidate).catch(() => false)) === true) {
+          allowed = true;
+          break;
+        }
+      }
+      if (!allowed) {
+        if (typeof primaryAllowed === "object") throw primaryAllowed.err;
+        throw new NotFoundException();
+      }
     }
     if (process.env.OSS_DIRECT_REDIRECT === "1" && file.path.startsWith("oss://")) {
       const locator = new URL(file.path);
@@ -185,6 +309,9 @@ export class FilesController {
     response.setHeader("X-Content-Type-Options", "nosniff");
     response.setHeader("Cache-Control", "private, max-age=600, immutable");
     response.setHeader("Vary", "Cookie");
+    if (file.mime === "application/pdf") {
+      response.setHeader("Content-Disposition", "inline");
+    }
     const range = request.headers.range;
     response.setHeader("Accept-Ranges", "bytes");
     if (range) {

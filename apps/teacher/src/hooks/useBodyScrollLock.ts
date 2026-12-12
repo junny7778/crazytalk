@@ -83,7 +83,10 @@ function handleTouchMove(event: TouchEvent) {
 
   const boundary =
     activeLocks[activeLocks.length - 1].scrollContainerRef?.current ?? null;
-  if (!el || !boundary || !boundary.contains(el)) {
+  const popoverBoundary =
+    el?.closest<HTMLElement>(".ct-date-content, .ct-time-popup") ?? null;
+  const activeBoundary = popoverBoundary ?? boundary;
+  if (!el || !activeBoundary || !activeBoundary.contains(el)) {
     if (event.cancelable) event.preventDefault();
     return;
   }
@@ -95,7 +98,7 @@ function handleTouchMove(event: TouchEvent) {
     if (canNodeScrollInDirection(node, deltaX, deltaY)) {
       return;
     }
-    if (node === boundary) break;
+    if (node === activeBoundary) break;
     node = node.parentElement;
   }
 

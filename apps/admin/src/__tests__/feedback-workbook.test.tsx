@@ -1,4 +1,4 @@
-import { feedbackCategoryOptions } from "@crazytalk/shared";
+import { DEMO_TODAY, feedbackCategoryOptions } from "@crazytalk/shared";
 import { act as testAct } from "@testing-library/react";
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +16,7 @@ import { DemoProvider } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
 import { demoRepository, DEMO_STORAGE_KEY } from "../../../../packages/shared/src/repository";
 import Feedback from "../pages/operations/Feedback";
+import LessonDetailView from "../components/LessonDetailView";
 function mount(path = "/feedback") {
   return render(
     <QueryClientProvider
@@ -143,7 +144,7 @@ describe("学生反馈表数字化专项", () => {
     for (const path of paths) {
       for (let index = 0; index < path.length; index++)
         await choose(["一级分类", "二级分类", "三级分类"][index], path[index]);
-      await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "添加分类" })); });
+      await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "确定添加" })); });
     }
     await testAct(async () => { fireEvent.change(
       screen.getByRole("textbox", { name: "学员反馈（原话）" }),
@@ -213,5 +214,160 @@ describe("学生反馈表数字化专项", () => {
       demoRepository.read().feedback.find((item) => item.id === record.id)
         ?.status,
     ).toBe("已完成");
+  });
+
+  it("默认聚焦 CS 发起与 ClassIn 1–2 星反馈、折叠 3–5 星归档记录，支持展开全部与详情手动结单", async () => {
+    const base = demoRepository.read();
+    const lesson = base.lessons[0];
+    const student = base.students.find((s) => s.id === lesson.studentId)!;
+    const teacher = base.teachers.find((t) => t.id === lesson.teacherId)!;
+
+    demoRepository.execute({
+      type: "feedback.create",
+      feedback: {
+        studentId: student.id,
+        teacherId: teacher.id,
+        lessonId: lesson.id,
+        date: DEMO_TODAY,
+        owner: student.owner,
+        source: student.project,
+        teacherName: teacher.name,
+        so: teacher.so,
+        stage: "",
+        grade: "二星",
+        categories: [],
+        rating: "差评",
+        content: "ClassIn 二星测试评语",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: false,
+      classInScore: 2,
+      classInComment: "ClassIn 二星测试评语",
+    });
+
+    demoRepository.execute({
+      type: "feedback.create",
+      feedback: {
+        studentId: student.id,
+        teacherId: teacher.id,
+        lessonId: lesson.id,
+        date: DEMO_TODAY,
+        owner: student.owner,
+        source: student.project,
+        teacherName: teacher.name,
+        so: teacher.so,
+        stage: "",
+        grade: "四星",
+        categories: [],
+        rating: "好评",
+        content: "ClassIn 四星自动归档评语",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: true,
+      classInScore: 4,
+      classInComment: "ClassIn 四星自动归档评语",
+    });
+
+    mount();
+    expect(screen.getByText("ClassIn 二星测试评语")).toBeTruthy();
+    expect(screen.queryByText("ClassIn 四星自动归档评语")).toBeNull();
+    expect(screen.getByText(/已折叠 1 条 ClassIn 3–5 星自动归档评价/)).toBeTruthy();
+
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "查看全部 1–5 星" }));
+    });
+    expect(screen.getByText("ClassIn 四星自动归档评语")).toBeTruthy();
+
+    // 点进 2 星反馈详情，点击「确认结单」
+    const lowStarId = demoRepository
+      .read()
+      .feedback.find((f) => f.content === "ClassIn 二星测试评语")!.id;
+    cleanup();
+    mount(`/feedback/${lowStarId}`);
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "确认结单" }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: "确认结单" });
+    await testAct(async () => {
+      fireEvent.change(within(dialog).getByRole("textbox"), {
+        target: { value: "已回访家长，确认无异议" },
+      });
+    });
+    await testAct(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "确认结单" }));
+    });
+    await waitFor(() => {
+      expect(
+        demoRepository.read().feedback.find((f) => f.id === lowStarId)?.status,
+      ).toBe("已完成");
+    });
+  });
+
+  it("LessonDetailView 有 feedback.view 权限时展示关联 ClassIn 1–5 星与 CS 反馈，无权限时隐藏", () => {
+    const base = demoRepository.read();
+    const lesson = base.lessons[0];
+    const student = base.students.find((s) => s.id === lesson.studentId)!;
+    const teacher = base.teachers.find((t) => t.id === lesson.teacherId)!;
+    demoRepository.execute({
+      type: "feedback.create",
+      feedback: {
+        studentId: student.id,
+        teacherId: teacher.id,
+        lessonId: lesson.id,
+        date: DEMO_TODAY,
+        owner: student.owner,
+        source: student.project,
+        teacherName: teacher.name,
+        so: teacher.so,
+        stage: "",
+        grade: "五星",
+        categories: [],
+        rating: "好评",
+        content: "课堂氛围非常好",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: true,
+      classInScore: 5,
+      classInComment: "课堂氛围非常好",
+    });
+    const state = demoRepository.read();
+
+    const renderLessonDetail = (canViewFeedback: boolean) =>
+      render(
+        <QueryClientProvider
+          client={
+            new QueryClient({ defaultOptions: { queries: { retry: false } } })
+          }
+        >
+          <DemoProvider>
+            <ToastProvider>
+              <MemoryRouter>
+                <LessonDetailView
+                  lesson={lesson}
+                  data={state}
+                  allData={state}
+                  now={Date.now()}
+                  events={[]}
+                  canViewFeedback={canViewFeedback}
+                />
+              </MemoryRouter>
+            </ToastProvider>
+          </DemoProvider>
+        </QueryClientProvider>,
+      );
+
+    renderLessonDetail(true);
+    expect(screen.getByRole("region", { name: "学员课后评价与反馈" })).toBeTruthy();
+    expect(screen.getByText("课堂氛围非常好")).toBeTruthy();
+    expect(screen.getByText(/★★★★★ 五星/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "查看处理 →" })).toBeTruthy();
+
+    cleanup();
+    renderLessonDetail(false);
+    expect(screen.queryByRole("region", { name: "学员课后评价与反馈" })).toBeNull();
+    expect(screen.queryByText("课堂氛围非常好")).toBeNull();
   });
 });

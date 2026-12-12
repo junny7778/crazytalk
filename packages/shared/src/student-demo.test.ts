@@ -297,7 +297,7 @@ describe("学生表单数字化业务", () => {
     ).toThrow(/同一人/);
   });
 
-  it("退款停用保留现有余额，逐项记录本地结果与待办", () => {
+  it("退款停用保留现有余额并记录只读停用进展，不生成退款停用待办", () => {
     const before = createSeed();
     const student = before.students[0];
     const after = transition(before, {
@@ -322,7 +322,7 @@ describe("学生表单数字化业务", () => {
         (task) =>
           task.studentId === student.id && task.title.startsWith("退款停用"),
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(0);
     const resumed = transition(after, {
       type: "student.lifecycle",
       studentId: student.id,
@@ -423,29 +423,122 @@ describe("学生表单数字化业务", () => {
     ).toBe(balance);
   });
 
-  it("取消课程不擅自应用提前几小时扣课规则，保留余额并生成核实待办", () => {
+  it("ClassIn 外部同步取消不擅自扣课并生成核实待办；管理端指定类型取消不再生成核实待办；lesson.verifyCancel 完成扣课结算与待办闭环", () => {
     const before = createSeed();
-    const lesson = before.lessons.find((item) => item.status === "未开始")!;
-    const student = before.students.find(
-      (item) => item.id === lesson.studentId,
+    const unstarted = before.lessons.filter((item) => item.status === "未开始");
+    const extLesson = unstarted[0]!;
+    const manualPlatformLesson = unstarted[1]!;
+    const manualRescheduleLesson = unstarted[2]!;
+    const extStudent = before.students.find(
+      (item) => item.id === extLesson.studentId,
     )!;
-    const after = transition(before, {
+    const opsA = before.accounts.find((a) => a.id === "u2")!;
+
+    // 1. ClassIn 外部同步取消（不传 kind）-> 生成「核实取消课程课时」待办且不改变余额
+    const afterExt = transition(before, {
       type: "lesson.cancel",
-      id: lesson.id,
-      reason: "临时无法上课",
-      responsibility: "学员",
+      id: extLesson.id,
+      reason: "ClassIn 外部取消，扣课责任待核实",
+      responsibility: "平台",
+      operator: "ClassIn 同步",
     }).data;
-    expect(after.lessons.find((item) => item.id === lesson.id)?.status).toBe(
+    expect(afterExt.lessons.find((item) => item.id === extLesson.id)?.status).toBe(
       "已取消",
     );
-    expect(after.students.find((item) => item.id === student.id)?.balance).toBe(
-      student.balance,
+    expect(afterExt.students.find((item) => item.id === extStudent.id)?.balance).toBe(
+      extStudent.balance,
     );
-    expect(after.credits).toHaveLength(before.credits.length);
-    expect(after.tasks[0]).toMatchObject({
-      studentId: student.id,
+    expect(afterExt.credits).toHaveLength(before.credits.length);
+    expect(afterExt.tasks[0]).toMatchObject({
+      studentId: extStudent.id,
       title: "核实取消课程课时",
+      sourceType: "lesson",
+      sourceId: extLesson.id,
       status: "待处理",
+    });
+
+    // 2. 管理端手动取消选「平台 + 误操作」与「学员 + 换时间」-> 明确判 0 课时，不生成核实待办
+    const afterPlatform = transition(afterExt, {
+      type: "lesson.cancel",
+      id: manualPlatformLesson.id,
+      responsibility: "平台",
+      kind: "误操作",
+      reason: "误排重录",
+      operator: opsA.name,
+      operatorAccountId: opsA.id,
+    }).data;
+    const afterReschedule = transition(afterPlatform, {
+      type: "lesson.cancel",
+      id: manualRescheduleLesson.id,
+      responsibility: "学员",
+      kind: "换时间",
+      reason: "调到周末",
+      operator: opsA.name,
+      operatorAccountId: opsA.id,
+    }).data;
+    expect(
+      afterReschedule.tasks.filter((t) => t.sourceType === "lesson"),
+    ).toHaveLength(afterExt.tasks.filter((t) => t.sourceType === "lesson").length);
+
+    // 3. 通过 lesson.verifyCancel 按「学员 + 学员请假（3h 内未豁免）」核实外部取消 -> 补扣课时并自动完成待办
+    const targetLesson = afterReschedule.lessons.find(
+      (item) => item.id === extLesson.id,
+    )!;
+    const within1hIso = new Date(
+      Date.parse(`${targetLesson.date}T${targetLesson.time}:00+08:00`) - 60 * 60_000,
+    ).toISOString();
+    const verified = transition(afterReschedule, {
+      type: "lesson.verifyCancel",
+      id: extLesson.id,
+      responsibility: "学员",
+      kind: "学员请假",
+      cancelledAt: within1hIso,
+      waived: false,
+      waiverMode: "none",
+      reason: "与家长确认系临时有事外部取消",
+      operator: opsA.name,
+      operatorAccountId: opsA.id,
+    }).data;
+
+    const settledLesson = verified.lessons.find((item) => item.id === extLesson.id)!;
+    expect(settledLesson.deducted).toBe(true);
+    expect(settledLesson.cancellation).toMatchObject({
+      responsibility: "学员",
+      kind: "学员请假",
+      waived: false,
+    });
+    expect(verified.students.find((item) => item.id === extStudent.id)?.balance).toBe(
+      extStudent.balance - (settledLesson.confirmedUnits ?? 1),
+    );
+    expect(verified.tasks.find((t) => t.sourceId === extLesson.id)).toMatchObject({
+      status: "已完成",
+      completedBy: opsA.name,
+      completedByAccountId: opsA.id,
+    });
+
+    // 4. 另测不扣课核实（如平台 / 误操作）
+    const anotherExt = transition(before, {
+      type: "lesson.cancel",
+      id: manualPlatformLesson.id,
+      reason: "ClassIn 外部取消，扣课责任待核实",
+      responsibility: "平台",
+      operator: "ClassIn 同步",
+    }).data;
+    const verifiedFree = transition(anotherExt, {
+      type: "lesson.verifyCancel",
+      id: manualPlatformLesson.id,
+      responsibility: "平台",
+      kind: "误操作",
+      reason: "ClassIn 侧重复建课清理",
+      operator: opsA.name,
+      operatorAccountId: opsA.id,
+    }).data;
+    expect(verifiedFree.lessons.find((item) => item.id === manualPlatformLesson.id)?.deducted).toBe(
+      false,
+    );
+    expect(verifiedFree.tasks.find((t) => t.sourceId === manualPlatformLesson.id)).toMatchObject({
+      status: "已完成",
+      completedBy: opsA.name,
     });
   });
 
@@ -529,5 +622,77 @@ describe("学生表单数字化业务", () => {
         report: report(notStarted.id),
       }),
     ).toThrow(/提前结课/);
+  });
+
+  it("已结束课程在不同异常类型间切换及改回正常时，清理旧考勤标记、异常分钟与异常卡片", () => {
+    const before = createSeed();
+    const target = before.lessons.find((l) => l.status === "已完成")!;
+
+    // 1. 改为老师迟到 8 分钟，保留扣课
+    const afterLate = transition(before, {
+      type: "lesson.incident",
+      id: target.id,
+      reason: "老师迟到",
+      minutes: 8,
+      note: "老师晚进教室 8 分钟",
+      deduct: true,
+      units: 1,
+    }).data;
+    const lateLesson = afterLate.lessons.find((l) => l.id === target.id)!;
+    expect(lateLesson.attendance).toBe("老师迟到");
+    expect(lateLesson.classInTeacherLateMinutes).toBe(8);
+    expect(lateLesson.incident?.reason).toBe("老师迟到");
+
+    // 2. 切换为学员缺席，应清掉老师迟到标记与分钟数
+    const afterStudentAbsent = transition(afterLate, {
+      type: "lesson.incident",
+      id: target.id,
+      reason: "学员缺席",
+      note: "复核实际为学员未进教室",
+      deduct: true,
+      units: 1,
+    }).data;
+    const absentLesson = afterStudentAbsent.lessons.find(
+      (l) => l.id === target.id,
+    )!;
+    expect(absentLesson.attendance).toBe("学员缺席");
+    expect(absentLesson.teacherAttendance).toEqual(["正常"]);
+    expect(absentLesson.studentAttendance).toEqual(["缺席"]);
+    expect(absentLesson.classInTeacherLateMinutes).toBeUndefined();
+    expect(absentLesson.classInTeacherExceptionMinutes).toBeUndefined();
+
+    // 3. 切换为老师网络故障（不扣课时），应重置学员缺席并记录网络故障
+    const afterNet = transition(afterStudentAbsent, {
+      type: "lesson.incident",
+      id: target.id,
+      reason: "老师网络故障",
+      note: "网络中断无法授课，不扣课时",
+      deduct: false,
+    }).data;
+    const netLesson = afterNet.lessons.find((l) => l.id === target.id)!;
+    expect(netLesson.attendance).toBe("正常");
+    expect(netLesson.teacherAttendance).toEqual(["正常"]);
+    expect(netLesson.studentAttendance).toEqual(["正常"]);
+    expect(netLesson.deducted).toBe(false);
+    expect(netLesson.incident).toMatchObject({
+      reason: "老师网络故障",
+      networkOutcome: "取消",
+    });
+
+    // 4. 通过 lesson.correct 改回正常并恢复扣课，应清理先前的网络异常卡片
+    const afterRestore = transition(afterNet, {
+      type: "lesson.correct",
+      id: target.id,
+      deduct: true,
+      units: 1,
+      attendance: "正常",
+      result: "已完成",
+      reason: "复核双方正常完成课程，恢复扣课",
+    }).data;
+    const restored = afterRestore.lessons.find((l) => l.id === target.id)!;
+    expect(restored.attendance).toBe("正常");
+    expect(restored.status).toBe("已完成");
+    expect(restored.deducted).toBe(true);
+    expect(restored.incident).toBeUndefined();
   });
 });

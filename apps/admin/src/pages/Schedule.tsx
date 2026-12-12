@@ -1,16 +1,14 @@
-import { getStateIndexes, schedulingBookingIssue } from "@crazytalk/shared";
-import { TimePicker } from "@crazytalk/ui";
+import { getStateIndexes } from "@crazytalk/shared";
 import {
 addDays,
 availabilitySummary,
 type Command,
 DEMO_TODAY,
-type FixedPlan,
 formatDate,
+type FixedPlan,
 getScheduleCredits,
 getStudentScheduleProgress,
 isAvailable,
-isRegularTime,
 type Lesson,
 type ScheduleIntent,
 type Student,
@@ -29,13 +27,12 @@ SearchInput,Select,Tabs,
 useToast
 } from "@crazytalk/ui";
 import {
-Clock3,
 Plus
 } from "lucide-react";
 import { useEffect,useMemo,useState } from "react";
 import { Link,useBlocker,useSearchParams } from "react-router-dom";
-import CourseSyncLink from "../components/CourseSyncLink";
 import DataTransferButton from "../components/DataTransferButton";
+import { RescheduleLessonModal } from "../components/RescheduleLessonModal";
 import { CustomSchedulingPanel } from "../components/scheduling/CustomSchedulingPanel";
 import { FixedPlanCalendar } from "../components/scheduling/FixedPlanCalendar";
 import { ScheduleOverview } from "../components/scheduling/ScheduleOverview";
@@ -43,11 +40,8 @@ import { StudentSchedulingPanel } from "../components/scheduling/StudentScheduli
 import "../components/weekly-calendar.css";
 import "./Schedule.css";
 type Slot = { date: string; time: string };
-const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const minute = (time: string) =>
   Number(time.slice(0, 2)) * 60 + Number(time.slice(3));
-const clock = (n: number) =>
-  `${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
 const dayOf = (date: string) => new Date(`${date}T12:00:00+08:00`).getUTCDay();
 const monday = (date: string) => addDays(date, -((dayOf(date) + 6) % 7));
 const active = (lesson: Lesson) => lesson.status !== "已取消";
@@ -115,15 +109,9 @@ export default function Schedule() {
     count: number;
   } | null>(null);
   const [selected, setSelected] = useState<Slot[]>([]);
-  const [lessonId, setLessonId] = useState<string | null>(null);
-  const [modal, setModal] = useState<"schedule" | "reschedule" | null>(null);
-  const [moveResponsibility, setMoveResponsibility] = useState<"老师" | "学员" | "平台">("平台");
+  const [rescheduleLessonId, setRescheduleLessonId] = useState<string | null>(null);
+  const [modal, setModal] = useState<"schedule" | null>(null);
   const [error, setError] = useState("");
-  const [rescheduleDate, setRescheduleDate] = useState(DEMO_TODAY);
-  const [rescheduleTime, setRescheduleTime] = useState("19:00");
-  const [rescheduleTeacher, setRescheduleTeacher] = useState(
-    businessMode() ? data.teachers[0]?.id || "" : "t1",
-  );
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -157,7 +145,9 @@ export default function Schedule() {
   const teacher =
     (selectedTeacher ? indexes.teachersById.get(selectedTeacher) : undefined) ||
     data.teachers[0];
-  const lesson = lessonId ? indexes.lessonsById.get(lessonId) : undefined;
+  const rescheduleLesson = rescheduleLessonId
+    ? (indexes.lessonsById.get(rescheduleLessonId) ?? null)
+    : null;
   function navigateView(
     next: string,
     date = base,
@@ -316,31 +306,6 @@ export default function Schedule() {
     setError("");
     setModal("schedule");
   }
-  const moveTeacher = rescheduleTeacher
-    ? indexes.teachersById.get(rescheduleTeacher)
-    : undefined;
-  const moveOutside = Boolean(
-    lesson &&
-      moveTeacher &&
-      !isRegularTime(
-        moveTeacher,
-        rescheduleDate,
-        rescheduleTime,
-        lesson.duration,
-      ),
-  );
-  const movePrecheck = lesson
-    ? schedulingBookingIssue(data, lesson.studentId, [rescheduleTeacher]) || isAvailable(
-        data,
-        rescheduleTeacher,
-        rescheduleDate,
-        rescheduleTime,
-        lesson.duration,
-        lesson.studentId,
-        lesson.id,
-        false,
-      )[0]
-    : "";
   const [actionBusy, setActionBusy] = useState(false);
   async function run(command: Command, onSuccess?: () => void) {
     if (actionBusy) return;
@@ -651,17 +616,8 @@ export default function Schedule() {
                 }
               }}
               onReschedule={(id) => {
-                const selectedLesson = indexes.lessonsById.get(id)!;
-                setLessonId(id);
-                setRescheduleDate(selectedLesson.date);
-                setRescheduleTime(selectedLesson.time);
-                setRescheduleTeacher(selectedLesson.teacherId);
-                setReason("");
-                setMoveResponsibility("平台");
-                setError("");
-                setModal("reschedule");
+                setRescheduleLessonId(id);
               }}
-              onLesson={setLessonId}
               onTeacherProfile={() => setProfileTeacherId(selectedTeacher)}
             />
           )}
@@ -873,236 +829,15 @@ export default function Schedule() {
           </div>
         )}
       </Drawer>
-      <Drawer
-        open={Boolean(lesson) && modal !== "reschedule"}
-        onClose={() => setLessonId(null)}
-        title="课程详情"
-        width={560}
-        footer={
-          lesson && (
-            <>
-              <Button
-                onClick={() => {
-                  setRescheduleDate(lesson.date);
-                  setRescheduleTime(lesson.time);
-                  setRescheduleTeacher(lesson.teacherId);
-                  setReason("");
-                  setMoveResponsibility("平台");
-                  setError("");
-                  setModal("reschedule");
-                }}
-                disabled={
-                  !can("student.reschedule") ||
-                  preview ||
-                  lesson.status !== "未开始" ||
-                  lesson.date < DEMO_TODAY
-                }
-              >
-                调整时间
-              </Button>
-              <Link to={`/students/${lesson.studentId}`}>
-                <Button variant="primary">查看学员</Button>
-              </Link>
-            </>
-          )
-        }
-      >
-        {lesson && (
-          <div className="stack">
-            <div className="row gap-12">
-              <Avatar
-                name={
-                  data.students.find((s) => s.id === lesson.studentId)?.name ||
-                  ""
-                }
-              />
-              <div>
-                <h2>
-                  {data.students.find((s) => s.id === lesson.studentId)?.name}
-                </h2>
-                <small>
-                  {data.teachers.find((t) => t.id === lesson.teacherId)?.name}
-                </small>
-              </div>
-              <Badge tone={lesson.status === "已完成" ? "success" : "neutral"}>
-                {lesson.status}
-              </Badge>
-            </div>
-            <dl className="detail-pairs">
-              <dt>上课时间</dt>
-              <dd>
-                {formatDate(lesson.date)} {weekdays[dayOf(lesson.date)]}{" "}
-                {lesson.time}–{clock(minute(lesson.time) + lesson.duration)}
-              </dd>
-              <dt>时长</dt>
-              <dd>{lesson.duration} 分钟</dd>
-              <dt>教材</dt>
-              <dd>{lesson.material}</dd>
-              <dt>课程安排</dt>
-              <dd>{lesson.kind}</dd>
-              {lesson.confirmation && (
-                <>
-                  <dt>老师时间确认</dt>
-                  <dd>
-                    {lesson.confirmation.operator} 已确认
-                    {lesson.confirmation.note
-                      ? ` · ${lesson.confirmation.note}`
-                      : ""}
-                  </dd>
-                </>
-              )}
-              <dt>核实课时</dt>
-              <dd>
-                {lesson.confirmedUnits === undefined
-                  ? "待核实"
-                  : `${lesson.confirmedUnits} 课时`}
-              </dd>
-              <dt>课时处理</dt>
-              <dd>{lesson.deducted ? "已扣课时" : "尚未扣课时"}</dd>
-            </dl>
-            <CourseSyncLink lesson={lesson} detail />
-            <div className="inset">
-              <h3>上课情况</h3>
-              <p style={{ marginTop: 12 }}>
-                老师：{lesson.teacherIn || "暂无记录"} 进入 ·{" "}
-                {lesson.teacherOut || "暂无记录"} 离开
-              </p>
-              <p style={{ marginTop: 8 }}>
-                学员：{lesson.studentIn || "暂无记录"} 进入 ·{" "}
-                {lesson.studentOut || "暂无记录"} 离开
-              </p>
-            </div>
-            {lesson.note && <p>{lesson.note}</p>}
-          </div>
-        )}
-      </Drawer>
-      <Modal
-        open={modal === "reschedule"}
-        onClose={() => setModal(null)}
-        title="调整这节课"
-        footer={
-          <>
-            <Button onClick={() => setModal(null)}>取消</Button>
-            <Button
-              variant="primary"
-              loading={actionBusy}
-              disabled={
-                preview ||
-                actionBusy ||
-                !rescheduleDate ||
-                !rescheduleTime ||
-                !rescheduleTeacher ||
-                Boolean(movePrecheck) ||
-                moveOutside
-              }
-              onClick={async () => {
-                if (lesson)
-                  await run(
-                    {
-                      type: "lesson.reschedule",
-                      id: lesson.id,
-                      date: rescheduleDate,
-                      time: rescheduleTime,
-                      teacherId: rescheduleTeacher,
-                      reason,
-                      responsibility: moveResponsibility,
-                      confirmationNote: reason,
-                    },
-                    () => {
-                      setTeacher(rescheduleTeacher);
-                      navigateView("week", rescheduleDate, rescheduleTeacher);
-                      setModal(null);
-                      setLessonId(null);
-                    },
-                  );
-              }}
-            >
-              {actionBusy ? "正在改期" : "确认调整"}
-            </Button>
-          </>
-        }
-      >
-        <div className="stack">
-          {lesson && (
-            <div className="notice">
-              原安排：{lesson.date} {lesson.time}
-              <br />
-              新安排：{rescheduleDate} {rescheduleTime} · 老师不变
-            </div>
-          )}
-          <div className="form-grid">
-            <Field label="上课日期" required>
-              <DatePicker
-                placeholder="上课日期"
-                mode="date"
-                value={rescheduleDate}
-                min={DEMO_TODAY}
-                onValueChange={(nextValue) => setRescheduleDate(nextValue)}
-              />
-            </Field>
-            <Field label="上课时间" required>
-              <TimePicker
-                halfHourOnly
-                label="上课时间"
-                value={rescheduleTime}
-                onChange={(value) => setRescheduleTime(value)}
-              />
-            </Field>
-          </div>
-          <Field label="老师">
-            <Select
-              value={rescheduleTeacher}
-              disabled
-              onValueChange={(value) => setRescheduleTeacher(value)}
-            >
-              {data.teachers
-                .filter((t) => t.status === "在职" && !t.offboarding)
-                .map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name}
-                  </option>
-                ))}
-            </Select>
-          </Field>
-          <small>
-            如需换老师，请到学员档案办理换师，取消原预约后重新排课。
-          </small>
-          <Field label="调课发起方">
-            <Select value={moveResponsibility} onValueChange={value => setMoveResponsibility(value === "老师" || value === "学员" ? value : "平台")}>
-              <option>平台</option><option>老师</option><option>学员</option>
-            </Select>
-          </Field>
-          <Field label="调整原因">
-            <input
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="例如：家长临时有事"
-            />
-          </Field>
-          {moveTeacher && (
-            <small>常规时间：{availabilitySummary(moveTeacher)}</small>
-          )}
-          {moveOutside && (
-            <p className="danger" role="alert">
-              只能安排在老师可上课时间内，请选择老师常规可用时段。
-            </p>
-          )}
-          {movePrecheck && !moveOutside && (
-            <p className="danger" role="alert">
-              {movePrecheck}
-            </p>
-          )}
-          <div className="notice notice-info">
-            <Clock3 size={17} />
-            确认后更新学员课表和老师日程。
-          </div>
-          {error && (
-            <p className="danger" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-      </Modal>
+      <RescheduleLessonModal
+        lesson={rescheduleLesson}
+        onClose={() => setRescheduleLessonId(null)}
+        onRescheduled={({ date, teacherId }) => {
+          setTeacher(teacherId);
+          navigateView("week", date, teacherId);
+          setRescheduleLessonId(null);
+        }}
+      />
     </div>
   );
 }

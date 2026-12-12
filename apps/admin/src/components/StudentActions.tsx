@@ -3,6 +3,7 @@ import { TimePicker } from "@crazytalk/ui";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
 import { DatePicker } from "@crazytalk/ui";
 import StudentProfileEditor from "./StudentProfileEditor";
+import ScreenshotUploader from "./ScreenshotUploader";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { refundMembers } from "../../../../packages/shared/src/businessEffects";
@@ -10,11 +11,15 @@ import { useDemo } from "@crazytalk/shared/react";
 import {
   type Student,
   type Command,
+  type FeedbackScreenshot,
+  canChangeStudentLesson,
   DEMO_TODAY,
   getStudentSummary,
   addDays,
   teacherName,
+  isLessonInClassInChangeLockWindow,
   isRegularTime,
+  schedulingNow,
   availabilitySummary,
   isAvailable,
 } from "@crazytalk/shared";
@@ -78,7 +83,11 @@ export function StudentActionModal({
   const linkedAccount = data.classInAccounts?.find(account => account.studentIds.includes(student.id));
   const sharedMembers = linkedAccount?.studentIds.filter(id => id !== student.id) ?? [];
   const isCredit = action === "credit" || action === "compensate";
-  const [stars,setStars]=useState(0),[visitStage,setVisitStage]=useState("首三节"),[visitEvidence,setVisitEvidence]=useState("");
+  const [stars, setStars] = useState(0);
+  const [visitStage, setVisitStage] = useState("首三节");
+  const [visitScreenshots, setVisitScreenshots] = useState<FeedbackScreenshot[]>([]);
+  const [visitUploading, setVisitUploading] = useState(false);
+  const [visitScreenshotError, setVisitScreenshotError] = useState("");
   const [units, setUnits] = useState(72);
   const [amount, setAmount] = useState("");
   const orderKey = useRef("");
@@ -116,10 +125,18 @@ export function StudentActionModal({
         l.status === "未开始",
     )
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const nowMs = schedulingNow();
+  const reschedulable = future.filter((l) =>
+    canChangeStudentLesson(student, l, nowMs),
+  );
   useEffect(() => {
     setError("");
     setVisitAttempted(false);
-    setStars(0);setVisitEvidence("");setVisitStage("首三节");
+    setStars(0);
+    setVisitScreenshots([]);
+    setVisitUploading(false);
+    setVisitScreenshotError("");
+    setVisitStage("首三节");
     setUnits(action === "compensate" ? 1 : 72);
     setAmount("");
     setOccurredAt("");
@@ -138,7 +155,9 @@ export function StudentActionModal({
     setReferrerId("");
     setBusinessDate(DEMO_TODAY);
     const selected =
-      future.find((lesson) => lesson.id === initialLessonId) ?? future[0];
+      (action === "reschedule" ? reschedulable : future).find(
+        (lesson) => lesson.id === initialLessonId,
+      ) ?? (action === "reschedule" ? reschedulable[0] : future[0]);
     const nextDate =
       action === "reschedule" && selected
         ? selected.date
@@ -154,7 +173,9 @@ export function StudentActionModal({
     setTime(nextTime);
     setTeacher(nextTeacher);
     initialValues.current = JSON.stringify({
-      stars:0,visitStage:"首三节",visitEvidence:"",
+      stars: 0,
+      visitStage: "首三节",
+      visitScreenshots: [],
       units: action === "compensate" ? 1 : 72,
       kind: nextKind,
       businessDate: DEMO_TODAY,
@@ -180,20 +201,28 @@ export function StudentActionModal({
         : future;
   const rescheduleConflicts =
     action === "reschedule" && chosenLesson
-      ? [schedulingBookingIssue(data, student.id, [teacherId]), ...isAvailable(
-          data,
-          teacherId,
-          date,
-          time,
-          chosenLesson.duration,
-          student.id,
-          chosenLesson.id,
-          false,
-        )].filter(Boolean)
+      ? [
+          schedulingBookingIssue(data, student.id, [teacherId]),
+          ...isAvailable(
+            data,
+            teacherId,
+            date,
+            time,
+            chosenLesson.duration,
+            student.id,
+            chosenLesson.id,
+            false,
+          ),
+          date &&
+          time &&
+          isLessonInClassInChangeLockWindow({ date, time }, nowMs)
+            ? "新上课时间距离当前不足 20 分钟（或已过时），请选择更晚的时间"
+            : "",
+        ].filter(Boolean)
       : [];
   const hasConflicts = rescheduleConflicts.length > 0;
   function selectLesson(nextId: string) {
-    const lesson = future.find((item) => item.id === nextId);
+    const lesson = reschedulable.find((item) => item.id === nextId);
     setLesson(nextId);
     if (lesson) {
       setDate(lesson.date);
@@ -202,10 +231,16 @@ export function StudentActionModal({
     }
   }
   function requestClose() {
-    if (action === "credit") {onClose();return;}
+    if (action === "credit" || action === "visit") {
+      onClose();
+      return;
+    }
     const changed =
+      visitUploading ||
       JSON.stringify({
-        stars,visitStage,visitEvidence,
+        stars,
+        visitStage,
+        visitScreenshots,
         units,
         kind,
         businessDate,
@@ -234,9 +269,15 @@ export function StudentActionModal({
     edit: "编辑学员资料",
     referral: "登记转介绍关系",
   };
+  const visitScreenshotRequired = [1, 2, 5].includes(stars);
   async function submit() {
     if (!action || submitLock.current) return;
-    if (action === "visit" && (!stars || !note.trim())) {
+    if (
+      action === "visit" &&
+      (!stars ||
+        !note.trim() ||
+        (visitScreenshotRequired && visitScreenshots.length === 0))
+    ) {
       setVisitAttempted(true);
       return;
     }
@@ -296,7 +337,19 @@ export function StudentActionModal({
         case "edit":
           return;
         case "visit":
-          cmd = { type: "service.add", studentId: student.id, content: note,stars,stage:visitStage,evidence:visitEvidence };
+          cmd = {
+            type: "service.add",
+            studentId: student.id,
+            content: note,
+            stars,
+            stage: visitStage,
+            ...(visitScreenshots.length
+              ? {
+                  evidence: visitScreenshots[0].dataUrl,
+                  screenshots: visitScreenshots,
+                }
+              : {}),
+          };
           break;
         case "reschedule":
           if (!ack) throw new Error("请确认已与家长和老师沟通本次调整");
@@ -362,7 +415,9 @@ export function StudentActionModal({
           <Button
             loading={submitting}
             disabled={
-              submitting || (isCredit && memberOrders.length > 1) ||
+              submitting ||
+              visitUploading ||
+              (isCredit && memberOrders.length > 1) ||
               hasConflicts ||
               outsideRegular ||
               (action === "reschedule" && !chosenLesson)
@@ -520,8 +575,12 @@ export function StudentActionModal({
             </Field>
           </>
         )}
-        {action === "reschedule" && future.length === 0 && (
-          <p className="muted">暂无待上课程，可先到排课管理安排上课。</p>
+        {action === "reschedule" && reschedulable.length === 0 && (
+          <p className="muted">
+            {future.length > 0
+              ? "当前待上课程均距开课不足 20 分钟或已开课，ClassIn 已锁定调课；请前往课程详情使用「异常登记」处理。"
+              : "暂无待上课程，可先到排课管理安排上课。"}
+          </p>
         )}
         {action === "reschedule" && (
           <Field label="哪节课">
@@ -531,7 +590,7 @@ export function StudentActionModal({
               onValueChange={selectLesson}
             >
               <option value="">请选择课程</option>
-              {future.map((l) => (
+              {reschedulable.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.date} {l.time} · {teacherName(data, l.teacherId)}
                 </option>
@@ -669,11 +728,58 @@ export function StudentActionModal({
             新预约将重新选择老师和时间，并生成新的课程记录。
           </small>
         )}
-        {action==="visit" && <><div className="form-grid">
-          <Field label="回访节点"><Select value={visitStage} onValueChange={setVisitStage}>{["首三节","首月","月度跟进","换师后三节","续费跟进"].map(s=><option key={s}>{s}</option>)}</Select></Field>
-          <Field label="星级评价" required error={visitAttempted && !stars ? "请选择星级" : undefined}><Select value={String(stars)} onValueChange={v=>setStars(Number(v))}><option value="0">请选择星级</option>{[1,2,3,4,5].map(n=><option key={n} value={String(n)}>{n} 星</option>)}</Select></Field>
-          </div>{[1,2,5].includes(stars) && <Field label="反馈截图"><label className="admin-file-picker"><span>{visitEvidence ? "更换截图" : "选择截图"}</span><input aria-label="反馈截图" type="file" accept="image/*" onChange={e=>{const f=e.target.files?.[0];if(f){const r=new FileReader();r.onload=()=>setVisitEvidence(String(r.result));r.readAsDataURL(f);}}}/></label></Field>}
-        </>}
+        {action === "visit" && (
+          <>
+            <div className="form-grid">
+              <Field label="回访节点">
+                <Select value={visitStage} onValueChange={setVisitStage}>
+                  {["首三节", "首月", "月度跟进", "换师后三节", "续费跟进"].map((s) => (
+                    <option key={s}>{s}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field
+                label="星级评价"
+                required
+                error={visitAttempted && !stars ? "请选择星级" : undefined}
+              >
+                <Select value={String(stars)} onValueChange={(v) => setStars(Number(v))}>
+                  <option value="0">请选择星级</option>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={String(n)}>
+                      {n} 星
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+            </div>
+            <Field
+              label="反馈截图"
+              required={visitScreenshotRequired}
+              error={
+                visitScreenshotError ||
+                (visitAttempted &&
+                visitScreenshotRequired &&
+                visitScreenshots.length === 0
+                  ? "1、2、5 星回访请至少上传 1 张反馈截图"
+                  : undefined)
+              }
+            >
+              <ScreenshotUploader
+                value={visitScreenshots}
+                onChange={(next) => {
+                  setVisitScreenshotError("");
+                  setVisitScreenshots(next);
+                }}
+                onError={setVisitScreenshotError}
+                uploading={visitUploading}
+                onUploadingChange={setVisitUploading}
+                pasteActive={action === "visit" && !confirmDiscard && !submitting}
+                inputLabel="反馈截图"
+              />
+            </Field>
+          </>
+        )}
         {
           <Field
             label={action === "visit" ? "回访内容" : "备注 / 原因"}
@@ -759,6 +865,7 @@ export function StudentActionModal({
         {confirmDiscard && (
           <Modal
             open
+            width={400}
             onClose={() => setConfirmDiscard(false)}
             title="放弃未保存的内容？"
             footer={

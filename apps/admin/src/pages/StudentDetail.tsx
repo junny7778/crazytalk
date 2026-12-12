@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, Copy, ChevronDown } from "lucide-react";
 import { useDemo } from "@crazytalk/shared/react";
-import { DEMO_TODAY, getStudentSummary } from "@crazytalk/shared";
+import { DEMO_TODAY, getStudentRiskSummary, getStudentSummary } from "@crazytalk/shared";
 import StudentHistoryEditor from "../components/StudentHistoryEditor";
 import {
   Badge,
@@ -176,6 +176,7 @@ export default function StudentDetail() {
     (item) => item.studentId === student.id && item.status === "已完成",
   ).length;
   const summary = getStudentSummary(data, student.id);
+  const risk = getStudentRiskSummary(data, student.id);
   const currentTeacher = summary.teacher.name || "暂未安排老师";
   const canManageService =
     can("student.reschedule") &&
@@ -341,6 +342,16 @@ export default function StudentDetail() {
             >
               {student.orderStatus || "订单状态未填写"}
             </Badge>
+            {risk.frequentAbsence && (
+              <Badge tone="danger">
+                高危红标 · 近14天缺席 {risk.absenceCount} 次
+              </Badge>
+            )}
+            {risk.frequentCancel && (
+              <Badge tone="warning">
+                预警黄标 · 近14天请假 {risk.cancelCount} 次
+              </Badge>
+            )}
           </div>
           <p>
             渠道：{student.channel || "未填写"} · 负责教务：

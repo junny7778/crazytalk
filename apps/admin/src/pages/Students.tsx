@@ -19,8 +19,11 @@ import {
   type Lesson,
   canChangeStudentLesson,
   DEMO_TODAY,
+  getStudentRiskSummary,
   getStudentSummary,
   addDays,
+  isDemoClockEnabled,
+  schedulingNow,
 } from "@crazytalk/shared";
 import {
   Select,
@@ -48,6 +51,7 @@ const defaultColumns = [
   "name",
   "id",
   "channel",
+  "project",
   "orderStatus",
   "teacherName",
   "material",
@@ -62,6 +66,7 @@ const studentColumnOrder = [
   "id",
   "phone",
   "channel",
+  "project",
   "orderStatus",
   "purchaseDate",
   "totalUnits",
@@ -127,11 +132,17 @@ export default function Students() {
   } | null>(null);
   const canCancel = can("student.reschedule");
   const canVisit = can("student.edit");
+  const [nowMs, setNowMs] = useState(schedulingNow);
+  useEffect(() => {
+    if (isDemoClockEnabled()) return;
+    const timer = window.setInterval(() => setNowMs(schedulingNow()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const cancellable = useMemo(() => {
     const grouped = new Map<string, Lesson[]>();
     const students = new Map(data.students.map(s => [s.id, s]));
     for (const lesson of data.lessons) {
-      if (!canChangeStudentLesson(students.get(lesson.studentId), lesson)) continue;
+      if (!canChangeStudentLesson(students.get(lesson.studentId), lesson, nowMs)) continue;
       const lessons = grouped.get(lesson.studentId) ?? [];
       lessons.push(lesson);
       grouped.set(lesson.studentId, lessons);
@@ -139,7 +150,7 @@ export default function Students() {
     for (const lessons of grouped.values())
       lessons.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
     return grouped;
-  }, [data.students, data.lessons]);
+  }, [data.students, data.lessons, nowMs]);
   const visitStudent = data.students.find(s => s.id === visitId);
   const [newOpen, setNew] = useState(false);
   const [importOpen, setImport] = useState(false);
@@ -176,6 +187,16 @@ export default function Students() {
         data.students.map((student) => [
           student.id,
           getStudentSummary(data, student.id, undefined, indexes),
+        ]),
+      ),
+    [data, indexes],
+  );
+  const riskSummaries = useMemo(
+    () =>
+      new Map(
+        data.students.map((student) => [
+          student.id,
+          getStudentRiskSummary(data, student.id, undefined, indexes),
         ]),
       ),
     [data, indexes],
@@ -241,6 +262,7 @@ export default function Students() {
       );
     return true;
   };
+  const riskFilter = params.get("risk") || "";
   const filtered = useMemo(
     () =>
       organizationView(data,params).students.filter(
@@ -260,9 +282,18 @@ export default function Students() {
           ) &&
           (!params.get("teacher") || teacherFor(s) === params.get("teacher")) &&
           (!params.get("surveyStatus") || studentSurveyStatus(s) === params.get("surveyStatus")) &&
-          matchesBalanceRange(s.balance, params.get("balanceRange") || ""),
+          matchesBalanceRange(s.balance, params.get("balanceRange") || "") &&
+          (!riskFilter ||
+            (riskFilter === "red"
+              ? Boolean(riskSummaries.get(s.id)?.frequentAbsence)
+              : riskFilter === "yellow"
+                ? Boolean(riskSummaries.get(s.id)?.frequentCancel)
+                : Boolean(
+                    riskSummaries.get(s.id)?.frequentAbsence ||
+                    riskSummaries.get(s.id)?.frequentCancel,
+                  ))),
       ),
-    [data, params.toString()],
+    [data, params.toString(), riskSummaries],
   );
   const page = Math.min(
     requestedPage,
@@ -354,16 +385,30 @@ export default function Students() {
           accessorFn: (s) => currentFieldValue(s, field.key),
           cell: ({ row, getValue }) => {
             const value = getValue<string | number | null>();
-            if (field.key === "name")
+            if (field.key === "name") {
+              const risk = riskSummaries.get(row.original.id);
               return (
-                <Link
-                  aria-label={row.original.name}
-                  className="student-name"
-                  to={`/students/${row.original.id}`}
-                >
-                  <strong>{row.original.name}</strong>
-                </Link>
+                <span className="student-name-cell">
+                  <Link
+                    aria-label={row.original.name}
+                    className="student-name"
+                    to={`/students/${row.original.id}`}
+                  >
+                    <strong>{row.original.name}</strong>
+                  </Link>
+                  {risk?.frequentAbsence && (
+                    <span title={`近 14 天学员缺席 ${risk.absenceCount} 次`}>
+                      <Badge tone="danger">高危红标</Badge>
+                    </span>
+                  )}
+                  {risk?.frequentCancel && (
+                    <span title={`近 14 天学员原因取消 ${risk.cancelCount} 次`}>
+                      <Badge tone="warning">预警黄标</Badge>
+                    </span>
+                  )}
+                </span>
               );
+            }
             if (field.key === "orderStatus" && value)
               return (
                 <Badge
@@ -468,7 +513,7 @@ export default function Students() {
         },
       },
     ];
-  }, [data, selected, page, canCancel, canVisit, cancellable]);
+  }, [data, selected, page, canCancel, canVisit, cancellable, riskSummaries]);
   const table = useReactTable({
     defaultColumn: { enableSorting: false },
     data: filtered,
@@ -537,9 +582,86 @@ export default function Students() {
             onChange={(v) => update("q", v)}
             placeholder="搜索学员 ID、姓名或手机号"
           />
+          {(() => {
+            const visibleByOrg = organizationView(data, params).students;
+            const channelFilter = params.get("channel") || "";
+            const channelEntry = channelFilter
+              ? data.catalog.find((c) => c.type === "渠道" && c.name === channelFilter)
+              : undefined;
+            const channelOptions = [
+              ...new Set([
+                ...data.catalog.filter((c) => c.type === "渠道" && c.enabled).map((c) => c.name),
+                ...visibleByOrg.map((s) => s.channel).filter(Boolean),
+              ]),
+            ];
+            const projectOptions = [
+              ...new Set([
+                ...data.catalog
+                  .filter(
+                    (p) =>
+                      p.type === "项目" &&
+                      p.enabled &&
+                      (!channelEntry || p.channelIds?.includes(channelEntry.id)),
+                  )
+                  .map((p) => p.name),
+                ...visibleByOrg
+                  .filter((s) => !channelFilter || s.channel === channelFilter)
+                  .map((s) => s.project)
+                  .filter(Boolean),
+              ]),
+            ];
+            return (
+              <>
+                <Select
+                  aria-label="渠道筛选"
+                  value={channelFilter}
+                  onValueChange={(nextChannel) => {
+                    setParams((current) => {
+                      const next = new URLSearchParams(current);
+                      nextChannel ? next.set("channel", nextChannel) : next.delete("channel");
+                      const curProject = next.get("project");
+                      if (nextChannel && curProject) {
+                        const targetCh = data.catalog.find(
+                          (c) => c.type === "渠道" && c.name === nextChannel,
+                        );
+                        const linked =
+                          (targetCh &&
+                            data.catalog.some(
+                              (p) =>
+                                p.type === "项目" &&
+                                p.name === curProject &&
+                                p.channelIds?.includes(targetCh.id),
+                            )) ||
+                          visibleByOrg.some(
+                            (s) => s.channel === nextChannel && s.project === curProject,
+                          );
+                        if (!linked) next.delete("project");
+                      }
+                      next.delete("page");
+                      return next;
+                    });
+                  }}
+                >
+                  <option value="">全部渠道</option>
+                  {channelOptions.map((v) => (
+                    <option key={v} value={v}>{v}</option>
+                  ))}
+                </Select>
+                <Select
+                  aria-label="项目筛选"
+                  value={params.get("project") || ""}
+                  onValueChange={(v) => update("project", v)}
+                >
+                  <option value="">全部项目</option>
+                  {projectOptions.map((v) => (
+                    <option key={v} value={v}>{v}</option>
+                  ))}
+                </Select>
+              </>
+            );
+          })()}
           {(
             [
-              ["channel", "渠道"],
               ["teacher", "上课老师"],
               ["orderStatus", "订单状态"],
               ["renewalStatus", "是否续课"],
@@ -590,6 +712,16 @@ export default function Students() {
             <option value="1-8">1–8 课时</option>
             <option value="9-24">9–24 课时</option>
             <option value="25+">25 课时及以上</option>
+          </Select>
+          <Select
+            aria-label="预警标签筛选"
+            value={riskFilter}
+            onValueChange={(v) => update("risk", v)}
+          >
+            <option value="">全部预警状态</option>
+            <option value="any">全部预警（红标/黄标）</option>
+            <option value="red">高危红标（缺席频繁）</option>
+            <option value="yellow">预警黄标（请假频繁）</option>
           </Select>
           <div className="toolbar-spacer" />
           <span className="muted">共 {filtered.length} 位学员</span>

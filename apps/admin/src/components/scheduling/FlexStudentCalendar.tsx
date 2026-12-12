@@ -1,7 +1,7 @@
 import { ScheduleTeacherPicker } from "./ScheduleTeacherPicker";
 import { schedulingBookingIssue, teacherSchedulingAccountIssue } from "@crazytalk/shared";
 import { TeacherSchedulingAccountNotice } from "./SchedulingAccountNotice";
-import { addDays,compareTeacherFit,DEMO_TODAY,getStudentScheduleProgress,isAvailable,matchesScheduleWindow,materialMatchIssue,minutes,studentMaterials,studentOrganization,teacherFit,type ScheduleIntent } from "@crazytalk/shared";
+import { addDays,compareTeacherFit,DEMO_TODAY,getStudentScheduleProgress,isAvailable,matchesScheduleWindow,materialMatchIssue,minutes,studentMaterials,studentOrganization,teacherFit,teacherTeamMatchIssue,type ScheduleIntent } from "@crazytalk/shared";
 import { useDemo } from "@crazytalk/shared/react";
 import { Button,useToast } from "@crazytalk/ui";
 import { ChevronLeft,ChevronRight } from "lucide-react";
@@ -115,8 +115,7 @@ export function FlexStudentCalendar({
       if (!student || !studentOrg) return false;
       const sameOrg =
         studentOrg.team !== "待分配" &&
-        t.team === studentOrg.team &&
-        t.group === studentOrg.group;
+        t.team === studentOrg.team;
       return sameOrg && !teacherFit(data, student, t).blocked.length;
     };
     return data.teachers
@@ -124,6 +123,7 @@ export function FlexStudentCalendar({
         (t) =>
           !teacherSchedulingAccountIssue(t) &&
           (!teacherId || t.id === teacherId) &&
+          (!student || !teacherTeamMatchIssue(data, student, t)) &&
           (!student || !materialMatchIssue(data, student, t, textbook)) &&
           !isAvailable(
             data,
@@ -573,7 +573,7 @@ export function FlexStudentCalendar({
           pastTeachers={lessons.filter(l => l.status === "已完成").map(l => l.teacherId)}
           plannedTeachers={slots.map(s => s.teacherId)}
           unboundTeachers={data.teachers.filter(t => t.status === "在职" && !t.offboarding && (!teacherId || t.id === teacherId) &&
-            teacherSchedulingAccountIssue(t) && (!student || !materialMatchIssue(data, student, t, material)))}
+            teacherSchedulingAccountIssue(t) && (!student || !teacherTeamMatchIssue(data, student, t)) && (!student || !materialMatchIssue(data, student, t, material)))}
           initialTeacher={slots[editor.index]?.teacherId}
           onRemove={editor.index < 0 ? undefined : () => {
             setSlots(slots.filter((_, i) => i !== editor.index));

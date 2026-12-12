@@ -98,13 +98,8 @@ describe("学员档案内操作联动", () => {
       (await screen.findAllByRole("button", { name: "登记反馈" }))[0],
     ); });
     const editor = await screen.findByRole("dialog", { name: "登记反馈" });
-    expect(
-      (
-        within(editor).getByRole("combobox", {
-          name: "学员",
-        }) as HTMLButtonElement
-      ).disabled,
-    ).toBe(true);
+    expect(within(editor).queryByRole("combobox", { name: "学员" })).toBeNull();
+    expect(within(editor).getByText(new RegExp(student.name))).toBeTruthy();
     await testAct(async () => { fireEvent.change(
       within(editor).getByRole("textbox", { name: "学员反馈（原话）" }),
       { target: { value: "档案内反馈测试" } },

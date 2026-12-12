@@ -1,3 +1,4 @@
+import { Component, type ReactNode } from "react";
 import { RotateCw } from "lucide-react";
 
 function LoadingIllustration({ failed = false }: { failed?: boolean }) {
@@ -68,4 +69,36 @@ export function LoadingFailureScreen({ onRetry }: { onRetry: () => void }) {
       </div>
     </main>
   );
+}
+
+type LazyLoadBoundaryProps = {
+  children: ReactNode;
+  onRetry?: () => void;
+};
+
+/**
+ * Catches dynamic-import chunk load failures and renders LoadingFailureScreen with retry/reload.
+ */
+export class LazyLoadBoundary extends Component<LazyLoadBoundaryProps, { hasError: boolean }> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  private handleRetry = () => {
+    if (this.props.onRetry) {
+      this.setState({ hasError: false });
+      this.props.onRetry();
+      return;
+    }
+    window.location.reload();
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return <LoadingFailureScreen onRetry={this.handleRetry} />;
+    }
+    return this.props.children;
+  }
 }

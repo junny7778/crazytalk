@@ -11,6 +11,7 @@ import {
   studentSurveyAnswers,
   feedbackSchema,
   feedbackDetailsInputSchema,
+  feedbackScreenshotsSchema,
   lessonSchema,
   roleSchema,
   accountSchema,
@@ -231,6 +232,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     stars: number.int().min(1).max(5).optional(),
     stage: text.optional(),
     evidence: text.optional(),
+    screenshots: feedbackScreenshotsSchema.optional(),
   }),
   z.object({
     type: z.literal("lesson.schedule"),
@@ -287,6 +289,16 @@ export const commandSchema = z.discriminatedUnion("type", [
     waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
   }),
   z.object({
+    type: z.literal("lesson.verifyCancel"),
+    id,
+    reason: id,
+    responsibility: z.enum(["学员", "老师", "平台"]),
+    kind: id,
+    cancelledAt: text.datetime({ offset: true }).optional(),
+    waived: z.boolean().optional(),
+    waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
+  }),
+  z.object({
     type: z.literal("lesson.changeTeacher"),
     studentId: id,
     originalTeacherId: id,
@@ -316,7 +328,15 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("lesson.link"), id, studentId: id }),
   z.object({ type: z.literal("lesson.retry"), id }),
-  z.object({ type: z.literal("feedback.create"), feedback: feedbackInput }),
+  z.object({
+    type: z.literal("feedback.create"),
+    feedback: feedbackInput,
+    entrySource: z.enum(["cs", "classin"]).optional(),
+    autoArchived: z.boolean().optional(),
+    classInScore: z.number().int().min(1).max(5).optional(),
+    classInComment: text.optional(),
+    createdAt: text.optional(),
+  }),
   z.object({
     type: z.literal("feedback.edit"),
     id,
@@ -385,10 +405,13 @@ export const commandSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("teacher.leave"),
     teacherId: id,
-    start: id,
-    end: id,
+    mode: z.enum(["time_range", "lessons"]).optional(),
+    start: text.optional(),
+    end: text.optional(),
+    lessonIds: z.array(id).optional(),
     reason: id,
-    cancelLessons: z.boolean(),
+    cancelLessons: z.boolean().optional(),
+    waiveCancelPenalty: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("teacher.offboard"),
@@ -450,9 +473,23 @@ export const commandSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("leave.request"),
-    leave: leaveSchema.omit({ id: true, status: true }),
+    leave: z.object({
+      teacherId: id,
+      mode: z.enum(["time_range", "lessons"]).optional(),
+      start: text.optional(),
+      end: text.optional(),
+      lessonIds: z.array(id).optional(),
+      reason: id,
+    }),
   }),
-  z.object({ type: z.literal("leave.review"), id, approve: z.boolean() }),
+  z.object({
+    type: z.literal("leave.review"),
+    id,
+    approve: z.boolean(),
+    note: text.optional(),
+    waiveCancelPenalty: z.boolean().optional(),
+  }),
+  z.object({ type: z.literal("leave.withdraw"), id }),
   z.object({ type: z.literal("language.set"), language: z.enum(["zh", "en"]) }),
   z.object({ type: z.literal("checkin.submit"), teacherId: id, date: date.optional() }),
   z.object({
@@ -507,6 +544,20 @@ export const commandSchema = z.discriminatedUnion("type", [
       period: text.regex(/^\d{4}-(0[1-9]|1[0-2])-[12]$/),
       content: text,
     }),
+  }),
+  z.object({ type: z.literal("notification.ack"), id }),
+  z.object({ type: z.literal("notification.ackAll"), ids: z.array(id) }),
+  z.object({ type: z.literal("checkin.resolve"), id, note: text.optional() }),
+  z.object({
+    type: z.literal("lesson.attendanceFollowUp.resolve"),
+    lessonId: id,
+    person: z.enum(["学员", "老师"]),
+    note: text.optional(),
+  }),
+  z.object({
+    type: z.literal("lesson.networkAlert.resolve"),
+    lessonId: id,
+    note: text.optional(),
   }),
 ]);
 

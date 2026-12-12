@@ -1,11 +1,10 @@
 import { ClassInClassesController } from "./integrations/classes.controller";
 import "reflect-metadata";
 import "dotenv/config";
-import { config } from "dotenv";
 import { ClassInWebhookController } from "./integrations/webhook.controller";
 import { ClassInAccountController } from "./integrations/classin.controller";
-if (process.env.NODE_ENV !== "test" && process.env.NODE_ENV !== "production")
-  config({ path: "../admin/.env.local", override: false });
+import { FeishuController } from "./integrations/feishu.controller";
+import { processFeishuOutbox } from "./integrations/feishu-dispatcher";
 import {
   Controller,
   Get,
@@ -57,8 +56,10 @@ class HealthController {
 let settlementTimer: NodeJS.Timeout;
 let workerTimer: NodeJS.Timeout;
 let cleanupTimer: NodeJS.Timeout;
+let feishuTimer: NodeJS.Timeout;
 let settlementWork: Promise<void> | undefined;
 let workerWork: Promise<void> | undefined;
+let feishuWork: Promise<void> | undefined;
 
 @Module({
   controllers: [
@@ -69,6 +70,7 @@ let workerWork: Promise<void> | undefined;
     ClassInAccountController,
     ClassInClassesController,
     ClassInWebhookController,
+    FeishuController,
   ],
 })
 class AppModule {
@@ -76,7 +78,8 @@ class AppModule {
     clearInterval(settlementTimer);
     clearInterval(workerTimer);
     clearInterval(cleanupTimer);
-    await Promise.allSettled([settlementWork, workerWork]);
+    clearInterval(feishuTimer);
+    await Promise.allSettled([settlementWork, workerWork, feishuWork]);
     await database.$disconnect();
   }
 }
@@ -122,9 +125,21 @@ async function start() {
       .deleteMany({ where: { expiresAt: { lt: new Date() } } })
       .catch(() => {});
   }, 3600_000);
+  feishuTimer = setInterval(() => {
+    if (feishuWork) return;
+    feishuWork = processFeishuOutbox()
+      .then(() => {})
+      .catch(() => {
+        process.stderr.write("Feishu notification retry failed.\n");
+      })
+      .finally(() => {
+        feishuWork = undefined;
+      });
+  }, 15_000);
   settlementTimer.unref();
   workerTimer.unref();
   cleanupTimer.unref();
+  feishuTimer.unref();
 }
 
 start().catch(() => {

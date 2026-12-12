@@ -4,6 +4,7 @@ import { assertCommandAccess, scopeState } from "./access";
 import { parseCommand } from "./commandSchema";
 import { defaultPayRules } from "./halfMonthPayrollSchema";
 import { permissionGroups, stateSchema } from "./model";
+import { migratePayrollExportPermissions } from "./organization";
 
 describe("业务接口权限边界", () => {
   it("业务角色表缺少超级管理员或仍使用旧定义时，管理员可查看完整系统角色", () => {
@@ -189,17 +190,93 @@ describe("业务接口权限边界", () => {
         teacher: { ...teacher, availability: [] },
       }),
     ).toThrow("联系 TM");
+    const selfLesson = state.lessons.find((item) => item.teacherId === teacher.id)!;
+    const otherTeacher = state.teachers.find((item) => item.id !== teacher.id)!;
+    const otherLesson = state.lessons.find((item) => item.teacherId === otherTeacher.id)!;
+    // Teacher CAN submit leave.request for self (time_range & lessons) and withdraw own pending leave
     expect(() =>
       assertCommandAccess(state, identity, {
         type: "leave.request",
         leave: {
           teacherId: teacher.id,
+          mode: "time_range",
           start: "2026-11-01T10:00",
           end: "2026-11-01T12:00",
           reason: "事假",
         },
       }),
-    ).toThrow("暂不支持自助请假");
+    ).not.toThrow();
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "leave.request",
+        leave: {
+          teacherId: teacher.id,
+          mode: "lessons",
+          lessonIds: [selfLesson.id],
+          reason: "临时有事取消本节",
+        },
+      }),
+    ).not.toThrow();
+    state.leaves.push(
+      {
+        id: "lv-self",
+        teacherId: teacher.id,
+        start: "2026-11-01T10:00",
+        end: "2026-11-01T12:00",
+        reason: "事假",
+        status: "待审批",
+      },
+      {
+        id: "lv-other",
+        teacherId: otherTeacher.id,
+        start: "2026-11-02T10:00",
+        end: "2026-11-02T12:00",
+        reason: "病假",
+        status: "待审批",
+      },
+    );
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "leave.withdraw",
+        id: "lv-self",
+      }),
+    ).not.toThrow();
+    // Teacher CANNOT submit for another teacher, select another teacher's lessons, withdraw another teacher's leave, or review
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "leave.request",
+        leave: {
+          teacherId: otherTeacher.id,
+          start: "2026-11-01T10:00",
+          end: "2026-11-01T12:00",
+          reason: "代提交",
+        },
+      }),
+    ).toThrow("本人提交");
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "leave.request",
+        leave: {
+          teacherId: teacher.id,
+          mode: "lessons",
+          lessonIds: [otherLesson.id],
+          reason: "跨老师选课",
+        },
+      }),
+    ).toThrow("本人名下的课程");
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "leave.withdraw",
+        id: "lv-other",
+      }),
+    ).toThrow("本人");
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "leave.review",
+        id: "lv-self",
+        approve: true,
+      }),
+    ).toThrow("没有执行此操作的权限");
     const lesson = state.lessons.find((item) => item.teacherId === teacher.id)!;
     const student = state.students.find((item) => item.id === lesson.studentId)!;
     student.email = "student@example.com";
@@ -482,7 +559,7 @@ it("老师可见本人已确认与已发放半月薪资，且彻底剥离机构�
             date: "2026-10-02",
             category: "底薪",
             title: "NP 正常完课",
-            detail: "1 课时",
+            detail: "1 课时 × 老师 ₱180 / SO ₱60 × 100%",
             source: "l1",
             teacher: 180,
             office: 60,
@@ -492,6 +569,26 @@ it("老师可见本人已确认与已发放半月薪资，且彻底剥离机构�
             officeUnitPrice: 60,
             payRatio: 1,
             pendingRates: ["teacher", "office"],
+          },
+          {
+            key: "praise:fb1",
+            date: "2026-10-03",
+            category: "奖金",
+            title: "好评奖",
+            detail: "本期该学员首条 TM 确认好评",
+            source: "fb1",
+            teacher: 50,
+            office: 0,
+          },
+          {
+            key: "renewal:ord1",
+            date: "2026-10-03",
+            category: "奖金",
+            title: "复购奖",
+            detail: "复购前最后一节完课 L-secret-1",
+            source: "ord1",
+            teacher: 1000,
+            office: 0,
           },
           {
             key: "adj:office-only",
@@ -504,12 +601,12 @@ it("老师可见本人已确认与已发放半月薪资，且彻底剥离机构�
             office: 120,
           },
           {
-            key: "adj:teacher-only",
+            key: "adj-t",
             date: "2026-10-04",
             category: "人工调整",
-            title: "老师补贴",
-            detail: "补贴",
-            source: "manual",
+            title: "人工加款",
+            detail: "老师补贴 · Rita",
+            source: "adj-t",
             teacher: 50,
             office: 0,
           },
@@ -548,14 +645,67 @@ it("老师可见本人已确认与已发放半月薪资，且彻底剥离机构�
   expect(rec.period).toBe("2026-10-1");
   expect(rec.adjustments).toHaveLength(1);
   expect(rec.adjustments[0].side).toBe("teacher");
+  expect(rec.adjustments[0].operator).toBe("");
   expect(rec.verifiedRates).toBeUndefined();
   expect(rec.networkPay).toBeUndefined();
   expect(rec.decisions).toBeUndefined();
   expect(rec.seriousComplaints).toBeUndefined();
   expect(rec.snapshot?.officeRate).toBeUndefined();
-  expect(rec.snapshot?.rows.map((r) => r.key)).toEqual(["lesson:l1", "adj:teacher-only"]);
+  expect(rec.snapshot?.rows.map((r) => r.key)).toEqual([
+    "lesson:l1",
+    "praise:fb1",
+    "renewal:ord1",
+    "adj-t",
+  ]);
   expect(rec.snapshot?.rows[0].office).toBe(0);
   expect(rec.snapshot?.rows[0].officeUnitPrice).toBeUndefined();
   expect(rec.snapshot?.rows[0].pendingRates).toEqual(["teacher"]);
+  expect(rec.snapshot?.rows[0].detail).toBe("1 课时 × ₱180");
+  expect(rec.snapshot?.rows[1].detail).toBe("本期该学员首条确认好评");
+  expect(rec.snapshot?.rows[2].detail).toBe("学员续费前最后一节完课");
+  expect(rec.snapshot?.rows[3].detail).toBe("老师补贴");
+  const serialized = JSON.stringify(rec);
+  expect(serialized).not.toContain("SO");
+  expect(serialized).not.toContain("₱60");
+  expect(serialized).not.toContain("L-secret-1");
+  expect(serialized).not.toContain("Rita");
+  expect(serialized).not.toContain("TM");
   expect(state.halfMonthPayroll).toEqual(before);
+});
+
+it("默认财务与 TM 角色具备薪资导出权限，且 TM 仅能查看直属老师薪资并幂等迁移旧角色", () => {
+  const fresh = createSeed();
+  const tmRole = fresh.roles.find((r) => r.id === "tm")!;
+  const financeRole = fresh.roles.find((r) => r.id === "finance")!;
+  expect(tmRole.permissions).toEqual(
+    expect.arrayContaining(["payroll.view", "field.pay_amount", "payroll.export"]),
+  );
+  expect(financeRole.permissions).toContain("payroll.export");
+
+  const tm = fresh.accounts.find((a) => a.roleId === "tm" && a.enabled)!;
+  fresh.teachers[0].tmAccountId = tm.id;
+  fresh.teachers[1].tmAccountId = "other-tm";
+  fresh.halfMonthPayroll = [
+    { teacherId: fresh.teachers[0].id, period: "2026-10-1", status: "已确认", adjustments: [] },
+    { teacherId: fresh.teachers[1].id, period: "2026-10-1", status: "已确认", adjustments: [] },
+  ];
+  const visible = scopeState(fresh, {
+    accountId: tm.id,
+    roleId: tm.roleId,
+    name: tm.name,
+  });
+  expect(visible.teachers.map((t) => t.id)).toEqual([fresh.teachers[0].id]);
+  expect(visible.halfMonthPayroll?.map((r) => r.teacherId)).toEqual([fresh.teachers[0].id]);
+
+  // Legacy data migration backfills TM & Finance idempotently
+  const legacy = createSeed();
+  legacy.roles.find((r) => r.id === "tm")!.permissions = ["teacher.view", "lesson.view"];
+  legacy.roles.find((r) => r.id === "finance")!.permissions = ["payroll.view", "field.pay_amount"];
+  legacy.importedBatches = [];
+  expect(migratePayrollExportPermissions(legacy)).toBe(true);
+  expect(legacy.roles.find((r) => r.id === "tm")!.permissions).toEqual(
+    expect.arrayContaining(["payroll.view", "field.pay_amount", "payroll.export"]),
+  );
+  expect(legacy.roles.find((r) => r.id === "finance")!.permissions).toContain("payroll.export");
+  expect(migratePayrollExportPermissions(legacy)).toBe(false);
 });

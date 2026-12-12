@@ -6,10 +6,13 @@ import {
   migrateTeamCatalog,
   migrateProjectChannels,
   migrateTmTeacherAccountPermission,
+  migratePayrollExportPermissions,
 } from "../../../packages/shared/src/organization";
 import { markValidatedImmutableRecords } from "../../../packages/shared/src/domain";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, PrismaClient } from "@prisma/client";
+import { enqueueFeishuNotificationsForTransition } from "./integrations/feishu-events";
+import { kickFeishuDispatcher } from "./integrations/feishu-dispatcher";
 import {
   stateSchema,
   staffRoles,
@@ -115,6 +118,7 @@ type PendingCommit = {
   positions: PositionIndex;
   changelogs: StateChangelogEntry[];
   fingerprint?: string;
+  feishuEnqueued?: boolean;
 };
 
 const MAX_CHANGELOG_ENTRIES = 500;
@@ -236,17 +240,17 @@ export function allocateSparsePositions(
     }
   }
 
-  const fallbackRebalance = () => {
+  const fallbackRebalance = (rebalanced = true) => {
     const positions = ids.map((id, i) => {
       const pos = i * 1024;
       nextPosMap.set(id, pos);
       return pos;
     });
-    return { ids, positions, nextPosMap, rebalanced: true };
+    return { ids, positions, nextPosMap, rebalanced };
   };
 
   if (!surviving.length || !orderPreserved) {
-    return fallbackRebalance();
+    return fallbackRebalance(existing.size > 0 || !orderPreserved);
   }
 
   const positions = new Array<number>(ids.length);
@@ -441,6 +445,7 @@ export async function readAuthoritativeSnapshot(): Promise<SnapshotView> {
             migrateProjectChannels(state) ||
             migrateStudentOwners(state) ||
             migrateTmTeacherAccountPermission(state) ||
+            migratePayrollExportPermissions(state) ||
             migrateStudentLevels(state) ||
             syncTeacherDbAccountsInMemory(state, teacherDbAccounts)
           ) {
@@ -509,6 +514,7 @@ export async function readState(
   const projectsChanged = migrateProjectChannels(state);
   const ownersChanged = migrateStudentOwners(state);
   const tmPermChanged = migrateTmTeacherAccountPermission(state);
+  const payrollExportPermChanged = migratePayrollExportPermissions(state);
   const levelsChanged = migrateStudentLevels(state);
   const teacherDbAccounts = await tx.account.findMany({
     where: { teacherId: { not: null } },
@@ -524,6 +530,7 @@ export async function readState(
     tagsChanged ||
     ownersChanged ||
     tmPermChanged ||
+    payrollExportPermChanged ||
     levelsChanged ||
     teacherAccountsSynced
   ) {
@@ -580,6 +587,9 @@ export async function runBusinessTransaction<T>(
         fp,
         globalPayrollRevision,
       );
+      if (pending.feishuEnqueued) {
+        kickFeishuDispatcher();
+      }
     }
   }
   return result;
@@ -757,7 +767,7 @@ export async function writeState(
   const settingsPatch: Record<string, unknown> = {};
   let settingsChanged = false;
   for (const key of new Set([...Object.keys(state), ...Object.keys(previous)]) as Set<keyof DemoState>) {
-    if (key in collections) continue;
+    if (key in collections || key === "adminTodos") continue;
     const nextVal = state[key];
     const prevVal = previous[key];
     if (nextVal !== undefined) settings[key] = nextVal;
@@ -874,16 +884,24 @@ export async function writeState(
     collections: collectionDiffs,
   };
 
+  const feishuEnqueued = before
+    ? (await enqueueFeishuNotificationsForTransition(tx, previous, state)) > 0
+    : false;
+
   if (managedTransactions.has(tx)) {
     const prevPending = pendingCommits.get(tx);
     pendingCommits.set(tx, {
       state,
       positions: nextPositions,
       changelogs: prevPending ? [...prevPending.changelogs, changelog] : [changelog],
+      feishuEnqueued: Boolean(prevPending?.feishuEnqueued || feishuEnqueued),
     });
   } else {
     if (payrollChanged) globalPayrollRevision = nextPayrollRevision;
     invalidateStateSnapshot();
+    if (feishuEnqueued) {
+      queueMicrotask(() => kickFeishuDispatcher());
+    }
   }
 
   return { changed: true, revision: state.revision, changelog };

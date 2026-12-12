@@ -125,9 +125,11 @@ describe("学员资料与历史分离 V4", () => {
       expect(screen.queryByLabelText(label, { exact: true })).toBeNull();
     expect(screen.queryByRole("button", { name: "添加月份" })).toBeNull();
     await change("学生中文名", "新资料建档");
+    await choose("负责教务", "Rita · A队 / 二组");
+    const sameTeamTeacher = demoRepository.read().teachers.find((item) => item.status === "在职" && item.team === "A队")!;
     await choose(
       "上课老师",
-      `${demoRepository.read().teachers.find((item) => item.status === "在职")?.name} · ${demoRepository.read().teachers.find((item) => item.status === "在职")?.so}`,
+      `${sameTeamTeacher.name} · ${sameTeamTeacher.so}`,
     );
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "保存学员资料" })); });
     await waitFor(() =>

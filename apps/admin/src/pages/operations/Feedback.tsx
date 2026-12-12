@@ -1,7 +1,10 @@
-import { getStateIndexes, organizationView } from "@crazytalk/shared";
+import { getStateIndexes, operationsNow, organizationView } from "@crazytalk/shared";
 import ListPagination, { useListPage } from "../../components/ListPagination";
 import FeedbackContentPreview from "../../components/FeedbackContentPreview";
 import FeedbackHistory from "../../components/FeedbackHistory";
+import { ImageLightbox } from "../../components/ImageLightbox";
+import LessonDetailView from "../../components/LessonDetailView";
+import { useStudentEvents } from "../../lib/useStudentEvents";
 import { DatePicker } from "@crazytalk/ui";
 import DataTransferButton from "../../components/DataTransferButton";
 import { useEffect, useState, type ReactNode } from "react";
@@ -650,7 +653,9 @@ export function Processing({
             >
               取消 TM 编辑
             </Button>
-            <small>处于「等待判定」状态（含好评）时，TM 处理结果选为「处理成功」「处理失败」或「无需处理」后将自动流转为「已完成」并同步展示给老师。</small>
+            <small>
+              好评经 TM 审核通过后自动完结；差评经 TM 判定后不会自动结单，需联系学员确认对处理方案无异议后手动「确认结单」。
+            </small>
           </div>
         </div>
       </Modal>
@@ -718,6 +723,7 @@ export function Processing({
   );
 }
 const columnOptions = [
+  { id: "entrySource", label: "发起来源" },
   { id: "studentId", label: "学员 ID" },
   { id: "source", label: "反馈来源" },
   { id: "project", label: "当前项目" },
@@ -736,14 +742,22 @@ const columnOptions = [
   { id: "tmDate", label: "TM处理日期" },
 ];
 function FeedbackContext({ feedback }: { feedback: FeedbackRecord }) {
-  const { data, can } = useDemo();
+  const { data: allData, can } = useDemo();
+  const data = allData;
   const indexes = getStateIndexes(data);
   const run = useBusinessAction();
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState(feedback.lessonId);
   const [viewing, setViewing] = useState(false);
   const [history, setHistory] = useState(false);
+  const [lightbox, setLightbox] = useState<{ src: string; caption?: string } | null>(null);
   const lesson = feedback.lessonId ? indexes.lessonsById.get(feedback.lessonId) : undefined;
+  const { events: lessonEvents } = useStudentEvents(lesson?.studentId ?? "", {
+    relatedType: "lesson",
+    relatedId: lesson?.id,
+    enabled: viewing && !!lesson,
+    pageSize: 50,
+  });
   const lessons = (indexes.lessonsByStudentId.get(feedback.studentId) ?? [])
     .filter((item) => item.teacherId === feedback.teacherId)
     .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
@@ -852,29 +866,32 @@ function FeedbackContext({ feedback }: { feedback: FeedbackRecord }) {
           ))}
         </div>
       </Drawer>
-      <Modal
+      <Drawer
         open={viewing}
         title="关联课程详情"
-        width={600}
+        width={640}
         onClose={() => setViewing(false)}
+        footer={<Button onClick={() => setViewing(false)}>关闭</Button>}
       >
         {lesson && (
-          <dl className="feedback-value-grid">
-            <Value label="上课时间">
-              {lesson.date} {lesson.time}
-            </Value>
-            <Value label="教材">{lesson.material}</Value>
-            <Value label="时长">{lesson.duration} 分钟</Value>
-            <Value label="出勤">{lesson.attendance}</Value>
-            <Value label="老师进出教室">
-              {lesson.teacherIn || "未记录"} — {lesson.teacherOut || "未记录"}
-            </Value>
-            <Value label="学员进出教室">
-              {lesson.studentIn || "未记录"} — {lesson.studentOut || "未记录"}
-            </Value>
-          </dl>
+          <LessonDetailView
+            lesson={lesson}
+            data={data}
+            allData={allData}
+            now={operationsNow()}
+            events={lessonEvents}
+            canViewFeedback={can("feedback.view")}
+            currentFeedbackId={feedback.id}
+            onNavigateFeedback={() => setViewing(false)}
+            onImageZoom={(src, caption) => setLightbox({ src, caption })}
+          />
         )}
-      </Modal>
+      </Drawer>
+      <ImageLightbox
+        src={lightbox?.src ?? null}
+        caption={lightbox?.caption}
+        onClose={() => setLightbox(null)}
+      />
     </div>
   );
 }
@@ -900,7 +917,8 @@ export default function Feedback() {
   const [more, setMore] = useState(false);
   const [columnsOpen, setColumnsOpen] = useState(false);
   const [columns, setColumns] = useState([
-    "source",
+    "entrySource",
+    "grade",
     "rating",
     "category",
     "content",
@@ -910,10 +928,37 @@ export default function Feedback() {
   const [quickAction, setQuickAction] = useState<{ id: string; action: ProcessingAction } | null>(null);
   const quickRecord = data.feedback.find(item => item.id === quickAction?.id);
   const [preview, setPreview] = useState<string | null>(null);
+  const [closeModalOpen, setCloseModalOpen] = useState(false);
+  const [closeNote, setCloseNote] = useState("");
   const tab = params.get("tab") === "actions" ? "actions" : "records";
   const requestedView = params.get("view");
   const view = requestedView === "等我处理" ? "待处理" : requestedView || "全部";
   const query = params.get("q") || "";
+  const gradesParam = params.get("grades");
+  const legacyGradeParam = params.get("grade") || "";
+  const entryParam = params.get("entry") || "";
+  const isExplicitGradeScope =
+    gradesParam !== null ||
+    Boolean(legacyGradeParam) ||
+    Boolean(entryParam) ||
+    params.has("from") ||
+    params.get("rating") === "好评" ||
+    view === "已完成";
+  const isDefaultFocus = !isExplicitGradeScope;
+  const selectedGrades =
+    gradesParam && gradesParam !== "all"
+      ? gradesParam.split(",").filter(Boolean)
+      : legacyGradeParam
+        ? [legacyGradeParam]
+        : [];
+  const gradeFilterValue =
+    gradesParam === "all"
+      ? ["all"]
+      : selectedGrades.length > 0
+        ? selectedGrades
+        : isDefaultFocus
+          ? ["default"]
+          : ["all"];
   const feedback = data.feedback.find((item) => item.id === id);
   const student = (studentId: string) => indexes.studentsById.get(studentId);
   const teacher = (teacherId: string) => indexes.teachersById.get(teacherId);
@@ -928,6 +973,32 @@ export default function Feedback() {
     value ? next.set(key, value) : next.delete(key);
     setParams(next);
   };
+  const applyGradeSelection = (nextSelection: string[]) => {
+    const next = new URLSearchParams(params);
+    next.delete("grade");
+    if (
+      nextSelection.includes("all") &&
+      !gradeFilterValue.includes("all")
+    ) {
+      next.set("grades", "all");
+    } else if (
+      nextSelection.includes("default") &&
+      !gradeFilterValue.includes("default")
+    ) {
+      next.delete("grades");
+    } else {
+      const picked = nextSelection.filter((item) =>
+        feedbackGrades.includes(item),
+      );
+      if (picked.length > 0) {
+        next.set("grades", picked.join(","));
+      } else {
+        next.delete("grades");
+      }
+    }
+    listPage0.setPage(1);
+    setParams(next);
+  };
   const closeEditor = () => {
     setEditor(null);
     if (params.has("new")) {
@@ -936,6 +1007,32 @@ export default function Feedback() {
       setParams(next);
     }
   };
+  const matchesEntryFilter = (item: FeedbackRecord) => {
+    const itemEntry = item.entrySource === "classin" ? "classin" : "cs";
+    return !entryParam || itemEntry === entryParam;
+  };
+  const matchesGradeScope = (item: FeedbackRecord) => {
+    if (selectedGrades.length > 0) return selectedGrades.includes(item.grade);
+    if (gradesParam === "all") return true;
+    if (isDefaultFocus) {
+      return (
+        item.entrySource !== "classin" ||
+        !item.autoArchived ||
+        item.grade === "一星" ||
+        item.grade === "二星"
+      );
+    }
+    return true;
+  };
+  const hiddenArchivedCount = isDefaultFocus
+    ? data.feedback.filter(
+        (item) =>
+          item.entrySource === "classin" &&
+          Boolean(item.autoArchived) &&
+          item.grade !== "一星" &&
+          item.grade !== "二星",
+      ).length
+    : 0;
   const filtered = data.feedback
     .filter(
       (item) =>
@@ -946,7 +1043,8 @@ export default function Feedback() {
         (!params.get("teacher") || item.teacherId === params.get("teacher")) &&
         (!params.get("so") || so(item) === params.get("so")) &&
         (!params.get("rating") || item.rating === params.get("rating")) &&
-        (!params.get("grade") || item.grade === params.get("grade")) &&
+        matchesEntryFilter(item) &&
+        matchesGradeScope(item) &&
         (!params.get("stage") || item.stage === params.get("stage")) &&
         (!params.get("customer") ||
           item.customerProgress === params.get("customer")) &&
@@ -1036,6 +1134,8 @@ export default function Feedback() {
     "so",
     "rating",
     "grade",
+    "grades",
+    "entry",
     "stage",
     "customer",
     "tm",
@@ -1053,9 +1153,27 @@ export default function Feedback() {
             title={`${student(feedback.studentId)?.name || "学员"} 的反馈`}
             action={
               <>
-                <Badge>{feedback.status}</Badge>
+                <Badge tone={feedback.status === "已完成" ? "success" : "warning"}>
+                  {feedback.autoArchived ? "自动归档" : feedback.status}
+                </Badge>
+                {feedback.status !== "已完成" && can("feedback.process") && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setCloseNote(feedback.processNote || "");
+                      setCloseModalOpen(true);
+                    }}
+                  >
+                    确认结单
+                  </Button>
+                )}
                 {can("feedback.create") && (
-                  <Button variant="primary" size="sm" onClick={() => setEditor("edit")}>
+                  <Button
+                    variant={feedback.status !== "已完成" && can("feedback.process") ? "secondary" : "primary"}
+                    size="sm"
+                    onClick={() => setEditor("edit")}
+                  >
                     <Pencil size={14} />
                     编辑反馈资料
                   </Button>
@@ -1068,6 +1186,11 @@ export default function Feedback() {
               <Panel title="基本信息">
                 <dl className="feedback-value-grid">
                   <Value label="反馈日期">{feedback.date}</Value>
+                  <Value label="发起来源">
+                    <Badge tone={feedback.entrySource === "classin" ? "info" : "neutral"}>
+                      {feedback.entrySource === "classin" ? "ClassIn 课后评价" : "CS 发起"}
+                    </Badge>
+                  </Value>
                   <Value label="项目／渠道">{source(feedback)}</Value>
                   <Value label="教务">{feedback.owner}</Value>
                   <Value label="学员 ID">
@@ -1091,6 +1214,7 @@ export default function Feedback() {
                   >
                     {feedback.rating}
                   </Badge>
+                  {feedback.autoArchived && <Badge tone="neutral">3–5星自动归档</Badge>}
                   {feedback.stage && <span>反馈阶段：{feedback.stage}</span>}
                   {feedback.grade && <span>反馈等级：{feedback.grade}</span>}
                   {feedback.repeat && <Badge tone="warning">重复反馈</Badge>}
@@ -1219,6 +1343,37 @@ export default function Feedback() {
                     placeholder="全部项目／渠道"
                   />
                 </Field>
+                <Field label="发起来源筛选">
+                  <Select
+                    aria-label="发起来源筛选"
+                    value={entryParam}
+                    onValueChange={(value) => {
+                      listPage0.setPage(1);
+                      update("entry", value);
+                    }}
+                  >
+                    <option value="">全部来源</option>
+                    <option value="cs">CS 发起</option>
+                    <option value="classin">ClassIn 评价</option>
+                  </Select>
+                </Field>
+                <Field label="反馈等级筛选">
+                  <Select
+                    multiple
+                    checkboxOptions
+                    aria-label="反馈等级筛选"
+                    value={gradeFilterValue}
+                    onValueChange={applyGradeSelection}
+                  >
+                    <option value="default">默认（1–2星及CS发起）</option>
+                    <option value="all">全部星级（1–5星）</option>
+                    {feedbackGrades.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
                 <Field label="评价分类筛选">
                   <OptionalSelect
                     label="评价分类筛选"
@@ -1319,15 +1474,6 @@ export default function Feedback() {
                       placeholder="全部阶段"
                     />
                   </Field>
-                  <Field label="反馈等级筛选">
-                    <OptionalSelect
-                      label="反馈等级筛选"
-                      value={params.get("grade") || ""}
-                      onChange={(value) => update("grade", value)}
-                      options={feedbackGrades}
-                      placeholder="全部等级"
-                    />
-                  </Field>
                   <Field label="问题分类筛选">
                     <OptionalSelect
                       label="问题分类筛选"
@@ -1359,16 +1505,47 @@ export default function Feedback() {
                   ))}
                 </div>
               )}
-              {activeFilters && !params.has("from") && (
+              {(isDefaultFocus || gradesParam === "all" || (activeFilters && !params.has("from"))) && (
                 <div className="feedback-list-summary">
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    onClick={() => setParams({ view: "全部" })}
-                  >
-                    <X size={12} />
-                    清除筛选
-                  </Button>
+                  {isDefaultFocus && (
+                    <div className="row wrap">
+                      <small className="muted">
+                        当前默认展示：CS 发起反馈 + ClassIn 1–2 星评价
+                        {hiddenArchivedCount > 0
+                          ? `（已折叠 ${hiddenArchivedCount} 条 ClassIn 3–5 星自动归档评价）`
+                          : ""}
+                      </small>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => update("grades", "all")}
+                      >
+                        查看全部 1–5 星
+                      </Button>
+                    </div>
+                  )}
+                  {!isDefaultFocus && gradesParam === "all" && (
+                    <div className="row wrap">
+                      <small className="muted">当前已展开全部 1–5 星评价</small>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => update("grades", "")}
+                      >
+                        仅看 1–2 星及 CS 发起
+                      </Button>
+                    </div>
+                  )}
+                  {activeFilters && !params.has("from") && (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setParams({ view: "全部" })}
+                    >
+                      <X size={12} />
+                      清除筛选
+                    </Button>
+                  )}
                 </div>
               )}
               <div className="table-wrap">
@@ -1404,6 +1581,24 @@ export default function Feedback() {
                           .filter((column) => columns.includes(column.id))
                           .map((column) => {
                             const values: Record<string, ReactNode> = {
+                              entrySource: (
+                                <div className="row wrap">
+                                  <Badge
+                                    tone={
+                                      item.entrySource === "classin"
+                                        ? "info"
+                                        : "neutral"
+                                    }
+                                  >
+                                    {item.entrySource === "classin"
+                                      ? "ClassIn 评价"
+                                      : "CS 发起"}
+                                  </Badge>
+                                  {item.autoArchived && (
+                                    <Badge tone="neutral">自动归档</Badge>
+                                  )}
+                                </div>
+                              ),
                               studentId: item.studentId,
                               source: source(item),
                               project: student(item.studentId)?.project,
@@ -1591,6 +1786,52 @@ export default function Feedback() {
           onSaved={closeEditor}
         />
       )}
+      <Modal
+        open={closeModalOpen && Boolean(feedback) && feedback!.status !== "已完成"}
+        onClose={() => setCloseModalOpen(false)}
+        title="确认结单"
+        width={480}
+        footer={
+          <>
+            <Button onClick={() => setCloseModalOpen(false)}>取消</Button>
+            <Button
+              variant="primary"
+              onClick={async () => {
+                if (!feedback) return;
+                await run(
+                  {
+                    type: "feedback.customer",
+                    id: feedback.id,
+                    progress: "已完成",
+                    result: feedback.customerResult || "处理成功",
+                    note:
+                      closeNote.trim() ||
+                      feedback.processNote ||
+                      "已与学员确认无异议，手动结单",
+                  },
+                  () => setCloseModalOpen(false),
+                );
+              }}
+            >
+              确认结单
+            </Button>
+          </>
+        }
+      >
+        <div className="stack">
+          <p className="muted" style={{ margin: 0 }}>
+            请确认已与学员沟通且学员对处理方案无异议，确认后将结束本条反馈处理。
+          </p>
+          <Field label="结单说明（选填）">
+            <textarea
+              rows={3}
+              value={closeNote}
+              onChange={(event) => setCloseNote(event.target.value)}
+              placeholder="例如：已与家长沟通确认方案，学员无异议"
+            />
+          </Field>
+        </div>
+      </Modal>
       <Modal
         open={!!preview}
         onClose={() => setPreview(null)}

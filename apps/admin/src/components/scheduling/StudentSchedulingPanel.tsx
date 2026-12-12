@@ -160,7 +160,7 @@ export function StudentSchedulingPanel({
       {saved && !editingIntent ? (
         <section className="schedule-intent-summary" aria-label="学员排课意向">
           <div>
-            <strong>{saved.kind || "固定课"} · 老师队伍 {studentOrg.team} / {studentOrg.group} · {studentMaterials(data, student).filter(c => saved.materialIds?.includes(c.id)).map(c => c.name).join("、")}</strong>
+            <strong>{saved.kind || "固定课"} · 老师队伍 {studentOrg.team} · {studentMaterials(data, student).filter(c => saved.materialIds?.includes(c.id)).map(c => c.name).join("、")}</strong>
             <p>
               {saved.windows
                 .map((w) => `${days[w.day]} ${w.start}–${w.end}`)
@@ -324,8 +324,8 @@ export function StudentSchedulingPanel({
             </div>
             {draft.unlimited && <small>{(units ?? 0) < 0.01 ? "请填写每节预计扣课数（至少 0.01 课时）以计算排课周期" : credits.error || (target ? `按剩余 ${credits.available} 课时，预计可新增 ${target} 节，约 ${weeks} 周` : `剩余 ${credits.available} 课时，不足以安排一节（需 ${units} 课时）`)}</small>}
             {!books.length && <p role="alert">该学员尚未绑定学习教材，请先在上方选择并绑定教材后再排课。</p>}
-            {(studentOrg.team === "待分配" || studentOrg.group === "待分配") && (
-              <p role="alert">该学员所属教务尚未配置队伍/组别，请先完善负责教务的队伍与组别以匹配同组老师。</p>
+            {studentOrg.team === "待分配" && (
+              <p role="alert">该学员所属教务尚未配置所属队伍，请先完善负责教务的所属队伍以匹配同队老师。</p>
             )}
           </section>
           <section
@@ -421,7 +421,7 @@ export function StudentSchedulingPanel({
       {saved?.mode === "fixed" && !editingIntent && (
         <section className="schedule-plan-section" aria-label="推荐排课方案">
           <div className="row between"><h4>推荐排课方案</h4><input aria-label="搜索推荐老师" placeholder="搜索老师姓名" value={query} onChange={e => setQuery(e.target.value)}/></div>
-          <p className="muted">限定匹配同队伍（{studentOrg.team} / {studentOrg.group}）且可授当前教材的老师（不限渠道），默认优先当前任课老师；确认前可调整单节。</p>
+          <p className="muted">限定匹配同队伍（{studentOrg.team}）且可授当前教材的老师（同队各组共享、不限渠道/项目），默认优先当前任课老师；确认前可调整单节。</p>
           <div className="schedule-recommendation-grid">{sortedPlans.map(plan => {
             const teacher = data.teachers.find(t => t.id === plan.primaryTeacherId)!;
             const fit = teacherFit(data, student, teacher);
@@ -429,7 +429,7 @@ export function StudentSchedulingPanel({
             return <article className="schedule-match-card" key={teacher.id}>
               <div className="schedule-match-heading"><Avatar name={teacher.name}/><strong>{teacher.name}</strong>{student.teacherId === teacher.id && <Badge tone="info">当前任课老师</Badge>}{teacher.needConfirm && <Badge tone="warning">排课前请联系老师</Badge>}<Badge tone={plan.complete ? "success" : "warning"}>方案可排 {plan.coveredCount}/{plan.requiredCount} 节</Badge></div>
               <dl className="schedule-plan-details">
-                <div><dt>队伍 / 组别</dt><dd>{teacher.team || "未分配"} / {teacher.group || "未分配"}</dd></div>
+                <div><dt>所属队伍</dt><dd>{teacher.team || "未分配"}</dd></div>
                 <div><dt>SO</dt><dd>{teacher.so}</dd></div>
                 <div><dt>口音等级</dt><dd>{teacher.accent || "未填写"}</dd></div>
                 <div><dt>老师等级</dt><dd>{teacher.level || "未填写"}</dd></div>

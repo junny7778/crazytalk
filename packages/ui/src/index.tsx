@@ -2,7 +2,7 @@ export { TimePicker } from "./TimePicker";
 export { Tooltip } from "./Tooltip";
 import { Select } from "./Select";
 import { DatePicker } from "./DatePicker";
-export { LoadingFailureScreen, LoadingScreen } from "./LoadingScreen";
+export { LazyLoadBoundary, LoadingFailureScreen, LoadingScreen } from "./LoadingScreen";
 export { DatePicker } from "./DatePicker";
 export type { DatePickerProps } from "./DatePicker";
 export { Select } from "./Select";
@@ -356,6 +356,25 @@ export function StatCard({
     </button>
   );
 }
+const activeOverlays: { id: string; layer: number }[] = [];
+
+function acquireOverlayLayer(id: string): number {
+  const existing = activeOverlays.find((entry) => entry.id === id);
+  if (existing) return existing.layer;
+  const maxLayer = activeOverlays.reduce(
+    (max, entry) => Math.max(max, entry.layer),
+    -1,
+  );
+  const nextLayer = maxLayer + 1;
+  activeOverlays.push({ id, layer: nextLayer });
+  return nextLayer;
+}
+
+function releaseOverlayLayer(id: string) {
+  const index = activeOverlays.findIndex((entry) => entry.id === id);
+  if (index >= 0) activeOverlays.splice(index, 1);
+}
+
 function Overlay({
   open,
   onClose,
@@ -377,6 +396,24 @@ function Overlay({
   drawer?: boolean;
   closeLabel?: string;
 }) {
+  const overlayId = React.useId();
+  const [layer, setLayer] = useState(0);
+
+  React.useLayoutEffect(() => {
+    if (!open) {
+      releaseOverlayLayer(overlayId);
+      setLayer(0);
+      return;
+    }
+    setLayer(acquireOverlayLayer(overlayId));
+    return () => {
+      releaseOverlayLayer(overlayId);
+    };
+  }, [open, overlayId]);
+
+  const overlayZIndex = 100 + layer * 2;
+  const contentZIndex = 101 + layer * 2;
+
   return (
     <Dialog.Root
       open={open}
@@ -387,10 +424,16 @@ function Overlay({
       <Dialog.Portal>
         <Dialog.Overlay
           className={`overlay ${drawer ? "drawer-overlay" : ""}`}
+          style={{ zIndex: overlayZIndex }}
         />
         <Dialog.Content
           className={drawer ? "drawer" : "modal"}
-          style={{ "--overlay-width": `${width}px` } as React.CSSProperties}
+          style={
+            {
+              "--overlay-width": `${width}px`,
+              zIndex: contentZIndex,
+            } as React.CSSProperties
+          }
           aria-describedby={description ? "overlay-description" : undefined}
         >
           <header className="overlay-header">

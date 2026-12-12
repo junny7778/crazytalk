@@ -1,17 +1,30 @@
+import { createHash } from "node:crypto";
 import { applyClassInfoEvent } from "./class-info";
 import { z } from "zod";
 import { Transaction, readState, writeState } from "../store";
 import { transition } from "../../../../packages/shared/src/domain";
 import { hasFinalPayrollAttendance, rememberLessonPay } from "../../../../packages/shared/src/halfMonthPayroll";
 import { bothAttendedInClassIn, cancellationAttendanceConflict } from "../../../../packages/shared/src/lessonAttendance";
-import type { Lesson } from "../../../../packages/shared/src/model";
+import {
+  CLASSIN_NETWORK_ABNORMAL_THRESHOLD,
+  isNetworkDisconnectReason,
+  parseClassInNetPayload,
+  summarizeNetworkReports,
+} from "../../../../packages/shared/src/classInNetwork";
+import type { Feedback, Lesson } from "../../../../packages/shared/src/model";
+import { addDays } from "../../../../packages/shared/src/model";
 
 const eventSchema = z.object({
   Cmd: z.union([z.string(), z.number()]), ClassID: z.coerce.string(),
   CourseID: z.coerce.string(), ActionTime: z.coerce.number().optional(),
 }).passthrough();
 const memberSchema = z.object({
-  Uid: z.coerce.string(), AttendanceTime: z.number().optional(), FirstInTime: z.number().optional(), LastOutTime: z.number().optional(), Identity: z.number().optional(),
+  Uid: z.coerce.string(),
+  AttendanceTime: z.number().optional(),
+  FirstInTime: z.number().optional(),
+  LastOutTime: z.number().optional(),
+  Identity: z.number().optional(),
+  FirstInDevice: z.coerce.number().int().optional(),
 });
 const clock = (seconds: number) => new Date(seconds * 1000 + 8 * 3600000).toISOString().slice(11, 16);
 
@@ -104,7 +117,51 @@ function summaryFact(
   };
 }
 
-export async function applyClassInEvent(tx: Transaction, input: unknown) {
+function fallbackEventKey(input: unknown): string {
+  if (input && typeof input === "object" && "_id" in input && typeof (input as { _id?: unknown })._id === "string") {
+    return String((input as { _id: string })._id);
+  }
+  return createHash("sha256").update(JSON.stringify(input)).digest("hex");
+}
+
+function updateLessonDeviceAndSummary(
+  lesson: Lesson,
+  role: "teacher" | "student",
+  device?: number,
+): Lesson {
+  if (device === undefined || !Number.isFinite(device)) return lesson;
+  const next: Lesson = {
+    ...lesson,
+    ...(role === "teacher" ? { classInTeacherDevice: device } : { classInStudentDevice: device }),
+  };
+  if (next.classInNetworkSummary) {
+    next.classInNetworkSummary = {
+      ...next.classInNetworkSummary,
+      ...(role === "teacher" ? { teacherDevice: device } : { studentDevice: device }),
+    };
+  }
+  return next;
+}
+
+function isLessonActiveForInClassAlert(lesson: Lesson, eventTimeSec: number): boolean {
+  if (lesson.status === "已取消" || lesson.status === "已完成" || lesson.status === "缺席") {
+    return false;
+  }
+  const endMs =
+    Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) + lesson.duration * 60_000;
+  return Number.isFinite(endMs) && eventTimeSec * 1000 < endMs;
+}
+
+function mergeNetworkAlertSides(
+  existing: Lesson["networkAlertSides"],
+  additions: ("老师" | "学员")[],
+): ("老师" | "学员")[] {
+  const set = new Set<"老师" | "学员">(existing ?? []);
+  for (const side of additions) set.add(side);
+  return [...set];
+}
+
+export async function applyClassInEvent(tx: Transaction, input: unknown, eventKey?: string) {
   const command = z.object({Cmd:z.union([z.string(),z.number()])}).parse(input).Cmd;
   if (command === "Test" || command === "test") return null;
   if (["eeoCourseInfoChange","eeoClassInfoChange","eeoCourseStudentChange","eeoClassStudentChange"].includes(String(command))) return applyClassInfoEvent(tx,input);
@@ -134,12 +191,117 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
     return "待关联外部课节";
   }
   if (String(event.Cmd) === "67371107") {
-    if (manualAttendance || lesson.classInAttendanceReceived) return null;
-    const entry = z.object({ UID: z.coerce.string(), Identity: z.number(), ActionTime: z.number() }).parse(input);
+    const entry = z.object({
+      UID: z.coerce.string(),
+      Identity: z.number(),
+      ActionTime: z.number(),
+      Device: z.coerce.number().int().optional(),
+    }).parse(input);
     const person = entry.Identity === 3 && entry.UID === mapping.teacherUid ? "老师" :
       entry.Identity === 1 && entry.UID === mapping.studentUid ? "学员" : null;
     if (!person) return "回调成员与课节身份不匹配";
-    state = transition(state, { type: "lesson.attendance", id: lesson.id, person, result: "到堂", at: new Date(entry.ActionTime * 1000).toISOString(), operator: "ClassIn 回调" }).data;
+    const role: "teacher" | "student" = person === "老师" ? "teacher" : "student";
+    if (!manualAttendance && !lesson.classInAttendanceReceived) {
+      state = transition(state, { type: "lesson.attendance", id: lesson.id, person, result: "到堂", at: new Date(entry.ActionTime * 1000).toISOString(), operator: "ClassIn 回调" }).data;
+    }
+    if (entry.Device !== undefined) {
+      const targetLessonId = lesson.id;
+      state = {
+        ...state,
+        lessons: state.lessons.map(item =>
+          item.id === targetLessonId ? updateLessonDeviceAndSummary(item, role, entry.Device) : item,
+        ),
+      };
+    } else if (manualAttendance || lesson.classInAttendanceReceived) {
+      return null;
+    }
+  } else if (String(event.Cmd) === "67371111") {
+    const exit = z.object({
+      UID: z.coerce.string(),
+      Identity: z.coerce.number().optional(),
+      ClientID: z.coerce.number().int().optional(),
+      Reason: z.coerce.number().int(),
+      ActionTime: z.coerce.number(),
+    }).parse(input);
+    const role = exit.UID === mapping.teacherUid ? "teacher" : exit.UID === mapping.studentUid ? "student" : null;
+    if (!role) return null;
+    const id = eventKey || fallbackEventKey(input);
+    const exitModel = (tx as unknown as {
+      classInClassroomExit?: {
+        upsert: (args: unknown) => Promise<unknown>;
+        findMany: (args: unknown) => Promise<Array<{ role: string; reason: number }>>;
+      };
+    }).classInClassroomExit;
+    if (exitModel?.upsert) {
+      await exitModel.upsert({
+        where: { id },
+        create: {
+          id,
+          lessonId: lesson.id,
+          courseId: event.CourseID,
+          classId: event.ClassID,
+          uid: exit.UID,
+          role,
+          clientId: exit.ClientID ?? 0,
+          actionTime: exit.ActionTime,
+          reason: exit.Reason,
+        },
+        update: {
+          clientId: exit.ClientID ?? 0,
+          actionTime: exit.ActionTime,
+          reason: exit.Reason,
+        },
+      });
+    }
+    const shouldCheckNetworkDisconnect =
+      isNetworkDisconnectReason(exit.Reason) &&
+      isLessonActiveForInClassAlert(lesson, exit.ActionTime);
+    if ((lesson.classInNetworkSummary || shouldCheckNetworkDisconnect) && exitModel?.findMany) {
+      const exits = await exitModel.findMany({ where: { lessonId: lesson.id } });
+      let updatedSummary = lesson.classInNetworkSummary;
+      if (lesson.classInNetworkSummary) {
+        const reportModel = (tx as unknown as {
+          classInNetworkReport?: {
+            findMany: (args: unknown) => Promise<Array<{ role: string; isIssue: boolean; actionTime: number; reportTime: number }>>;
+          };
+        }).classInNetworkReport;
+        if (reportModel?.findMany) {
+          const reports = await reportModel.findMany({ where: { lessonId: lesson.id } });
+          updatedSummary =
+            summarizeNetworkReports(reports, exits, {
+              teacherDevice: lesson.classInTeacherDevice,
+              studentDevice: lesson.classInStudentDevice,
+            }) ?? lesson.classInNetworkSummary;
+        }
+      }
+      const roleLabel: "老师" | "学员" = role === "teacher" ? "老师" : "学员";
+      const disconnectCount = exits.filter(
+        (item) => item.role === role && isNetworkDisconnectReason(item.reason),
+      ).length;
+      const triggerNetworkAlert = shouldCheckNetworkDisconnect && disconnectCount >= 2;
+      if (updatedSummary !== lesson.classInNetworkSummary || triggerNetworkAlert) {
+        const nextSides = triggerNetworkAlert
+          ? mergeNetworkAlertSides(lesson.networkAlertSides, [roleLabel])
+          : lesson.networkAlertSides;
+        const nextAlertAt = triggerNetworkAlert
+          ? lesson.networkAlertAt || new Date(exit.ActionTime * 1000).toISOString()
+          : lesson.networkAlertAt;
+        state = {
+          ...before,
+          lessons: before.lessons.map(item =>
+            item.id === lesson!.id
+              ? {
+                  ...item,
+                  ...(updatedSummary ? { classInNetworkSummary: updatedSummary } : {}),
+                  ...(nextAlertAt ? { networkAlertAt: nextAlertAt } : {}),
+                  ...(nextSides?.length ? { networkAlertSides: nextSides } : {}),
+                }
+              : item,
+          ),
+        };
+      }
+    }
+    if (state === before) return null;
   } else if (event.Cmd === "Attendance") {
     if (hasFinalPayrollAttendance(lesson) || (manualAttendance && lesson.status !== "已取消")) return null;
     if (lesson.status === "已取消" && lesson.classInAttendanceReceived &&
@@ -212,6 +374,14 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
       }
       lesson[isTeacher ? "teacherOut" : "studentOut"] = fact.last;
     }
+    const teacherMember = summary.Data.find(m => m.Uid === mapping.teacherUid);
+    const studentMember = summary.Data.find(m => m.Uid === mapping.studentUid);
+    if (teacherMember?.FirstInDevice !== undefined) {
+      Object.assign(lesson, updateLessonDeviceAndSummary(lesson, "teacher", teacherMember.FirstInDevice));
+    }
+    if (studentMember?.FirstInDevice !== undefined) {
+      Object.assign(lesson, updateLessonDeviceAndSummary(lesson, "student", studentMember.FirstInDevice));
+    }
     lesson.classInAttendanceReceived = true;
     lesson.classInSummaryAt = observedAt;
     if (teacher.minutes === undefined) delete lesson.classInTeacherExceptionMinutes;
@@ -264,47 +434,251 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
       };
     }
   } else if (event.Cmd === "Rating") {
-    const rating = z.object({ TUID: z.coerce.string(), Comments: z.record(z.object({ S2T: z.object({ Score: z.number().int().min(1).max(5), Comment: z.string() }).optional() })) }).parse(input);
+    const rating = z.object({
+      TUID: z.coerce.string(),
+      Comments: z.record(
+        z.object({
+          S2T: z
+            .object({
+              Score: z.coerce.number().int().min(1).max(5),
+              Comment: z.string().nullish().transform((v) => v ?? ""),
+            })
+            .optional(),
+        }),
+      ),
+    }).parse(input);
     if (rating.TUID !== mapping.teacherUid) return "评价老师与课节不匹配";
     const comment = rating.Comments[mapping.studentUid || ""]?.S2T;
     if (!comment) return "评价未包含本节学员对老师的评分";
-    if (comment.Score !== 5 && comment.Score > 2) return "三星、四星评价待人工核实";
-    state = transition(state, { type: "feedback.create", feedback: {
-      studentId: lesson.studentId, teacherId: lesson.teacherId, lessonId: lesson.id,
-      rating: comment.Score === 5 ? "好评" : "差评", category: "",
-      content: comment.Comment || ("ClassIn " + comment.Score + " 星评价"),
-    }, operator: "ClassIn 回调" }).data;
-    const firstFeedback = { ...state.feedback[0], grade: ["", "一星", "二星", "三星", "四星", "五星"][comment.Score] };
-    state = { ...state, feedback: [firstFeedback, ...state.feedback.slice(1)] };
+    const grade = ["", "一星", "二星", "三星", "四星", "五星"][comment.Score];
+    const isLowStar = comment.Score <= 2;
+    const ratingLabel: "好评" | "差评" = isLowStar ? "差评" : "好评";
+    const trimmedComment = comment.Comment.trim();
+    const content = trimmedComment || `ClassIn ${comment.Score} 星评价`;
+    const feedbackDate = event.ActionTime
+      ? new Date(event.ActionTime * 1000 + 8 * 3600_000).toISOString().slice(0, 10)
+      : lesson.date;
+    const ratedAt = event.ActionTime
+      ? new Date(event.ActionTime * 1000).toISOString()
+      : new Date().toISOString();
+    const studentObj = before.students.find((item) => item.id === lesson!.studentId);
+    const teacherObj = before.teachers.find((item) => item.id === lesson!.teacherId);
+    const existingIndex = before.feedback.findIndex(
+      (item) =>
+        item.lessonId === lesson!.id &&
+        item.studentId === lesson!.studentId &&
+        (item.entrySource === "classin" ||
+          item.followUps.some((fu) => fu.operator === "ClassIn 回调")),
+    );
+    if (existingIndex >= 0) {
+      const existing = before.feedback[existingIndex];
+      const nextFollowUp: Feedback["followUps"][number] = {
+        id: crypto.randomUUID(),
+        date: ratedAt,
+        operator: "ClassIn 回调",
+        section: "反馈资料",
+        content: `更新 ClassIn ${grade}评价${trimmedComment ? `：${trimmedComment}` : ""}`,
+      };
+      let updated: Feedback = {
+        ...existing,
+        entrySource: "classin",
+        grade,
+        classInScore: comment.Score,
+        classInComment: trimmedComment,
+        content,
+        date: feedbackDate,
+        followUps: [...existing.followUps, nextFollowUp],
+      };
+      if (existing.autoArchived) {
+        if (isLowStar) {
+          updated = {
+            ...updated,
+            rating: "差评",
+            status: "待处理",
+            customerProgress: "未处理",
+            autoArchived: false,
+            createdAt: ratedAt,
+            completedAt: undefined,
+            completedBy: undefined,
+            completedByAccountId: undefined,
+            completedByRoleId: undefined,
+            repeat: before.feedback.some(
+              (other) =>
+                other.id !== existing.id &&
+                other.studentId === existing.studentId &&
+                other.teacherId === existing.teacherId &&
+                other.rating === "差评" &&
+                other.date >= addDays(feedbackDate, -7) &&
+                other.date <= feedbackDate,
+            ),
+          };
+        } else {
+          updated = {
+            ...updated,
+            rating: "好评",
+            status: "已完成",
+            autoArchived: true,
+          };
+        }
+      } else if (!existing.tmResult) {
+        updated = {
+          ...updated,
+          rating: ratingLabel,
+          repeat:
+            ratingLabel === "差评"
+              ? before.feedback.some(
+                  (other) =>
+                    other.id !== existing.id &&
+                    other.studentId === existing.studentId &&
+                    other.teacherId === existing.teacherId &&
+                    other.rating === "差评" &&
+                    other.date >= addDays(feedbackDate, -7) &&
+                    other.date <= feedbackDate,
+                )
+              : false,
+        };
+      }
+      state = {
+        ...before,
+        feedback: before.feedback.map((item, idx) =>
+          idx === existingIndex ? updated : item,
+        ),
+      };
+    } else {
+      state = transition(before, {
+        type: "feedback.create",
+        feedback: {
+          studentId: lesson.studentId,
+          teacherId: lesson.teacherId,
+          lessonId: lesson.id,
+          date: feedbackDate,
+          owner: studentObj?.owner || "",
+          source: studentObj?.project || "",
+          teacherName: teacherObj?.name || "",
+          so: teacherObj?.so || "",
+          stage: "",
+          grade,
+          categories: [],
+          rating: ratingLabel,
+          content,
+          screenshots: [],
+        },
+        entrySource: "classin",
+        autoArchived: !isLowStar,
+        classInScore: comment.Score,
+        classInComment: trimmedComment,
+        createdAt: ratedAt,
+        operator: "ClassIn 回调",
+      }).data;
+    }
   } else if (event.Cmd === "Net") {
-    const network = z.object({ UID: z.coerce.string(), ActionTime: z.number(), Data: z.record(z.unknown()) }).parse(input);
-    if (network.UID !== mapping.teacherUid && network.UID !== mapping.studentUid) return "网络报告成员与课节不匹配";
-    const evaluation = evaluateClassInNetworkReport(network.Data);
-    if (!evaluation.abnormal) return null;
-    const roleLabel = network.UID === mapping.teacherUid ? "老师" : "学员";
-    const targetLessonId = lesson.id;
-    if (
-      before.events.some(
+    const network = z.object({
+      UID: z.coerce.string(),
+      ActionTime: z.coerce.number().optional(),
+      Data: z.record(z.unknown()),
+    }).parse(input);
+    const role = network.UID === mapping.teacherUid ? "teacher" : network.UID === mapping.studentUid ? "student" : null;
+    if (!role) return "网络报告成员与课节不匹配";
+    const parsed = parseClassInNetPayload(network.Data, network.ActionTime ?? event.ActionTime ?? Math.floor(Date.now() / 1000));
+    const id = eventKey || fallbackEventKey(input);
+    const reportRow = {
+      id,
+      lessonId: lesson.id,
+      courseId: event.CourseID,
+      classId: event.ClassID,
+      uid: network.UID,
+      role,
+      ...parsed,
+    };
+    const reportModel = (tx as unknown as {
+      classInNetworkReport?: {
+        upsert: (args: unknown) => Promise<unknown>;
+        findMany: (args: unknown) => Promise<Array<{ role: string; isIssue: boolean; actionTime: number; reportTime: number }>>;
+      };
+    }).classInNetworkReport;
+    if (reportModel?.upsert) {
+      await reportModel.upsert({
+        where: { id },
+        create: reportRow,
+        update: reportRow,
+      });
+    }
+    const exitModel = (tx as unknown as {
+      classInClassroomExit?: {
+        findMany: (args: unknown) => Promise<Array<{ role: string; reason: number }>>;
+      };
+    }).classInClassroomExit;
+    const allReports = reportModel?.findMany
+      ? await reportModel.findMany({ where: { lessonId: lesson.id } })
+      : [reportRow];
+    const allExits = exitModel?.findMany
+      ? await exitModel.findMany({ where: { lessonId: lesson.id } })
+      : [];
+    const summary = summarizeNetworkReports(allReports, allExits, {
+      teacherDevice: lesson.classInTeacherDevice,
+      studentDevice: lesson.classInStudentDevice,
+    });
+    if (!summary) return null;
+    const roleLabel = role === "teacher" ? "老师" : "学员";
+    const issueCount = role === "teacher" ? summary.teacherIssueCount : summary.studentIssueCount;
+    const shouldAddEvent =
+      issueCount >= CLASSIN_NETWORK_ABNORMAL_THRESHOLD &&
+      !before.events.some(
         (e) =>
           e.type === "网络报告待核实" &&
           e.relatedType === "lesson" &&
-          e.relatedId === targetLessonId &&
+          e.relatedId === lesson!.id &&
           e.content.includes(roleLabel),
-      )
-    ) {
-      return null;
+      );
+    const alertSides: ("老师" | "学员")[] = [];
+    if (summary.teacherIssueCount >= CLASSIN_NETWORK_ABNORMAL_THRESHOLD) {
+      alertSides.push("老师");
     }
+    if (summary.studentIssueCount >= CLASSIN_NETWORK_ABNORMAL_THRESHOLD) {
+      alertSides.push("学员");
+    }
+    const eventTimeSec = parsed.actionTime || summary.updatedAt;
+    const triggerInClassAlert =
+      summary.status === "网络异常" &&
+      alertSides.length > 0 &&
+      isLessonActiveForInClassAlert(lesson, eventTimeSec);
+    const nextAlertSides = triggerInClassAlert
+      ? mergeNetworkAlertSides(lesson.networkAlertSides, alertSides)
+      : lesson.networkAlertSides;
+    const nextAlertAt = triggerInClassAlert
+      ? lesson.networkAlertAt || new Date(eventTimeSec * 1000).toISOString()
+      : lesson.networkAlertAt;
+
     state = {
       ...before,
-      events: [
-        {
-          id: crypto.randomUUID(), studentId: lesson.studentId, teacherId: lesson.teacherId,
-          date: new Date(network.ActionTime * 1000).toISOString(), type: "网络报告待核实",
-          content: `ClassIn 检测到${roleLabel}网络异常（${evaluation.summary}），需核实后判定责任。`, operator: "ClassIn 回调",
-          relatedType: "lesson", relatedId: lesson.id,
-        },
-        ...before.events,
-      ],
+      lessons: before.lessons.map(item =>
+        item.id === lesson!.id
+          ? {
+              ...item,
+              classInNetworkSummary: summary,
+              ...(nextAlertAt ? { networkAlertAt: nextAlertAt } : {}),
+              ...(nextAlertSides?.length ? { networkAlertSides: nextAlertSides } : {}),
+            }
+          : item,
+      ),
+      ...(shouldAddEvent
+        ? {
+            events: [
+              {
+                id: crypto.randomUUID(),
+                studentId: lesson.studentId,
+                teacherId: lesson.teacherId,
+                date: new Date(parsed.actionTime * 1000).toISOString(),
+                type: "网络报告待核实",
+                content: `ClassIn 检测到${roleLabel}本节课出现 ${issueCount} 次糟糕/掉线网络上报，请按需核实。`,
+                operator: "ClassIn 回调",
+                relatedType: "lesson",
+                relatedId: lesson.id,
+              },
+              ...before.events,
+            ],
+          }
+        : {}),
     };
   } else {
     return "事件已保存，待实现业务映射：" + event.Cmd;
@@ -314,55 +688,17 @@ export async function applyClassInEvent(tx: Transaction, input: unknown) {
 }
 
 /**
- * 评估 ClassIn `Net` 回调里的网络质量指标，过滤正常心跳并提炼异常摘要。
+ * 评估单条 ClassIn `Net` 回调是否为糟糕或掉线上报（`poor > 0 || notReach > 0`）。
  */
 export function evaluateClassInNetworkReport(
   data: Record<string, unknown>,
 ): { abnormal: boolean; summary: string } {
-  const num = (key: string) => {
-    const value = data[key];
-    return typeof value === "number" && Number.isFinite(value) ? value : 0;
-  };
-  const total = num("total");
-  const poor = num("poor");
-  const bad = num("bad");
-  const notReach = num("notReach");
-  const loss = num("loss");
-  const udpTotalPkts = num("udpTotalPkts");
-  const avgDelay = num("avgDelay");
-  const tcpTotal = num("tcpTotal");
-  const tcpPoor = num("tcpPoor");
-  const tcpBad = num("tcpBad");
-  const tcpNotReach = num("tcpNotReach");
-  const tcpAvgDelay = num("tcpAvgDelay");
-
-  const udpDegradedRatio = total > 0 ? (poor + bad + notReach) / total : 0;
-  const tcpDegradedRatio =
-    tcpTotal > 0 ? (tcpPoor + tcpBad + tcpNotReach) / tcpTotal : 0;
-  const udpBadRatio = total > 0 ? (bad + notReach) / total : 0;
-  const lossBase = udpTotalPkts > 0 ? udpTotalPkts : total;
-  const lossRatio = lossBase > 0 ? loss / lossBase : 0;
-
-  const disconnected = notReach + tcpNotReach;
-  const degradedCount = poor + bad + tcpPoor + tcpBad;
-  const maxDelay = Math.max(avgDelay, tcpAvgDelay);
-
+  const parsed = parseClassInNetPayload(data);
   const reasons: string[] = [];
-  if (disconnected > 0) reasons.push(`断连 ${disconnected} 次`);
-  if (loss >= 5 && lossRatio >= 0.1) {
-    reasons.push(`丢包 ${loss}（${Math.round(lossRatio * 100)}%）`);
-  }
-  if (
-    udpDegradedRatio >= 0.2 ||
-    tcpDegradedRatio >= 0.2 ||
-    udpBadRatio >= 0.1
-  ) {
-    reasons.push(`较差/弱网 ${degradedCount} 次`);
-  }
-  if (maxDelay >= 300) reasons.push(`平均延迟 ${maxDelay}ms`);
-
+  if (parsed.isOffline) reasons.push(`掉线 ${parsed.notReach} 次`);
+  if (parsed.isPoor) reasons.push(`糟糕 ${parsed.poor} 次`);
   return {
-    abnormal: reasons.length > 0,
+    abnormal: parsed.isIssue,
     summary: reasons.join("，"),
   };
 }

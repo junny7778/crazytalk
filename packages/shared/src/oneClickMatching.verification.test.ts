@@ -157,7 +157,7 @@ describe("一键排课 6 阶段完整规则实测", () => {
     }
   });
 
-  it("阶段2（候选老师硬性过滤）：同队同组(不限渠道)、在职、ClassIn、教材、培训、风险标签过滤，且已移除年龄/少儿限制", () => {
+  it("阶段2（候选老师硬性过滤）：同队不限组(且不限渠道)、在职、ClassIn、教材、培训、风险标签过滤，且已移除年龄/少儿限制", () => {
     const { data, student, intent, teachers } = baseFixture();
     const [okTeacher, adultOnlyTeacher, extraTeacher] = teachers;
 
@@ -229,15 +229,15 @@ describe("一键排课 6 阶段完整规则实测", () => {
     const plans = getFixedSchedulePlans(data, student.id, intent);
     const recommendedIds = plans.map((p) => p.primaryTeacherId);
 
-    // 应保留的老师
+    // 应保留的老师（含同队不同组）
     expect(recommendedIds).toContain(okTeacher.id);
     expect(recommendedIds).toContain(adultOnlyTeacher.id);
     expect(recommendedIds).toContain(diffChannelSameOrg.id);
+    expect(recommendedIds).toContain(diffGroup.id);
     expect(recommendedIds).toContain(warnOnly.id);
 
     // 应排除的老师
     for (const blockedId of [
-      diffGroup.id,
       diffTeam.id,
       noTeam.id,
       resigned.id,

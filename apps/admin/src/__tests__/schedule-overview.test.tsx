@@ -139,6 +139,7 @@ it("老师入口锁定当前老师，必须选择学员；切换Tab保留选择�
 });
 it("选时段后仅展示仍有待排课时的学员，按整节课是否符合意向排序", async () => {
   const data = demoRepository.read();
+  data.students.forEach((s) => { s.owner = "Roma"; s.ownerAccountId = "u3"; });
   const [noIntent, partial, match, fullyBooked] = data.students;
   data.orders = [];
   const intent = {mode: "flex" as const, startDate: "2026-11-23", weeks: 1, duration: 25, frequency: 1};
@@ -157,6 +158,7 @@ it("选时段后仅展示仍有待排课时的学员，按整节课是否符合�
 });
 it("整批选人按命中数排序，排除余额不足或任一节冲突的学员", async () => {
   const data = demoRepository.read();
+  data.students.forEach((s) => { s.owner = "Roma"; s.ownerAccountId = "u3"; });
   const [noIntent, partial, match, low] = data.students;
   data.orders = [];
   low.balance = 1;

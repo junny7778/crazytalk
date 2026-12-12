@@ -8,10 +8,11 @@ import type { Command } from "./model";
 function scenario() {
   let data = bindSchedulingStaff(createSeed());
   const [a, b] = data.students.slice(0, 2).map((student, i) => ({
-    ...student, id: String(90000001 + i), balance: 0,
+    ...student, id: String(90000001 + i), balance: 0, owner: "Roma", ownerAccountId: "u3",
   }));
   data.students.push(a, b);
   const t = data.teachers[0];
+  t.team = "B队";
   t.availability = Array.from({ length: 7 }, (_, day) => ({
     day,
     start: "08:00",

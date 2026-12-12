@@ -2,7 +2,7 @@ import React, { Suspense } from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BusinessProvider, type BusinessLoginProps } from "@crazytalk/shared/react";
-import { LoadingFailureScreen, LoadingScreen } from "@crazytalk/ui";
+import { LazyLoadBoundary, LoadingFailureScreen, LoadingScreen } from "@crazytalk/ui";
 import "@crazytalk/ui/styles.css";
 import "./styles.css";
 
@@ -17,9 +17,11 @@ const DemoEntry =
 
 function LazyTeacherLogin(props: BusinessLoginProps) {
   return (
-    <Suspense fallback={<LoadingScreen message="正在加载登录页…" />}>
-      <TeacherLoginPage {...props} />
-    </Suspense>
+    <LazyLoadBoundary>
+      <Suspense fallback={<LoadingScreen message="正在加载登录页…" />}>
+        <TeacherLoginPage {...props} />
+      </Suspense>
+    </LazyLoadBoundary>
   );
 }
 
@@ -31,14 +33,18 @@ const entry =
       loadingScreen={<LoadingScreen message="正在加载业务数据…" />}
       loginPage={LazyTeacherLogin}
     >
-      <Suspense fallback={<LoadingScreen message="正在加载老师端…" />}>
-        <App />
-      </Suspense>
+      <LazyLoadBoundary>
+        <Suspense fallback={<LoadingScreen message="正在加载老师端…" />}>
+          <App />
+        </Suspense>
+      </LazyLoadBoundary>
     </BusinessProvider>
   ) : (
-    <Suspense fallback={<LoadingScreen message="正在加载演示环境…" />}>
-      <DemoEntry />
-    </Suspense>
+    <LazyLoadBoundary>
+      <Suspense fallback={<LoadingScreen message="正在加载演示环境…" />}>
+        <DemoEntry />
+      </Suspense>
+    </LazyLoadBoundary>
   );
 
 const client = new QueryClient();

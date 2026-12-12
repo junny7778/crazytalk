@@ -1,5 +1,5 @@
 import { RemainingCreditsField } from "./RemainingCreditsField";
-import { schedulingBookingIssue, teacherSchedulingAccountIssue } from "@crazytalk/shared";
+import { schedulingBookingIssue, teacherSchedulingAccountIssue, teacherTeamMatchIssue } from "@crazytalk/shared";
 import { SchedulingAccountNotice, TeacherSchedulingAccountNotice } from "./SchedulingAccountNotice";
 import { useCallback, useMemo, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
@@ -137,6 +137,7 @@ export function CustomSchedulingPanel({
         `${s.name} ${s.id}`.toLowerCase().includes(query.toLowerCase()))
       .flatMap(s => {
         if (schedulingBookingIssue(data, s.id, [teacher.id])) return [];
+        if (teacherTeamMatchIssue(data, s, teacher)) return [];
         const common = studentMaterials(data, s).filter(c => teacher.materialIds?.includes(c.id));
         if (!common.length) return [];
         const credits = getScheduleCredits(data, s.id, pickedTimes.length, units ?? NaN);
@@ -156,7 +157,7 @@ export function CustomSchedulingPanel({
       {student && (
         <SchedulingAccountNotice key={student.id} student={student} />
       )}
-      {student && !teacher && data.teachers.filter(t=>t.status==="在职" && !t.offboarding && teacherSchedulingAccountIssue(t) && t.materialIds?.includes(materialId)).map(t=><div key={t.id} className="stack"><button className="flex-teacher-choice" disabled>{t.name} · 未绑定 ClassIn</button><TeacherSchedulingAccountNotice teacher={t}/></div>)}
+      {student && !teacher && data.teachers.filter(t=>t.status==="在职" && !t.offboarding && !teacherTeamMatchIssue(data, student, t) && teacherSchedulingAccountIssue(t) && t.materialIds?.includes(materialId)).map(t=><div key={t.id} className="stack"><button className="flex-teacher-choice" disabled>{t.name} · 未绑定 ClassIn</button><TeacherSchedulingAccountNotice teacher={t}/></div>)}
       {!teacherReview && <fieldset
         disabled={busy || preview || !can("schedule.create")}
         className="schedule-custom-settings"

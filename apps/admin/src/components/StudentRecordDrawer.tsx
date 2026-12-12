@@ -1,8 +1,8 @@
 import { creditTypeLabel } from "../lib/creditLabels";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useDemo } from "@crazytalk/shared/react";
-import type { Student } from "@crazytalk/shared";
-import { Badge, Button, Drawer, EmptyState } from "@crazytalk/ui";
+import { visitScreenshots, type Student } from "@crazytalk/shared";
+import { Badge, Button, Drawer, EmptyState, Modal } from "@crazytalk/ui";
 import type { StudentRecordTarget } from "../lib/studentActivity";
 import { useStudentEvents } from "../lib/useStudentEvents";
 
@@ -53,6 +53,10 @@ export default function StudentRecordDrawer({
   onOpen: (target: StudentRecordTarget) => void;
 }) {
   const { data, can } = useDemo();
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    setPreview(null);
+  }, [target]);
   const { events: studentEvents } = useStudentEvents(student.id, {
     enabled: !!target && target.kind === "event",
     pageSize: 200,
@@ -259,16 +263,45 @@ export default function StudentRecordDrawer({
       const stopResults =
         item.serviceStopResults ||
         (item.id === latestRefund?.id ? student.serviceStopResults : []);
+      const shots = visitScreenshots(item.visit);
       body = (
         <>
           <RecordFields
-            values={[
-              ["日期", item.date],
-              ["内容", item.content],
-              ["经办人", item.operator],
-              ["登记时间", recordTime(item.recordedAt)],
-            ]}
+            values={
+              item.visit
+                ? [
+                    ["日期", item.date],
+                    ["回访节点", item.visit.stage],
+                    ["星级评价", `${item.visit.stars} 星`],
+                    ["回访内容", item.visit.text],
+                    ["经办人", item.operator],
+                    ["登记时间", recordTime(item.recordedAt)],
+                  ]
+                : [
+                    ["日期", item.date],
+                    ["内容", item.content],
+                    ["经办人", item.operator],
+                    ["登记时间", recordTime(item.recordedAt)],
+                  ]
+            }
           />
+          {shots.length > 0 && (
+            <section aria-label="反馈截图">
+              <h3 className="student-record-heading">反馈截图</h3>
+              <div className="student-feedback-images">
+                {shots.map((shot) => (
+                  <button
+                    type="button"
+                    key={shot.id}
+                    onClick={() => setPreview(shot.dataUrl)}
+                    aria-label={`查看截图 ${shot.name}`}
+                  >
+                    <img src={shot.dataUrl} alt={shot.name} />
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
           {stopResults.length > 0 && (
             <section aria-label="服务停用进展">
               <h3>服务停用进展</h3>
@@ -305,14 +338,30 @@ export default function StudentRecordDrawer({
     }
   }
   return (
-    <Drawer
-      open
-      onClose={onClose}
-      title={title}
-      description={student.name}
-      width={600}
-    >
-      {body}
-    </Drawer>
+    <>
+      <Drawer
+        open
+        onClose={onClose}
+        title={title}
+        description={student.name}
+        width={600}
+      >
+        {body}
+      </Drawer>
+      <Modal
+        open={!!preview}
+        onClose={() => setPreview(null)}
+        title="反馈截图"
+        width={900}
+      >
+        {preview && (
+          <img
+            className="student-feedback-image-preview"
+            src={preview}
+            alt="反馈截图预览"
+          />
+        )}
+      </Modal>
+    </>
   );
 }

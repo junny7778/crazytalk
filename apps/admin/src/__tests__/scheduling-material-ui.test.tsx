@@ -23,6 +23,8 @@ function setup(teacherMode = false, studentMaterialIds = ["m1"]) {
   data.teachers = data.teachers.slice(0, 2);
   data.students.forEach((s, index) => {
     s.status = "在读";
+    s.owner = "Roma";
+    s.ownerAccountId = "u3";
     s.materialIds = teacherMode ? [index ? "m2" : "m1"] : studentMaterialIds;
     s.balance = 50;
   });
@@ -34,6 +36,7 @@ function setup(teacherMode = false, studentMaterialIds = ["m1"]) {
   }));
   data.teachers.forEach((t, i) => {
     t.status = "在职";
+    t.team = "B队";
     t.trained = true;
     t.needConfirm = false;
     t.tags = [];

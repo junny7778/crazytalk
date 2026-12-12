@@ -1,5 +1,5 @@
 import { operationsNow } from "./clock";
-import { canSubmitLessonReport, type DemoState, type Lesson, type Report } from "./model";
+import { canSubmitLessonReport, type DemoState, type Lesson, type Report, type ServiceTask } from "./model";
 export const cancellationAttendanceConflict = "课程已取消，但最终考勤显示师生均已到堂，请核实本节实际上课结果";
 
 /**
@@ -302,6 +302,14 @@ export function isTeacherStudentAbsent(
   );
 }
 
+export function isTeacherAbsent(lesson: Lesson): boolean {
+  if (lesson.status === "已取消" || lesson.status === "未开始") return false;
+  return (
+    lesson.attendance === "老师缺席" ||
+    personAttendance(lesson, "老师").includes("缺席")
+  );
+}
+
 export function formatCancellationLead(leadMinutes: number): string {
   if (leadMinutes <= 0) return "开课后取消";
   const rounded = Math.max(1, Math.round(leadMinutes));
@@ -311,4 +319,20 @@ export function formatCancellationLead(leadMinutes: number): string {
   return minutes
     ? `课前 ${hours} 小时 ${minutes} 分钟取消`
     : `课前 ${hours} 小时取消`;
+}
+
+export function isPendingExternalCancelVerification(
+  lesson: Pick<Lesson, "id" | "status" | "cancellation" | "note">,
+  tasks?: Pick<ServiceTask, "sourceType" | "sourceId" | "lessonIds" | "status">[],
+): boolean {
+  if (lesson.status !== "已取消" || Boolean(lesson.cancellation)) return false;
+  if (lesson.note.includes("ClassIn 外部取消")) return true;
+  return Boolean(
+    tasks?.some(
+      (task) =>
+        task.sourceType === "lesson" &&
+        task.status === "待处理" &&
+        (task.sourceId === lesson.id || task.lessonIds?.includes(lesson.id)),
+    ),
+  );
 }

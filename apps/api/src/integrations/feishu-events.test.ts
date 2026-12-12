@@ -1,0 +1,513 @@
+import { describe, expect, it } from "vitest";
+import { createSeed } from "../../../../packages/shared/src/seed";
+import { buildFeishuInteractiveCard } from "./feishu-client";
+import {
+  loadFeishuConfiguration,
+  resolveEventRoute,
+  type FeishuConfiguration,
+} from "./feishu-config";
+import { detectFeishuNotificationEvents } from "./feishu-events";
+
+function baseConfig(overrides: Partial<FeishuConfiguration> = {}): FeishuConfiguration {
+  return {
+    enabled: true,
+    appId: "cli_test",
+    appSecret: "secret_test",
+    oauthRedirectUri: "http://127.0.0.1:5175/api/integrations/feishu/oauth/callback",
+    adminBaseUrl: "http://127.0.0.1:5175",
+    apiBaseUrl: "https://open.feishu.cn",
+    authBaseUrl: "https://accounts.feishu.cn",
+    groups: {
+      ops: "oc_ops",
+      tm: "oc_tm",
+      tech: "oc_tech",
+      all: "oc_all",
+    },
+    routes: {},
+    ...overrides,
+  };
+}
+
+describe("feishu-config 路由与群槽位解析", () => {
+  it("按默认群槽位映射路由，并支持 sync_issue 降级 ops / all 及同群去重", () => {
+    const full = baseConfig();
+    expect(resolveEventRoute(full, "missed_checkin").chatIds).toEqual(["oc_tm", "oc_ops"]);
+    expect(resolveEventRoute(full, "leave_review").chatIds).toEqual(["oc_tm"]);
+    expect(resolveEventRoute(full, "cancel_verify").chatIds).toEqual(["oc_ops"]);
+    expect(resolveEventRoute(full, "refund_stop").chatIds).toEqual(["oc_ops"]);
+    expect(resolveEventRoute(full, "sync_issue").chatIds).toEqual(["oc_tech"]);
+
+    // 同一个测试群同时配到 tm 和 ops 时自动去重，不重复推送两条
+    const sharedGroup = baseConfig({
+      groups: { ops: "oc_same", tm: "oc_same", tech: "", all: "" },
+    });
+    expect(resolveEventRoute(sharedGroup, "missed_checkin").chatIds).toEqual(["oc_same"]);
+    // sync_issue 当 tech 为空时回退 ops
+    expect(resolveEventRoute(sharedGroup, "sync_issue").chatIds).toEqual(["oc_same"]);
+
+    // 仅配 all 兜底群时，任意槽位自动回落到 all
+    const allOnly = baseConfig({
+      groups: { ops: "", tm: "", tech: "", all: "oc_global" },
+    });
+    expect(resolveEventRoute(allOnly, "leave_review").chatIds).toEqual(["oc_global"]);
+  });
+
+  it("仅从环境变量加载飞书配置，过滤占位凭证，且平铺 FEISHU_GROUP_* 优先于 FEISHU_GROUPS_JSON", async () => {
+    const keys = [
+      "FEISHU_ENABLED",
+      "FEISHU_APP_ID",
+      "FEISHU_APP_SECRET",
+      "FEISHU_ADMIN_BASE_URL",
+      "FEISHU_OAUTH_REDIRECT_URI",
+      "FEISHU_GROUP_OPS",
+      "FEISHU_GROUP_TM",
+      "FEISHU_GROUP_TECH",
+      "FEISHU_GROUP_ALL",
+      "FEISHU_GROUPS_JSON",
+      "FEISHU_EVENT_ROUTES_JSON",
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+    for (const k of keys) {
+      saved.set(k, process.env[k]);
+      delete process.env[k];
+    }
+
+    try {
+      expect(await loadFeishuConfiguration()).toBeNull();
+
+      process.env.FEISHU_APP_ID = "cli_replace_with_your_app_id";
+      process.env.FEISHU_APP_SECRET = "replace_with_your_app_secret";
+      expect(await loadFeishuConfiguration()).toBeNull();
+
+      process.env.FEISHU_APP_ID = "cli_real_env";
+      process.env.FEISHU_APP_SECRET = "sec_real_env";
+      process.env.FEISHU_GROUPS_JSON = JSON.stringify({
+        ops: "oc_json_ops",
+        tm: "oc_json_tm",
+        tech: "oc_json_tech",
+      });
+      process.env.FEISHU_GROUP_OPS = "oc_flat_ops";
+      process.env.FEISHU_GROUP_ALL = "oc_flat_all";
+
+      const loaded = await loadFeishuConfiguration();
+      expect(loaded).not.toBeNull();
+      expect(loaded!.enabled).toBe(true);
+      expect(loaded!.appId).toBe("cli_real_env");
+      expect(loaded!.appSecret).toBe("sec_real_env");
+      expect(loaded!.groups).toEqual({
+        ops: "oc_flat_ops",
+        tm: "oc_json_tm",
+        tech: "oc_json_tech",
+        all: "oc_flat_all",
+      });
+      expect(loaded!.oauthRedirectUri).toBe(
+        "http://127.0.0.1:5175/api/integrations/feishu/oauth/callback",
+      );
+    } finally {
+      for (const k of keys) {
+        const prev = saved.get(k);
+        if (prev === undefined) delete process.env[k];
+        else process.env[k] = prev;
+      }
+    }
+  });
+
+  it("buildFeishuInteractiveCard 生成不含 @ 的 Schema 2.0 卡片", () => {
+    const card = buildFeishuInteractiveCard({
+      title: "老师请假待审批：T. Alice",
+      categoryLabel: "请假审批",
+      severity: "warning",
+      summary: "11-02 全天 · 个人原因",
+      teacherName: "T. Alice",
+      ownerLabel: "Tina",
+      actionUrl: "http://127.0.0.1:5175/todos?kind=leave_review",
+      occurredAt: "2026-11-01T10:00:00.000Z",
+    });
+
+    const json = JSON.stringify(card);
+    expect(card.schema).toBe("2.0");
+    expect(json).not.toContain("<at");
+    expect(json).not.toContain("@");
+    expect(json).toContain("前往管理端处理");
+  });
+});
+
+describe("detectFeishuNotificationEvents 全量 1~8 + 9-A + 9-B 事件识别", () => {
+  it("识别 1~8 类及 9-A/9-B 新增待办/状态变化并精准锁定接收人", () => {
+    const before = createSeed();
+    const after = structuredClone(before);
+
+    const teacher = after.teachers[0]!;
+    teacher.tmAccountId = "u4";
+    const student = after.students[0]!;
+    student.ownerAccountId = "u2";
+    student.owner = "Rita";
+
+    const lesson = after.lessons.find(
+      (l) => l.teacherId === teacher.id && l.studentId === student.id && l.status === "未开始",
+    ) ?? after.lessons[0]!;
+    lesson.teacherId = teacher.id;
+    lesson.studentId = student.id;
+
+    // 1. missed_checkin
+    after.teacherCheckIns = [
+      ...(after.teacherCheckIns ?? []),
+      {
+        id: "chk-miss-1",
+        teacherId: teacher.id,
+        date: "2026-11-01",
+        firstLessonId: lesson.id,
+        firstLessonStart: lesson.time,
+        firstLessonEnd: lesson.time,
+        status: "missed",
+        alertSentAt: "2026-11-01T08:31:00+08:00",
+        alertRecipientIds: ["u4", "u2"],
+      },
+    ];
+
+    // 2 & 3. teacher_absence & student_absence
+    lesson.attendanceMessages = {
+      老师: "2026-11-01T10:05:00+08:00",
+      学员: "2026-11-01T10:05:00+08:00",
+    };
+
+    // 4. leave_review
+    after.leaves.push({
+      id: "lv-pending-1",
+      teacherId: teacher.id,
+      mode: "time_range",
+      start: "2026-11-02T00:00:00",
+      end: "2026-11-02T23:59:59",
+      reason: "家中有事",
+      status: "待审批",
+      source: "teacher",
+      submittedAt: "2026-11-01T09:00:00+08:00",
+      affectedLessonIds: [lesson.id],
+    });
+
+    // 5~8 + 9-A tasks
+    after.tasks.unshift(
+      {
+        id: "t-leave",
+        studentId: student.id,
+        teacherId: teacher.id,
+        title: "通知学员老师请假",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "2026-11-01",
+        note: "老师请假需协调调课",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        sourceType: "teacher",
+        sourceId: "leave:lv-approved",
+        lessonIds: [lesson.id],
+      },
+      {
+        id: "t-avail",
+        studentId: student.id,
+        teacherId: teacher.id,
+        title: "处理可上课时间冲突",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "2026-11-01",
+        note: "老师缩减开放时段",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        sourceType: "teacher",
+        sourceId: "availability:t1",
+        lessonIds: [lesson.id],
+      },
+      {
+        id: "t-off-notice",
+        studentId: student.id,
+        teacherId: teacher.id,
+        title: "通知学员老师离职",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "2026-11-01",
+        note: "老师提交离职",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        sourceType: "teacher",
+        sourceId: `offboard-notice:${teacher.id}`,
+        lessonIds: [lesson.id],
+      },
+      {
+        id: "t-off-rebook",
+        studentId: student.id,
+        teacherId: teacher.id,
+        title: "离职重排课",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "2026-11-01",
+        note: "重新安排后续固定课",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        sourceType: "teacher",
+        sourceId: `offboard:${teacher.id}`,
+        rebooking: { slots: [{ duration: 25, lessonId: lesson.id }] },
+      },
+      {
+        id: "t-cancel-verify",
+        studentId: student.id,
+        title: "核实取消课程课时",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "2026-11-01",
+        note: "取消课程原因待核实是否扣课",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        sourceType: "lesson",
+        sourceId: lesson.id,
+        lessonIds: [lesson.id],
+      },
+    );
+
+    // 9. sync_issue
+    const syncLesson = after.lessons.find((l) => l.id !== lesson.id)!;
+    syncLesson.sync = "未同步";
+    syncLesson.syncReason = "ClassIn 教室创建失败";
+
+    // 11 (9-B). refund_stop
+    student.status = "退费";
+    student.serviceStopResults = [
+      { step: "未来课程", status: "待处理", detail: "1 节未来课未完成 ClassIn 取消" },
+    ];
+    after.events.unshift({
+      id: "ev-refund-1",
+      type: "退费",
+      content: "家长申请退费",
+      studentId: student.id,
+      teacherId: "",
+      date: "2026-11-01",
+      operator: "管理员",
+      recordedAt: "2026-11-01T11:00:00+08:00",
+    });
+
+    const detected = detectFeishuNotificationEvents(before, after, Date.parse("2026-11-01T12:00:00+08:00"));
+    const types = new Set(detected.map((e) => e.eventType));
+    expect(types).toEqual(
+      new Set([
+        "missed_checkin",
+        "teacher_absence",
+        "student_absence",
+        "leave_review",
+        "teacher_leave",
+        "offboard_notice",
+        "offboard_rebooking",
+        "sync_issue",
+        "cancel_verify",
+        "refund_stop",
+      ]),
+    );
+    expect(types.has("availability_conflict")).toBe(false);
+
+    // 验证 leave_review 卡片文案已使用精简时长与原因保留
+    const leaveReviewEvent = detected.find((e) => e.eventType === "leave_review")!;
+    expect(leaveReviewEvent.summary).toContain("请假 1 天（11-02）");
+    expect(leaveReviewEvent.summary).toContain("原因：家中有事");
+
+    // 验证隐私字段不会进入摘要或标题
+    student.phone = "13800138999";
+    student.balance = 999;
+    const allText = detected.map((e) => `${e.title} ${e.summary} ${e.ownerLabel}`).join("\n");
+    expect(allText).not.toContain("13800138999");
+
+    // 再次用相同 before/after 或无新增变更触发时，不会重复产生任何事件
+    expect(detectFeishuNotificationEvents(after, after)).toEqual([]);
+  });
+
+  it("已退费学员后续 ClassIn 取消异步失败转待处理时追加 refund_stop 提醒", () => {
+    const before = createSeed();
+    const s = before.students[0]!;
+    s.ownerAccountId = "u2";
+    s.status = "退费";
+    s.serviceStopResults = [{ step: "未来课程", status: "待同步", detail: "等待取消" }];
+
+    const after = structuredClone(before);
+    after.students[0]!.serviceStopResults = [
+      { step: "未来课程", status: "待处理", detail: "部分未来课程取消失败" },
+    ];
+
+    const detected = detectFeishuNotificationEvents(before, after);
+    expect(detected).toHaveLength(1);
+    expect(detected[0]!.eventType).toBe("refund_stop");
+    expect(detected[0]!.sourceKey).toContain("refund-sync-fail:");
+    expect(detected[0]!.recipientAccountIds).toContain("u2");
+    expect(detected[0]!.recipientAccountIds).toContain("u1");
+  });
+
+  it("识别 24h 内/外老师请假等级、课中网络异常（含 TM/仅学员）、以及学员频繁取消/缺席预警飞书路由", () => {
+    const cfg = baseConfig();
+    expect(resolveEventRoute(cfg, "in_class_network").chatIds).toEqual(["oc_ops"]);
+    expect(resolveEventRoute(cfg, "student_frequent_cancel").chatIds).toEqual(["oc_ops"]);
+    expect(resolveEventRoute(cfg, "student_frequent_absence").chatIds).toEqual(["oc_ops"]);
+
+    const before = createSeed();
+    const after = structuredClone(before);
+    const teacher = after.teachers[0]!;
+    teacher.tmAccountId = "u4";
+    const student = after.students[0]!;
+    student.ownerAccountId = "u2";
+    student.owner = "Rita";
+
+    const lessonTeacherSide = after.lessons[0]!;
+    lessonTeacherSide.studentId = student.id;
+    lessonTeacherSide.teacherId = teacher.id;
+    lessonTeacherSide.date = "2026-11-01";
+    lessonTeacherSide.time = "20:00";
+    lessonTeacherSide.status = "未开始";
+    lessonTeacherSide.networkAlertAt = "2026-11-01T11:30:00+08:00";
+    lessonTeacherSide.networkAlertSides = ["老师", "学员"];
+
+    const lessonStudentSide = after.lessons[1]!;
+    lessonStudentSide.studentId = student.id;
+    lessonStudentSide.teacherId = teacher.id;
+    lessonStudentSide.date = "2026-11-01";
+    lessonStudentSide.time = "21:00";
+    lessonStudentSide.status = "未开始";
+    lessonStudentSide.networkAlertAt = "2026-11-01T11:40:00+08:00";
+    lessonStudentSide.networkAlertSides = ["学员"];
+
+    const lessonAdvance = after.lessons[2]!;
+    lessonAdvance.studentId = student.id;
+    lessonAdvance.teacherId = teacher.id;
+    lessonAdvance.date = "2026-11-05";
+    lessonAdvance.time = "20:00";
+    lessonAdvance.status = "未开始";
+
+    after.leaves.push(
+      {
+        id: "lv-urgent-1",
+        teacherId: teacher.id,
+        mode: "lessons",
+        lessonIds: [lessonTeacherSide.id],
+        start: "2026-11-01T20:00:00",
+        end: "2026-11-01T20:25:00",
+        reason: "突发情况",
+        status: "已通过",
+        source: "teacher",
+        submittedAt: "2026-11-01T10:00:00+08:00",
+      },
+      {
+        id: "lv-advance-1",
+        teacherId: teacher.id,
+        mode: "lessons",
+        lessonIds: [lessonAdvance.id],
+        start: "2026-11-05T20:00:00",
+        end: "2026-11-05T20:25:00",
+        reason: "提前请假",
+        status: "已通过",
+        source: "teacher",
+        submittedAt: "2026-11-01T10:00:00+08:00",
+      },
+    );
+
+    after.tasks.unshift(
+      {
+        id: "t-leave-urgent",
+        studentId: student.id,
+        teacherId: teacher.id,
+        title: "通知学员老师临时请假",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "2026-11-01",
+        note: "老师 24h 内请假",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        createdAt: "2026-11-01T10:15:00+08:00",
+        sourceType: "teacher",
+        sourceId: "leave:lv-urgent-1",
+        lessonIds: [lessonTeacherSide.id],
+      },
+      {
+        id: "t-leave-advance",
+        studentId: student.id,
+        teacherId: teacher.id,
+        title: "通知学员老师请假",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "2026-11-05",
+        note: "老师提前请假",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        createdAt: "2026-11-01T10:15:00+08:00",
+        sourceType: "teacher",
+        sourceId: "leave:lv-advance-1",
+        lessonIds: [lessonAdvance.id],
+      },
+      {
+        id: "t-risk-cancel",
+        studentId: student.id,
+        title: `学员请假频繁预警：${student.name}`,
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "",
+        note: "近 14 天学员原因取消 4 次",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        createdAt: "2026-11-01T11:00:00+08:00",
+        sourceType: "risk",
+        sourceId: `student-risk:cancel:${student.id}:x1`,
+        lessonIds: [lessonAdvance.id],
+      },
+      {
+        id: "t-risk-absence",
+        studentId: student.id,
+        title: `学员缺席频繁高危：${student.name}`,
+        owner: "Rita",
+        ownerAccountId: "u2",
+        dueDate: "",
+        note: "近 14 天学员缺席 3 次",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+        createdAt: "2026-11-01T11:05:00+08:00",
+        sourceType: "risk",
+        sourceId: `student-risk:absence:${student.id}:x2`,
+        lessonIds: [lessonAdvance.id],
+      },
+    );
+
+    const detected = detectFeishuNotificationEvents(before, after, Date.parse("2026-11-01T12:00:00+08:00"));
+
+    const urgentLeave = detected.find((e) => e.sourceKey === "t-leave-urgent")!;
+    expect(urgentLeave.eventType).toBe("teacher_leave");
+    expect(urgentLeave.severity).toBe("danger");
+    expect(urgentLeave.categoryLabel).toBe("24h内临时请假");
+    expect(urgentLeave.actionPath).toBe("/todos?kind=teacher_leave_urgent");
+
+    const advanceLeave = detected.find((e) => e.sourceKey === "t-leave-advance")!;
+    expect(advanceLeave.eventType).toBe("teacher_leave");
+    expect(advanceLeave.severity).toBe("info");
+    expect(advanceLeave.categoryLabel).toBe("老师请假");
+    expect(advanceLeave.actionPath).toBe("/todos?kind=teacher_leave_advance");
+
+    const netBoth = detected.find((e) => e.eventType === "in_class_network" && e.sourceKey === lessonTeacherSide.id)!;
+    expect(netBoth.severity).toBe("danger");
+    expect(netBoth.actionPath).toBe(`/lessons?lesson=${encodeURIComponent(lessonTeacherSide.id)}&detailTab=network`);
+    expect(netBoth.recipientAccountIds).toEqual(expect.arrayContaining(["u2", "u4"]));
+
+    const netStudent = detected.find((e) => e.eventType === "in_class_network" && e.sourceKey === lessonStudentSide.id)!;
+    expect(netStudent.recipientAccountIds).toContain("u2");
+    expect(netStudent.recipientAccountIds).not.toContain("u4");
+
+    const riskCancel = detected.find((e) => e.eventType === "student_frequent_cancel")!;
+    expect(riskCancel.severity).toBe("warning");
+    expect(riskCancel.categoryLabel).toBe("请假频繁");
+    expect(riskCancel.recipientAccountIds).toContain("u2");
+
+    const riskAbsence = detected.find((e) => e.eventType === "student_frequent_absence")!;
+    expect(riskAbsence.severity).toBe("danger");
+    expect(riskAbsence.categoryLabel).toBe("缺席频繁");
+    expect(riskAbsence.recipientAccountIds).toContain("u2");
+  });
+});

@@ -1,0 +1,171 @@
+.screenshot-uploader {
+  display: grid;
+  gap: 8px;
+}
+
+.screenshot-dropzone {
+  box-sizing: border-box;
+  width: calc(50% - 8px);
+  min-width: 240px;
+  max-width: 100%;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 12px 14px;
+  border: 1px dashed var(--ct-gray-300);
+  border-radius: 10px;
+  background: var(--ct-gray-50);
+  color: var(--ct-gray-500);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+  overflow: hidden;
+}
+
+.screenshot-dropzone:hover,
+.screenshot-uploader.is-dragging .screenshot-dropzone,
+.screenshot-upload-tile:hover,
+.screenshot-uploader.is-dragging .screenshot-upload-tile {
+  border-color: var(--ct-brand-500);
+  background: var(--ct-brand-50);
+  color: var(--ct-brand-700);
+}
+
+.screenshot-dropzone:focus-within,
+.screenshot-upload-tile:focus-within {
+  outline: 2px solid var(--ct-brand-500);
+  outline-offset: 2px;
+}
+
+.screenshot-dropzone-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.screenshot-dropzone-main > svg {
+  flex-shrink: 0;
+}
+
+.screenshot-dropzone-text {
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--ct-gray-500);
+  min-width: 0;
+}
+
+.screenshot-dropzone:hover .screenshot-dropzone-text,
+.screenshot-uploader.is-dragging .screenshot-dropzone-text {
+  color: var(--ct-brand-700);
+}
+
+.screenshot-dropzone input,
+.screenshot-upload-tile input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.screenshot-grid {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.screenshot-card {
+  position: relative;
+  width: 120px;
+}
+
+.screenshot-thumb-btn {
+  display: block;
+  width: 120px;
+  height: 88px;
+  padding: 0;
+  border: 1px solid var(--ct-gray-200);
+  border-radius: 8px;
+  background: var(--ct-gray-50);
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.screenshot-thumb-btn img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.screenshot-card small {
+  display: block;
+  max-width: 120px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--ct-gray-500);
+  margin-top: 4px;
+}
+
+.screenshot-remove-btn {
+  position: absolute;
+  right: -6px;
+  top: -6px;
+  display: flex;
+  padding: 4px;
+  border: 1px solid var(--ct-gray-200);
+  border-radius: 50%;
+  background: var(--ct-white);
+  color: var(--ct-gray-700);
+  cursor: pointer;
+}
+
+.screenshot-remove-btn:hover {
+  background: var(--ct-gray-100);
+}
+
+.screenshot-upload-tile {
+  position: relative;
+  display: flex;
+  width: 120px;
+  height: 88px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px dashed var(--ct-gray-300);
+  border-radius: 8px;
+  background: var(--ct-gray-50);
+  color: var(--ct-gray-600);
+  cursor: pointer;
+  font-size: 12px;
+  overflow: hidden;
+}
+
+.screenshot-upload-tile small {
+  font-size: 11px;
+  color: var(--ct-gray-400);
+}
+
+.screenshot-limit-note {
+  font-size: 12px;
+  color: var(--ct-gray-500);
+}
+
+.screenshot-uploader.is-disabled .screenshot-dropzone,
+.screenshot-uploader.is-disabled .screenshot-upload-tile {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.screenshot-preview-image {
+  display: block;
+  width: 100%;
+  max-height: 70vh;
+  object-fit: contain;
+}

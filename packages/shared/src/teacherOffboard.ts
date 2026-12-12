@@ -11,7 +11,6 @@ import {
   type Teacher,
   type TeacherMessage,
 } from "./model";
-import { studentInScope } from "./organization";
 
 export type ScheduleProgressLookup = (
   data: DemoState,
@@ -71,26 +70,21 @@ export function canTeacherBeScheduled(
 }
 
 export function canNotifyOffboardStudent(
-  state: DemoState,
+  _state: DemoState,
   account:
     | Pick<Account, "id" | "name" | "roleId" | "scope" | "team" | "group">
     | undefined,
-  student: Pick<
+  _student: Pick<
     Student,
     "owner" | "ownerAccountId" | "project" | "channel" | "roster"
   >,
 ) {
   if (!account) return false;
-  if (account.roleId === "admin") return true;
-  if (account.roleId === "ops_lead") {
-    return studentInScope(state, student, account.scope, account as Account);
-  }
-  if (account.roleId === "ops") {
-    if (student.ownerAccountId) return student.ownerAccountId === account.id;
-    if (student.owner) return student.owner === account.name;
-    return studentInScope(state, student, account.scope, account as Account);
-  }
-  return false;
+  return (
+    account.roleId === "admin" ||
+    account.roleId === "ops" ||
+    account.roleId === "ops_lead"
+  );
 }
 
 export function pushOffboardTeacherMessage(

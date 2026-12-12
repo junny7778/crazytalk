@@ -2,7 +2,7 @@ import { ScheduleTeacherPicker } from "./ScheduleTeacherPicker";
 import { operationsNow } from "@crazytalk/shared";
 import { teacherSchedulingAccountIssue } from "@crazytalk/shared";
 import { TeacherSchedulingAccountNotice } from "./SchedulingAccountNotice";
-import { materialMatchIssue, studentMaterials } from "@crazytalk/shared";
+import { materialMatchIssue, studentMaterials, teacherTeamMatchIssue } from "@crazytalk/shared";
 import { StudentLessonDrawer } from "../StudentLessonDrawer";
 import ClassInOperationFeedback from "../ClassInOperationFeedback";
 import ClassInBookingPreview from "./ClassInBookingPreview";
@@ -75,7 +75,10 @@ export function FixedPlanCalendar({
   const rowKey = (r: { date: string; time: string }) => `${r.date}/${r.time}`;
   const teachers = data.teachers.filter(
     (t) =>
-      materials.some(c => t.materialIds?.includes(c.id)) && t.status === "在职" && !t.offboarding,
+      materials.some(c => t.materialIds?.includes(c.id)) &&
+      t.status === "在职" &&
+      !t.offboarding &&
+      (!student || !teacherTeamMatchIssue(data, student, t)),
   );
   const dragged = rows.find((r) => rowKey(r) === dragging && !r.lessonId);
   function targetTeachers(date: string, time: string, source?: Row) {
@@ -148,6 +151,11 @@ export function FixedPlanCalendar({
   function issues(r: Row, teacherChoice?: string) {
     const id = teacherChoice ?? r.teacherId;
     if (!id) return ["待安排老师"];
+    const chosen = data.teachers.find((t) => t.id === id);
+    if (chosen && student) {
+      const teamIssue = teacherTeamMatchIssue(data, student, chosen);
+      if (teamIssue) return [teamIssue];
+    }
     if (!teachers.some((t) => t.id === id)) return ["老师不符合授课要求"];
     const materialIssue = materialMatchIssue(data, student!, teachers.find(t => t.id === id)!, r.material || materials[0]?.name || "");
     if (materialIssue) return [materialIssue];

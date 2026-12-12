@@ -125,10 +125,10 @@ it("shows one itemized half-month statement from payroll and SO reconciliation",
   expect(
     detail.getByRole("link", { name: "查看上课记录" }).getAttribute("href"),
   ).toBe("/lessons?lesson=classin-lesson");
-  expect(detail.getByLabelText("老师应结").textContent).toBe("₱180");
+  expect(detail.getByLabelText("老师应结").textContent).toBe("180");
   expect(detail.getAllByRole("table")).toHaveLength(1);
   expect(detail.getAllByText("完课底薪")).toHaveLength(1);
-  showColumns(detail, "计算说明");
+  showColumns(detail, "说明");
   fireEvent.click(detail.getByRole("button", { name: "人工调整" }));
   const editor = within(screen.getByRole("dialog", { name: "人工调整" }));
   fireEvent.change(editor.getByLabelText(/调整金额/), {
@@ -139,14 +139,14 @@ it("shows one itemized half-month statement from payroll and SO reconciliation",
   });
   fireEvent.click(editor.getByRole("button", { name: "添加调整" }));
   expect(await detail.findByText(/人工补发专项/)).toBeTruthy();
-  expect(detail.getByLabelText("老师应结").textContent).toBe("₱480");
+  expect(detail.getByLabelText("老师应结").textContent).toBe("480");
   fireEvent.click(detail.getByRole("link", { name: "返回薪资列表" }));
   fireEvent.click(screen.getByRole("tab", { name: "SO 汇总" }));
   fireEvent.click(screen.getByRole("button", { name: "查看老师明细" }));
   fireEvent.click(screen.getByRole("link", { name: "查看工资单" }));
   detail = statementDetail();
-  showColumns(detail, "计算说明");
-  expect(detail.getByLabelText("老师应结").textContent).toBe("₱480");
+  showColumns(detail, "说明");
+  expect(detail.getByLabelText("老师应结").textContent).toBe("480");
   expect(detail.getByText(/人工补发专项/)).toBeTruthy();
 });
 
@@ -209,9 +209,112 @@ it("exports every matching teacher across pages and includes paid statements in 
     within(screen.getByText("外教 0").closest("tr")!).getByText("+10"),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "导出数据" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /导出全部薪资明细/ }));
+  const detailCsvName = context.exportCsv.mock.lastCall![0] as string;
   const csv = context.exportCsv.mock.lastCall![1] as (string | number)[][];
+  expect(detailCsvName).toBe("2026-10-2 薪资明细");
+  expect(csv[0]).toEqual([
+    "结算周期",
+    "老师",
+    "计薪方式",
+    "所属 SO",
+    "确认状态",
+    "发薪时间",
+    "货币单位",
+    "计薪日期",
+    "上课时间",
+    "学员",
+    "流水类型",
+    "计薪项目",
+    "计薪数量",
+    "老师单价",
+    "SO 单价",
+    "计薪比例",
+    "老师金额",
+    "SO 金额",
+    "说明",
+    "明细状态",
+  ]);
   expect(csv.slice(1)).toHaveLength(26);
-  expect(csv.at(-1)?.slice(1, 5)).toEqual(["外教 25", "NP", "A", "已确认"]);
+  expect(csv.at(-1)?.slice(0, 8)).toEqual([
+    "2026/10/16 – 2026/10/31",
+    "外教 25",
+    "NP",
+    "A",
+    "已确认",
+    "次月 5–7 日",
+    "PHP",
+    "2026-10-20",
+  ]);
+  expect(csv.at(-1)?.slice(10, 19)).toEqual([
+    "人工调整",
+    "人工加款",
+    "",
+    "",
+    "",
+    "",
+    10,
+    0,
+    "人工补发 · 教务",
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "导出数据" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /导出老师薪资汇总/ }));
+  expect(context.exportCsv.mock.lastCall![0]).toBe("2026-10-2 老师薪资汇总");
+  const teacherSummaryCsv = context.exportCsv.mock.lastCall![1] as (string | number)[][];
+  expect(teacherSummaryCsv[0]).toEqual([
+    "结算周期",
+    "发薪时间",
+    "老师",
+    "计薪方式",
+    "所属 SO",
+    "确认状态",
+    "货币单位",
+    "底薪",
+    "奖金",
+    "扣款",
+    "人工调整",
+    "老师应结",
+    "SO 应结",
+    "应发总额",
+    "待核实项数",
+  ]);
+  expect(teacherSummaryCsv.slice(1)).toHaveLength(26);
+  expect(teacherSummaryCsv[1]).toEqual([
+    "2026/10/16 – 2026/10/31",
+    "次月 5–7 日",
+    "外教 0",
+    "NP",
+    "A",
+    "已确认",
+    "PHP",
+    0,
+    0,
+    0,
+    10,
+    10,
+    0,
+    10,
+    0,
+  ]);
+
+  fireEvent.click(screen.getByRole("button", { name: "导出数据" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /导出 SO 结算汇总/ }));
+  expect(context.exportCsv.mock.lastCall![0]).toBe("2026-10-2 SO 结算汇总");
+  const officeSummaryCsv = context.exportCsv.mock.lastCall![1] as (string | number)[][];
+  expect(officeSummaryCsv.slice(1)).toHaveLength(1);
+  expect(officeSummaryCsv[1]).toEqual([
+    "2026/10/16 – 2026/10/31",
+    "次月 5–7 日",
+    "A",
+    "PHP",
+    26,
+    260,
+    0,
+    260,
+    0,
+    "已确认 26/26",
+  ]);
   fireEvent.click(screen.getByLabelText("确认状态"));
   fireEvent.click(screen.getByRole("option", { name: "全部确认状态" }));
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
@@ -255,7 +358,7 @@ it("薪资权限组登记导出权限，只有查看权限的账号可以查看�
   fireEvent.click(screen.getAllByRole("link", { name: "查看工资单" })[0]);
   const detail = statementDetail();
   expect(detail.getByRole("table", { name: "薪资明细" })).toBeTruthy();
-  for (const name of ["人工调整", "确认薪资", "标记已发放", "记录处理结果"]) {
+  for (const name of ["导出工资单", "人工调整", "确认薪资", "标记已发放", "记录处理结果"]) {
     expect(detail.queryByRole("button", { name })).toBeNull();
   }
 });
@@ -293,7 +396,7 @@ it("keeps an offboarded OP teacher's fixed pay visible up to the cutoff with no 
   fireEvent.click(within(row).getByRole("link", { name: "查看工资单" }));
   expect(
     statementDetail().getByLabelText("老师应结").textContent,
-  ).toBe("₱180");
+  ).toBe("180");
   expect(
     statementDetail().getByText("2026-10-19"),
   ).toBeTruthy();
@@ -408,8 +511,8 @@ function statementFixture() {
   return { data, teacher, lesson };
 }
 
-it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程", () => {
-  const { data, lesson } = statementFixture();
+it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程并支持多选筛选", () => {
+  const { data, teacher, lesson } = statementFixture();
   data.officePayRates = {};
   data.lessons.push({
     ...lesson,
@@ -417,7 +520,16 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程"
     date: "2026-10-15",
   });
   const detail = openLessonStatement(data);
-  expect(detail.getByText(/ · NP · 老师单价 ₱180\/课时 · SO 单价 单价待设置| · NP · 老师单价 ₱180\/课时 · SO 单价待设置 · PHP$/)).toBeTruthy();
+  expect(detail.getByText("金额单位：菲律宾比索（PHP / ₱）")).toBeTruthy();
+  const meta = within(detail.getByRole("region", { name: "工资单基本信息" }));
+  expect(meta.getByText("2026/10/16 – 2026/10/31")).toBeTruthy();
+  expect(meta.getByText("次月 5–7 日")).toBeTruthy();
+  expect(meta.getByText(teacher.so)).toBeTruthy();
+  expect(meta.getByText("NP")).toBeTruthy();
+  expect(meta.getByText("按课计薪")).toBeTruthy();
+  expect(meta.getByText("180")).toBeTruthy();
+  expect(meta.getByText("待设置")).toBeTruthy();
+  expect(detail.queryByText(/金额单位.*₱.*180/)).toBeNull();
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   expect(detail.getAllByRole("table")).toHaveLength(1);
   expect(
@@ -426,6 +538,7 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程"
     "计薪日期",
     "上课时间",
     "学员",
+    "流水类型",
     "计薪项目",
     "计薪数量",
     "老师单价",
@@ -433,8 +546,7 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程"
     "计薪比例",
     "老师金额",
     "SO 金额",
-    "计算说明",
-    "来源",
+    "说明",
     "明细状态",
     "操作",
   ]);
@@ -450,27 +562,56 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程"
   fireEvent.click(review.getByRole("button", { name: "关闭" }));
   const payCells = pay.getAllByRole("cell").map((cell) => cell.textContent);
   expect(payCells).toEqual([
-    lesson.date, lesson.time, data.students[0].name, "完课底薪", "1 课时",
-    "₱180", "—", "100%", "+₱180", "—", "1 课时 × 老师 ₱180 / SO 单价待设置 × 100%",
-    "上课记录", "待核实", "核实",
+    lesson.date, lesson.time, data.students[0].name, "底薪", "完课底薪", "1 课时",
+    "180", "—", "100%", "+180", "—", "正常完课，SO 单价待设置",
+    "待核实", "核实",
   ]);
   expect(detail.getByLabelText("SO 已计算小计").textContent).toBe("待核");
   const fine = within(table.getByText("迟到或早退扣款").closest("tr")!);
-  expect(fine.getAllByText(/3 分钟/).length).toBeGreaterThanOrEqual(1);
-  expect(fine.getByText("-₱6")).toBeTruthy();
-  expect(fine.getByText("₱0")).toBeTruthy();
+  expect(fine.getByText("迟到 3 分钟，按分钟扣款")).toBeTruthy();
+  expect(fine.getByText("-6")).toBeTruthy();
+  expect(fine.getByText("0")).toBeTruthy();
   expect(fine.getByText("已计算")).toBeTruthy();
   expect(
     fine.getByRole("link", { name: "查看上课记录" }).getAttribute("href"),
   ).toBe("/lessons?lesson=" + lesson.id);
+  expect(
+    detail.getByRole("link", { name: "查看当期上课记录" }).getAttribute("href"),
+  ).toBe(
+    "/lessons?" +
+      new URLSearchParams({
+        q: teacher.name,
+        from: "2026-10-16",
+        to: "2026-10-31",
+      }).toString(),
+  );
+  fireEvent.click(detail.getByRole("button", { name: "显示列" }));
+  expect(detail.queryByRole("checkbox", { name: "来源" })).toBeNull();
+  expect(detail.getByRole("checkbox", { name: "流水类型" })).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "显示列" }));
+
   fireEvent.click(detail.getByRole("combobox", { name: "明细状态" }));
   fireEvent.click(screen.getByRole("option", { name: "已计算" }));
   expect(table.queryByText("完课底薪")).toBeNull();
-  expect(table.getByText("-₱6")).toBeTruthy();
-  fireEvent.click(detail.getByRole("combobox", { name: "明细状态" }));
+  expect(table.getByText("-6")).toBeTruthy();
   fireEvent.click(screen.getByRole("option", { name: "待核实" }));
-  expect(table.getByText("+₱180")).toBeTruthy();
+  expect(table.getByText("+180")).toBeTruthy();
+  expect(table.getByText("-6")).toBeTruthy();
+  fireEvent.click(screen.getByRole("option", { name: "已计算" }));
+  expect(table.getByText("+180")).toBeTruthy();
   expect(table.queryByText("迟到或早退扣款")).toBeNull();
+  fireEvent.click(detail.getByRole("button", { name: "重置筛选" }));
+  expect(table.getByText("完课底薪")).toBeTruthy();
+  expect(table.getByText("迟到或早退扣款")).toBeTruthy();
+
+  fireEvent.click(detail.getByRole("combobox", { name: "流水类型" }));
+  fireEvent.click(screen.getByRole("option", { name: "扣款" }));
+  expect(table.queryByText("完课底薪")).toBeNull();
+  expect(table.getByText("迟到或早退扣款")).toBeTruthy();
+  fireEvent.click(screen.getByRole("option", { name: "底薪" }));
+  expect(table.getByText("完课底薪")).toBeTruthy();
+  expect(table.getByText("迟到或早退扣款")).toBeTruthy();
+  expect(detail.getByText(/已筛 2 项 · 老师 \+174 \/ SO 0/)).toBeTruthy();
 });
 
 it("没有上课记录且只有配置待核时，同表显示待核依据和待核合计", () => {
@@ -480,12 +621,13 @@ it("没有上课记录且只有配置待核时，同表显示待核依据和待�
   data.lessons = [];
   const detail = openLessonStatement(data);
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
-  expect(detail.getByText("本期没有可查看的上课记录。")).toBeTruthy();
+  expect(detail.queryByText("本期没有可查看的上课记录。")).toBeNull();
   expect(detail.getByLabelText("老师已计算小计").textContent).toBe("待核");
   for (const title of ["未设置计薪方式", "未设置 SO 单价"]) {
     const config = within(table.getByText(title).closest("tr")!);
     const cells = config.getAllByRole("cell").map((cell) => cell.textContent);
-    expect(cells[3]).toBe(title);
+    expect(cells[3]).toBe("基础配置");
+    expect(cells[4]).toBe(title);
     expect(cells.at(-2)).toBe("待核实");
     expect(cells.at(-1)).toBe("核实");
   }
@@ -498,7 +640,7 @@ it("没有上课记录且只有配置待核时，同表显示待核依据和待�
   ).toBe("/teachers/" + teacher.id + "?edit=payMode");
 });
 
-it("薪资明细超过一页时按状态筛选并回到第一页", () => {
+it("薪资明细超过一页时按状态筛选并回到第一页，且不重复显示计数链接", () => {
   const { data, teacher } = statementFixture();
   data.lessons = [];
   data.officePayRates = {};
@@ -518,13 +660,13 @@ it("薪资明细超过一页时按状态筛选并回到第一页", () => {
   const detail = openLessonStatement(data);
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   const pagination = within(detail.getByRole("navigation", { name: "列表分页" }));
-  fireEvent.click(detail.getByRole("button", { name: "全部流水（按日期）" }));
   expect(table.getAllByRole("row")).toHaveLength(26);
   fireEvent.click(pagination.getByRole("button", { name: "下一页" }));
   expect(pagination.getByRole("button", { name: "第 2 页" }).getAttribute("aria-current")).toBe("page");
   expect(table.getAllByRole("row")).toHaveLength(3);
   const filters = within(detail.getByRole("group", { name: "薪资明细筛选" }));
-  fireEvent.click(filters.getByRole("button", { name: "待核实 1 项" }));
+  expect(filters.queryByRole("button", { name: "待核实 1 项" })).toBeNull();
+  fireEvent.click(detail.getByRole("button", { name: "仅看待核实" }));
   expect(detail.getByRole("combobox", { name: "明细状态" }).textContent).toBe("待核实");
   expect(pagination.getByRole("button", { name: "第 1 页" }).getAttribute("aria-current")).toBe("page");
   expect(table.getAllByRole("row")).toHaveLength(2);
@@ -532,29 +674,70 @@ it("薪资明细超过一页时按状态筛选并回到第一页", () => {
   expect(table.queryByText(/专项调整/)).toBeNull();
 });
 
-it("同一固定时段的两节正常课各自可见，时段底薪只计一次", () => {
+it("OP 固定时段直接展示时段与排课学员，不生成不单独计薪或 0 元取消课行", () => {
   const { data, teacher, lesson } = statementFixture();
   teacher.payMode = "OP";
   teacher.availabilityFrom = "2026-10-19";
   teacher.payrollEndDate = "2026-10-19";
-  teacher.availability = [{ day: 1, start: "09:00", end: "10:00" }];
-  data.lessons = ["09:00", "09:30"].map((time) => ({
-    ...lesson,
-    id: time,
-    time,
-    attendance: "正常",
-    incident: undefined,
-    teacherAttendance: ["正常"],
-    studentAttendance: ["正常"],
-  }));
+  teacher.availability = [
+    { day: 1, start: "09:00", end: "10:00" },
+    { day: 1, start: "10:00", end: "10:30" },
+  ];
+  data.lessons = [
+    {
+      ...lesson,
+      id: "09:00",
+      time: "09:00",
+      studentId: data.students[0].id,
+      attendance: "正常",
+      incident: undefined,
+      teacherAttendance: ["正常"],
+      studentAttendance: ["正常"],
+    },
+    {
+      ...lesson,
+      id: "09:30",
+      time: "09:30",
+      studentId: data.students[1].id,
+      attendance: "正常",
+      incident: undefined,
+      teacherAttendance: ["正常"],
+      studentAttendance: ["正常"],
+    },
+    {
+      ...lesson,
+      id: "10:00-cancelled",
+      time: "10:00",
+      studentId: data.students[2].id,
+      status: "已取消",
+      attendance: "无数据",
+      cancellation: {
+        responsibility: "学员",
+        kind: "学员请假",
+        at: "2026-10-18T10:00:00+08:00",
+        waived: false,
+      },
+      incident: undefined,
+    },
+  ];
   const detail = openLessonStatement(data);
-  expect(detail.getByText(/ · OP · 老师单价 ₱180\/课时 · SO 单价 ₱60\/课时 · PHP$/)).toBeTruthy();
+  const meta = within(detail.getByRole("region", { name: "工资单基本信息" }));
+  expect(meta.getByText("OP")).toBeTruthy();
+  expect(meta.getByText("固定时段")).toBeTruthy();
+  expect(meta.getByText("180")).toBeTruthy();
+  expect(meta.getByText("60")).toBeTruthy();
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
-  showColumns(detail, "计算说明");
-  expect(table.getByText("固定时段底薪")).toBeTruthy();
-  expect(table.getAllByText("底薪按固定时段单列")).toHaveLength(2);
-  expect(table.getAllByText("+₱360")).toHaveLength(1);
-  expect(detail.getByLabelText("老师应结").textContent).toBe("₱360");
+  expect(table.queryByText("底薪按固定时段单列")).toBeNull();
+  expect(table.queryByText("不单独计薪")).toBeNull();
+  expect(table.queryByText("本节无计薪项目")).toBeNull();
+  const slotOne = within(table.getByRole("cell", { name: "09:00–10:00" }).closest("tr")!);
+  expect(slotOne.getByText("固定时段底薪")).toBeTruthy();
+  expect(slotOne.getByText(`${data.students[0].name}、${data.students[1].name}`)).toBeTruthy();
+  expect(slotOne.getByText("按每周固定课表保障时段计发")).toBeTruthy();
+  expect(slotOne.getByText("+360")).toBeTruthy();
+  const slotTwo = within(table.getByRole("cell", { name: "10:00–10:30" }).closest("tr")!);
+  expect(slotTwo.getByRole("cell", { name: "—" })).toBeTruthy();
+  expect(detail.getByLabelText("老师应结").textContent).toBe("540");
 });
 
 it("已确认工资单按冻结课酬显示，后改单价和新排课都不改动原金额", () => {
@@ -574,18 +757,19 @@ it("已确认工资单按冻结课酬显示，后改单价和新排课都不改�
   data.lessons.push({ ...lesson, id: "added-later", time: "15:00" });
   const detail = openLessonStatement(data);
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
-  expect(table.getByText("+₱180")).toBeTruthy();
-  expect(table.queryByText("+₱320")).toBeNull();
-  showColumns(detail, "老师单价", "SO 单价", "计薪比例", "计算说明");
+  expect(table.getByText("+180")).toBeTruthy();
+  expect(table.queryByText("+320")).toBeNull();
+  expect(table.queryByText("15:00")).toBeNull();
+  expect(table.queryByText("工资单无单节计薪记录")).toBeNull();
   const pay = within(table.getByText("完课底薪").closest("tr")!);
-  for (const value of ["₱180", "₱60", "100%"]) {
+  for (const value of ["180", "60", "100%"]) {
     expect(pay.getByRole("cell", { name: value })).toBeTruthy();
   }
-  expect(table.getByText("工资单无单节计薪记录")).toBeTruthy();
-  expect(detail.getByLabelText("老师应结").textContent).toBe("₱174");
+  expect(pay.getByText("正常完课，全额计薪")).toBeTruthy();
+  expect(detail.getByLabelText("老师应结").textContent).toBe("174");
 });
 
-it("未设置计薪方式的已完课同时显示已核定的扣款与待核课酬", () => {
+it("未设置计薪方式的已完课同时显示已核定的扣款与待核课酬，且不重复造配置行", () => {
   const { data, teacher, lesson } = statementFixture();
   teacher.payMode = undefined;
   data.lessons.push({
@@ -598,14 +782,14 @@ it("未设置计薪方式的已完课同时显示已核定的扣款与待核课�
     openLessonStatement(data).getByRole("table", { name: "薪资明细" }),
   );
   expect(
-    within(table.getByText("迟到或早退扣款").closest("tr")!).getByText("-₱6"),
+    within(table.getByText("迟到或早退扣款").closest("tr")!).getByText("-6"),
   ).toBeTruthy();
-  expect(table.getByText("课程结果待核")).toBeTruthy();
-  const coursePay = within(table.getAllByText("计薪方式待设置")[0].closest("tr")!);
+  expect(table.queryByText("计薪方式待设置")).toBeNull();
+  const coursePay = within(table.getByText("课程结果待核").closest("tr")!);
   expect(
     coursePay
       .getAllByRole("cell")
-      .slice(8, 10)
+      .slice(9, 11)
       .map((cell) => cell.textContent),
   ).toEqual(["—", "—"]);
   expect(coursePay.getByText("待核实")).toBeTruthy();
@@ -627,12 +811,85 @@ it("缺单价的老师缺席课程显示待核扣款", () => {
   const detail = openLessonStatement(data);
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   const fine = within(table.getByText("老师缺席扣款").closest("tr")!);
-  showColumns(detail, "计算说明");
-  expect(fine.getByText("课时费待核 × 3")).toBeTruthy();
-  expect(fine.getAllByRole("cell")[8].textContent).toBe("—");
+  expect(fine.getByText("3 倍")).toBeTruthy();
+  expect(fine.getByText("老师缺席，老师单价待核（按 3 倍课时费扣款）")).toBeTruthy();
+  expect(fine.getAllByRole("cell")[9].textContent).toBe("—");
   expect(fine.getByText("待核实")).toBeTruthy();
   expect(table.queryByText("本节无计薪项目")).toBeNull();
   expect(detail.queryByRole("button", { name: "记录处理结果" })).toBeNull();
+});
+
+it("悬停金额展示分两行计薪验算，OP 扣回行比例列显示扣回", async () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  try {
+    const { data, lesson } = statementFixture();
+    data.lessons = [
+      {
+        ...lesson,
+        attendance: "正常",
+        incident: undefined,
+        teacherAttendance: ["正常"],
+        studentAttendance: ["正常"],
+      },
+    ];
+    const detail = openLessonStatement(data);
+    const table = within(detail.getByRole("table", { name: "薪资明细" }));
+    const pay = within(table.getByText("完课底薪").closest("tr")!);
+    expect(pay.getByText("正常完课，全额计薪")).toBeTruthy();
+    const anchor = pay.getByText("+180").closest(".ct-tooltip-anchor")!;
+    fireEvent.mouseEnter(anchor);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("计薪验算");
+    expect(tooltip.textContent).toContain("老师：1 课时 × 180 × 100% = +180");
+    expect(tooltip.textContent).toContain("SO：1 课时 × 60 × 100% = +60");
+    fireEvent.mouseLeave(anchor);
+
+    cleanup();
+    const opData = createSeed();
+    const opTeacher = opData.teachers[0];
+    opTeacher.payMode = "OP";
+    opTeacher.rate = 180;
+    opTeacher.startDate = "2026-10-19";
+    opTeacher.availabilityFrom = "2026-10-19";
+    opTeacher.payrollEndDate = "2026-10-19";
+    opTeacher.availability = [{ day: 1, start: "09:00", end: "10:00" }];
+    opData.teachers = [opTeacher];
+    opData.officePayRates = { [opTeacher.so]: 60 };
+    opData.lessons = [
+      {
+        ...opData.lessons[0],
+        id: "op-absent",
+        teacherId: opTeacher.id,
+        date: "2026-10-19",
+        time: "09:00",
+        duration: 25,
+        status: "缺席",
+        attendance: "老师缺席",
+        teacherAttendance: ["缺席"],
+        studentAttendance: ["正常"],
+        incident: undefined,
+      },
+    ];
+    opData.feedback = [];
+    opData.actions = [];
+    opData.orders = [];
+    opData.credits = [];
+    const opDetail = openLessonStatement(opData);
+    const opTable = within(opDetail.getByRole("table", { name: "薪资明细" }));
+    const reversal = within(opTable.getByText("固定时段底薪冲减").closest("tr")!);
+    expect(reversal.getByText("扣回")).toBeTruthy();
+    expect(reversal.queryByText("-100%")).toBeNull();
+    expect(reversal.getByText("老师缺席，冲减对应底薪")).toBeTruthy();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("从待核的网络取消课酬打开处理表单", () => {
@@ -707,7 +964,7 @@ it("独立计薪方式列、分类核对分组、二次确认弹窗及 catalog �
 it.each([
   ["2026-10-30T23:59:59+08:00", "等待结果"],
   ["2026-10-31T00:00:00+08:00", "待核实"],
-])("未收到最终回传时，工资明细在 %s 标记%s", (at, expected) => {
+])("未收到最终回传时，工资单在 %s 表现为%s", (at, expected) => {
   const { data, lesson } = statementFixture();
   Object.assign(lesson, {
     status: "待确认", incident: undefined, deducted: false, attendance: "无数据",
@@ -717,16 +974,182 @@ it.each([
   try {
     const detail = openLessonStatement(data);
     const table = within(detail.getByRole("table", { name: "薪资明细" }));
-    const row = within(table.getByRole("cell", { name: lesson.time }).closest("tr")!);
-    expect(row.getByRole("cell", { name: expected })).toBeTruthy();
     if (expected === "等待结果") {
-      expect(row.queryByRole("button", { name: "核实" })).toBeNull();
-      expect(row.queryByText(/数据缺失/)).toBeNull();
+      expect(table.queryByText("等待最终考勤")).toBeNull();
+      expect(table.queryByText("等待结果")).toBeNull();
+      expect(table.queryByText(lesson.time)).toBeNull();
+      expect(
+        table.getByText("本期暂无已生成或待核实的薪资流水，未开始及等待考勤回传的课程将在完成后自动入账。"),
+      ).toBeTruthy();
+      expect(detail.getByText(/1 节等待考勤回传（完成后自动入账）/)).toBeTruthy();
+      expect(detail.queryByRole("button", { name: "仅看等待结果" })).toBeNull();
+      expect(
+        (detail.getByRole("button", { name: "确认薪资" }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      fireEvent.click(detail.getByRole("combobox", { name: "明细状态" }));
+      expect(screen.queryByRole("option", { name: "等待结果" })).toBeNull();
     } else {
+      const row = within(table.getByRole("cell", { name: lesson.time }).closest("tr")!);
+      expect(row.getByRole("cell", { name: "待核实" })).toBeTruthy();
       fireEvent.click(row.getByRole("button", { name: "核实" }));
       const review = within(screen.getByRole("dialog", { name: "核实薪资明细" }));
       expect(review.getAllByText(/数据缺失/).length).toBeGreaterThan(0);
     }
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("未开始和正在上课课程不进工资单明细表，顶部汇总等待数量并拦截确认", () => {
+  const { data, lesson } = statementFixture();
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-31T10:10:00+08:00"));
+  data.lessons = [
+    {
+      ...lesson,
+      id: "done",
+      date: "2026-10-31",
+      time: "09:00",
+      duration: 25,
+      status: "已完成",
+      attendance: "正常",
+      teacherAttendance: ["正常"],
+      studentAttendance: ["正常"],
+      classInAttendanceReceived: true,
+      incident: undefined,
+    },
+    {
+      ...lesson,
+      id: "ongoing",
+      date: "2026-10-31",
+      time: "10:00",
+      duration: 25,
+      status: "未开始",
+      attendance: "无数据",
+      classInAttendanceReceived: false,
+      incident: undefined,
+    },
+    {
+      ...lesson,
+      id: "upcoming",
+      date: "2026-10-31",
+      time: "20:00",
+      duration: 25,
+      status: "未开始",
+      attendance: "无数据",
+      classInAttendanceReceived: false,
+      incident: undefined,
+    },
+  ];
+  try {
+    const detail = openLessonStatement(data);
+    const table = within(detail.getByRole("table", { name: "薪资明细" }));
+    expect(table.getAllByRole("row")).toHaveLength(2);
+    expect(table.getByText("完课底薪")).toBeTruthy();
+    expect(table.queryByText("课程尚未开始")).toBeNull();
+    expect(table.queryByText("正在上课")).toBeNull();
+    expect(table.queryByText("等待结果")).toBeNull();
+    fireEvent.click(detail.getByRole("combobox", { name: "计薪项目" }));
+    expect(screen.queryByRole("option", { name: "课程尚未开始" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "正在上课" })).toBeNull();
+    expect(
+      detail.getByText(/有 1 节课程尚未开始、1 节课程正在上课（完成后自动入账）/),
+    ).toBeTruthy();
+    expect(detail.getByLabelText("老师已计算小计").textContent).toBe("180");
+    expect(
+      (detail.getByRole("button", { name: "确认薪资" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("OP 未来未结束固定时段不展示「固定时段尚未结束」占位行，顶部汇总并禁用确认", () => {
+  const { data, teacher } = statementFixture();
+  teacher.payMode = "OP";
+  teacher.availabilityFrom = "2026-10-19";
+  teacher.payrollEndDate = "2026-10-19";
+  teacher.availability = [{ day: 1, start: "09:00", end: "10:00" }];
+  data.lessons = [];
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-18T10:00:00+08:00"));
+  try {
+    const detail = openLessonStatement(data);
+    const table = within(detail.getByRole("table", { name: "薪资明细" }));
+    expect(table.getByText("固定时段底薪")).toBeTruthy();
+    expect(table.queryByText("固定时段尚未结束")).toBeNull();
+    expect(table.queryByText("等待结果")).toBeNull();
+    expect(detail.getByText(/1 个固定时段尚未结束（完成后自动入账）/)).toBeTruthy();
+    expect(
+      (detail.getByRole("button", { name: "确认薪资" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("工资单详情页支持在待确认与已确认状态导出单人完整明细 CSV，且排除等待项与旧混淆算式", () => {
+  const { data, teacher, lesson } = statementFixture();
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-31T18:00:00+08:00"));
+  data.lessons = [
+    lesson,
+    {
+      ...lesson,
+      id: "upcoming-wait",
+      date: "2026-10-31",
+      time: "20:00",
+      duration: 25,
+      status: "未开始",
+      attendance: "无数据",
+      classInAttendanceReceived: false,
+      incident: undefined,
+    },
+  ];
+  try {
+    context.exportCsv.mockClear();
+    const detail = openLessonStatement(data);
+    fireEvent.click(detail.getByRole("button", { name: "导出工资单" }));
+    expect(context.exportCsv.mock.lastCall![0]).toBe(`2026-10-2 ${teacher.name} 工资单`);
+    const rows = context.exportCsv.mock.lastCall![1] as (string | number)[][];
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveLength(20);
+    expect(rows[1].slice(0, 7)).toEqual([
+      "2026/10/16 – 2026/10/31",
+      teacher.name,
+      "NP",
+      teacher.so,
+      "待确认",
+      "次月 5–7 日",
+      "PHP",
+    ]);
+    expect(rows[1][11]).toBe("迟到或早退扣款");
+    expect(rows[1][16]).toBe(-6);
+    expect(rows[2][11]).toBe("完课底薪");
+    expect(rows[2][13]).toBe(180);
+    expect(rows[2][14]).toBe(60);
+    expect(rows[2][15]).toBe("100%");
+    expect(rows[2][16]).toBe(180);
+    expect(rows[2][17]).toBe(60);
+    expect(String(rows[2][18])).not.toContain("/ SO");
+    expect(JSON.stringify(rows)).not.toContain("课程尚未开始");
+
+    // Also verify confirmed statement exports cleanly
+    cleanup();
+    const confirmedData = structuredClone(data);
+    confirmedData.lessons = [lesson];
+    confirmedData.halfMonthPayroll = [
+      {
+        teacherId: teacher.id,
+        period: "2026-10-2",
+        status: "已确认",
+        adjustments: [],
+        snapshot: halfMonthStatement(confirmedData, teacher, "2026-10-2", Date.parse("2026-10-31T18:00:00+08:00")),
+      },
+    ];
+    context.exportCsv.mockClear();
+    const confirmedDetail = openLessonStatement(confirmedData);
+    fireEvent.click(confirmedDetail.getByRole("button", { name: "导出工资单" }));
+    const confirmedRows = context.exportCsv.mock.lastCall![1] as (string | number)[][];
+    expect(confirmedRows).toHaveLength(3);
+    expect(confirmedRows[1][4]).toBe("已确认");
   } finally {
     now.mockRestore();
   }

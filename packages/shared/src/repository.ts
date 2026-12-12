@@ -11,10 +11,11 @@ import {
   migrateTeacherTeams,
   migrateProjectChannels,
   migrateTmTeacherAccountPermission,
+  migratePayrollExportPermissions,
 } from "./organization";
 import { finalizeDemoLessonHistory } from "./rosterActivity";
 import { withDemoSchedulingSamples } from "./demoSchedulingSamples";
-import { withDemoPayrollSamples, withErikaSamples } from "./demoPayrollSamples";
+import { withDemoPayrollSamples, withErikaSamples, withTeacherDemoPayslip } from "./demoPayrollSamples";
 import LZString from "lz-string";
 import { autoSettleLessons } from "./autoLessonSettlement";
 import { scanMissingCheckInAlerts } from "./checkIn";
@@ -164,6 +165,7 @@ function read(): DemoState {
           const teamsUpdated = assignSampleTeams(memory);
           upgraded ||= teamsUpdated;
           upgraded = migrateTmTeacherAccountPermission(memory) || upgraded;
+          upgraded = migratePayrollExportPermissions(memory) || upgraded;
           const teacherTeamsUpdated = migrateTeacherTeams(memory);
           upgraded ||= teacherTeamsUpdated;
           const conflictsCleaned = migrateDemoLessonConflicts(memory);
@@ -498,7 +500,7 @@ function buildStandardDemo(base: DemoState) {
   const result = finalizeDemoLessonHistory(withDemoPayrollSamples(data));
   (result.importedBatches ??= []).push(standardDemoBatch);
   applyTeacherRichSamples(result);
-  return result;
+  return withTeacherDemoPayslip(result);
 }
 
 export const demoRepository = {
@@ -513,7 +515,15 @@ export const demoRepository = {
     if (applyTeacherRichSamples(current)) {
       changed = true;
     }
+    const withCarolPayslip = withTeacherDemoPayslip(current);
+    if (withCarolPayslip !== current) {
+      current = withCarolPayslip;
+      changed = true;
+    }
     if (stripSeededReportTextFields(current)) {
+      changed = true;
+    }
+    if (migratePayrollExportPermissions(current)) {
       changed = true;
     }
     if (changed) save(current);
@@ -531,7 +541,7 @@ export const demoRepository = {
         const absent = tags ? tags.includes("缺席") : l.attendance === person + "缺席";
         if (!absent) continue;
         const start = Date.parse(l.date + "T" + l.time + ":00+08:00");
-        if (now < start || now >= start + l.duration * 60_000) continue;
+        if (now < start + 60_000 || now >= start + l.duration * 60_000) continue;
         if (l.attendanceMessages?.[person] || l.status === "已完成" || l.status === "缺席") continue;
         updated = transition(updated, {
           type: "lesson.attendance", id: l.id, person,

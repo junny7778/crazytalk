@@ -39,7 +39,7 @@ describe("2026-11-26 迭代需求专项测试（shared）", () => {
     data = transition(data, { type: "catalog.save", entry: channel }).data;
     data = transition(data, { type: "catalog.save", entry: project }).data;
     const savedProject = data.catalog.find((c) => c.id === project.id)!;
-    expect(savedProject.parentId).toBe(channel.id);
+    expect(savedProject.parentId).toBeUndefined();
     expect(savedProject.channelIds).toEqual([channel.id]);
     expect(savedProject.unitPrice).toBe(120);
 
@@ -108,24 +108,17 @@ describe("2026-11-26 迭代需求专项测试（shared）", () => {
     expect(summary.byChannel[0].settlementAmount).toBe(240);
   });
 
-  it("T1.2 老师固定单选队伍/组别：成对校验、目录改名联动", () => {
+  it("T1.2 老师仅归属到队伍（自动清理组别）与目录改名联动", () => {
     let data = createSeed();
     const tutor = { ...data.teachers[0] };
-    expect(() =>
-      transition(data, {
-        type: "teacher.save",
-        teacher: { ...tutor, team: "A队", group: undefined },
-      }),
-    ).toThrow("请同时选择所属队伍和组别");
-
     data = transition(data, {
       type: "teacher.save",
       teacher: { ...tutor, team: "A队", group: "二组" },
     }).data;
     expect(data.teachers.find((t) => t.id === tutor.id)).toMatchObject({
       team: "A队",
-      group: "二组",
     });
+    expect(data.teachers.find((t) => t.id === tutor.id)?.group).toBeUndefined();
 
     const teamEntry = data.catalog.find((c) => c.type === "队伍" && c.name === "A队")!;
     data = transition(data, {
@@ -352,7 +345,8 @@ describe("2026-11-26 迭代需求专项测试（shared）", () => {
     expect(getFixedSchedulePlans(data, student.id, intent)).toEqual([]);
 
     expect(migrateTeacherTeams(data)).toBe(true);
-    expect(data.teachers.find((t) => t.id === "t2")).toMatchObject({ team: "A队", group: "二组" });
+    expect(data.teachers.find((t) => t.id === "t2")?.team).toBe("A队");
+    expect(data.teachers.find((t) => t.id === "t2")?.group).toBeUndefined();
     expect(data.teachers.find((t) => t.id === "t8")?.team).toBeUndefined();
     expect(migrateTeacherTeams(data)).toBe(false);
 
@@ -361,7 +355,7 @@ describe("2026-11-26 迭代需求专项测试（shared）", () => {
     expect(
       plans.every((p) => {
         const tutor = data.teachers.find((t) => t.id === p.primaryTeacherId);
-        return tutor?.team === "A队" && tutor?.group === "二组";
+        return tutor?.team === "A队";
       }),
     ).toBe(true);
   });

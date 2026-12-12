@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { createSeed } from "./seed";
 import { demoRepository, DEMO_STORAGE_KEY } from "./repository";
 import { transition } from "./domain";
+import { scopeState } from "./access";
+import { halfMonthStatement } from "./halfMonthPayroll";
+import { buildAdminNotifications, buildAdminTodos } from "./adminWork";
 import {
   stateSchema,
   type DemoState,
@@ -401,5 +404,95 @@ describe("学生反馈原表数据数字化", () => {
         (permission) => permission === "feedback.verdict",
       ),
     ).toThrow("直接扣款");
+  });
+
+  it("ClassIn 自动归档 3–5 星不触发薪资好评奖、不进待办铃铛且对老师端不可见；编辑升级差评后恢复活跃处理", () => {
+    const base = createSeed();
+    base.feedback = [];
+    const t1 = base.teachers.find((t) => t.id === "t1")!;
+    const s1 = base.students[0];
+    base.accounts.push({
+      id: "acc-t1-isolation",
+      name: t1.name,
+      phone: "13900002222",
+      roleId: "teacher",
+      teacherId: t1.id,
+      scope: "本人",
+      enabled: true,
+    });
+
+    let data = transition(base, {
+      type: "feedback.create",
+      feedback: {
+        studentId: s1.id,
+        teacherId: t1.id,
+        lessonId: "",
+        date: "2026-10-15",
+        owner: s1.owner,
+        source: s1.project,
+        teacherName: t1.name,
+        so: t1.so,
+        stage: "",
+        grade: "三星",
+        categories: [],
+        rating: "好评",
+        content: "ClassIn 3 星评价",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: true,
+      classInScore: 3,
+      classInComment: "",
+    }).data;
+
+    const archived = newest(data);
+    expect(archived.autoArchived).toBe(true);
+    expect(archived.status).toBe("已完成");
+    expect(archived.tmResult).toBe("");
+
+    // 不触发薪资好评奖
+    const statement = halfMonthStatement(data, t1, "2026-10-1");
+    expect(statement.rows.some((r) => r.key === `praise:${archived.id}`)).toBe(false);
+
+    // 不进待办和通知
+    expect(
+      buildAdminTodos(data, { roleId: "admin", accountId: "u1", can: () => true }).some(
+        (t) => t.feedbackId === archived.id,
+      ),
+    ).toBe(false);
+    expect(
+      buildAdminNotifications(data, { roleId: "admin", accountId: "u1", can: () => true }).some(
+        (n) => n.id === `feedback:${archived.id}`,
+      ),
+    ).toBe(false);
+
+    // 对老师端不可见
+    expect(
+      scopeState(data, {
+        accountId: "acc-t1-isolation",
+        roleId: "teacher",
+        teacherId: t1.id,
+        name: t1.name,
+      }).feedback.some((f) => f.id === archived.id),
+    ).toBe(false);
+
+    // 人工编辑升级为差评后恢复活跃处理与待办
+    data = transition(data, {
+      type: "feedback.edit",
+      id: archived.id,
+      feedback: {
+        ...archived,
+        rating: "差评",
+        content: "家长随后微信补充反馈体验欠佳",
+      },
+    }).data;
+    const upgraded = newest(data);
+    expect(upgraded.autoArchived).toBe(false);
+    expect(upgraded.status).toBe("待处理");
+    expect(
+      buildAdminTodos(data, { roleId: "admin", accountId: "u1", can: () => true }).some(
+        (t) => t.feedbackId === upgraded.id && t.status === "待处理",
+      ),
+    ).toBe(true);
   });
 });

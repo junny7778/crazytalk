@@ -1,6 +1,6 @@
 import MaterialPicker from "./MaterialPicker";
 import { studentMaterialIds } from "@crazytalk/shared";
-import {studentOrganization} from "@crazytalk/shared";
+import {studentOrganization, teacherTeamMatchIssue} from "@crazytalk/shared";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useDemo } from "@crazytalk/shared/react";
@@ -113,16 +113,20 @@ export default function StudentProfileEditor({
       return;
     }
     const profile = parsed.data;
-    if (
-      !student &&
-      profile.teacherId &&
-      !data.teachers.some(
+    if (!student && profile.teacherId) {
+      const selectedTeacher = data.teachers.find(
         (teacher) =>
           teacher.id === profile.teacherId && teacher.status === "在职",
-      )
-    ) {
-      setFieldErrors({ teacherId: "这位老师当前不在职，请重新选择上课老师" });
-      return;
+      );
+      if (!selectedTeacher) {
+        setFieldErrors({ teacherId: "这位老师当前不在职，请重新选择上课老师" });
+        return;
+      }
+      const teamIssue = teacherTeamMatchIssue(data, profile, selectedTeacher);
+      if (teamIssue) {
+        setFieldErrors({ teacherId: teamIssue });
+        return;
+      }
     }
     saveLock.current = true;
     setSaving(true);
@@ -409,7 +413,35 @@ export default function StudentProfileEditor({
             <Field label="项目"><Choice label="项目" value={draft.project} onChange={project => patch({project})}
               options={data.catalog.filter(p => p.enabled && p.type === "项目" && data.catalog.some(c => p.channelIds?.includes(c.id) && c.name === draft.channel)).map(p => p.name)}/></Field>
             <Field label="负责教务">
-              <Select aria-label="负责教务" value={draft.ownerAccountId || ""} onValueChange={ownerAccountId => patch({ownerAccountId, owner: data.accounts.find(a => a.id === ownerAccountId)?.name || ""})}>
+              <Select
+                aria-label="负责教务"
+                value={draft.ownerAccountId || ""}
+                onValueChange={(ownerAccountId) => {
+                  const nextOwner = data.accounts.find(
+                    (a) => a.id === ownerAccountId,
+                  );
+                  const nextOrg = studentOrganization(
+                    data.accounts,
+                    nextOwner?.name || "",
+                    draft.roster,
+                    ownerAccountId || undefined,
+                  );
+                  const currentTeacher = draft.teacherId
+                    ? data.teachers.find((t) => t.id === draft.teacherId)
+                    : undefined;
+                  const keepTeacher =
+                    !currentTeacher ||
+                    (nextOrg.team !== "待分配" &&
+                      currentTeacher.team === nextOrg.team);
+                  patch({
+                    ownerAccountId,
+                    owner: nextOwner?.name || "",
+                    ...(keepTeacher
+                      ? {}
+                      : { teacherId: "", teacherName: "" }),
+                  });
+                }}
+              >
                 <option value="">{draft.owner && !draft.ownerAccountId ? `${draft.owner}（待关联账号）` : "未分配"}</option>
                 {data.accounts.filter(a => isOpsRole(a.roleId) && (a.enabled || a.id === draft.ownerAccountId)).map(a => <option key={a.id} value={a.id} disabled={!a.enabled}>{a.name} · {a.team || "未分队"} / {a.group || "未分组"}</option>)}
               </Select>
@@ -452,14 +484,27 @@ export default function StudentProfileEditor({
             <h3>初始教学信息</h3>
             <div className="student-profile-fields">
               {!student && (
-                <Field label="上课老师" error={fieldErrors.teacherId}>
+                <Field
+                  label="上课老师"
+                  error={fieldErrors.teacherId}
+                  hint={
+                    organization.team === "待分配"
+                      ? "请先选择已分配队伍的负责教务，仅可选择同队在职老师"
+                      : `仅展示 ${organization.team} 在职老师（同队各组共享）`
+                  }
+                >
                   <Select
+                    aria-label="上课老师"
+                    disabled={organization.team === "待分配"}
                     value={draft.teacherId}
                     searchable
                     onValueChange={(teacherId) => {
                       const teacher = data.teachers.find(
                         (item) =>
-                          item.id === teacherId && item.status === "在职",
+                          item.id === teacherId &&
+                          item.status === "在职" &&
+                          organization.team !== "待分配" &&
+                          item.team === organization.team,
                       );
                       patch({
                         teacherId: teacher?.id || "",
@@ -469,7 +514,12 @@ export default function StudentProfileEditor({
                   >
                     <option value="">暂未安排</option>
                     {data.teachers
-                      .filter((teacher) => teacher.status === "在职")
+                      .filter(
+                        (teacher) =>
+                          teacher.status === "在职" &&
+                          organization.team !== "待分配" &&
+                          teacher.team === organization.team,
+                      )
                       .map((teacher) => (
                         <option key={teacher.id} value={teacher.id}>
                           {teacher.name} · {teacher.so}
@@ -495,6 +545,7 @@ export default function StudentProfileEditor({
         {confirmDiscard && (
           <Modal
             open
+            width={400}
             onClose={() => setConfirmDiscard(false)}
             title="放弃未保存的内容？"
             footer={

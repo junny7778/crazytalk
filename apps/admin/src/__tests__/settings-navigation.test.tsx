@@ -495,7 +495,7 @@ describe("资料弹窗标题", () => {
     mount("/settings?tab=org");
     fireEvent.click(
       await screen.findByRole("tab", {
-        name: type === "渠道" ? "渠道（一级）" : "项目（课包/课程产品）",
+        name: type === "渠道" ? "渠道" : "项目（课程包）",
       }),
     );
     await screen.findByRole("table");
@@ -646,7 +646,7 @@ describe("反馈分类与录入联动", () => {
     await openSelect(screen.getByRole("combobox", { name: "三级分类" }));
     expect(screen.queryByRole("option", { name: "用错教材" })).toBeNull();
     await selectOption(screen.getByRole("option", { name: "缺乏互动" }));
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "添加分类" })); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "确定添加" })); });
     expect(screen.getByText("课堂问题 / 教学问题 / 缺乏互动")).toBeTruthy();
     await openSelect(screen.getByRole("combobox", { name: "一级分类" }));
     expect(screen.queryByRole("option", { name: "老师相关" })).toBeNull();
@@ -900,22 +900,18 @@ it("个人菜单修改密码校验当前密码并更新演示会话", async () =
  await changeDemoPassword(record.id,"Personal123!","Another123!");
 });
 
-it("项目编辑可选择一级所属渠道、月应上课数与结算单价", async () => {
+it("项目编辑仅维护课包指标并保留关联渠道，支持在渠道下多选合作项目", async () => {
   mount("/settings?tab=org");
-  fireEvent.click(await screen.findByRole("tab", { name: "项目（课包/课程产品）" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "项目（课程包）" }));
   const row = (await screen.findByText("K12", { exact: true })).closest("tr")!;
   await testAct(async () => { fireEvent.click(within(row).getByRole("button", { name: "编辑" })); });
   const dialog = await screen.findByRole("dialog", { name: "编辑项目" });
-  await openSelect(within(dialog).getByRole("combobox", { name: "所属一级渠道" }));
-  await selectOption(screen.getByRole("option", { name: "许老师" }));
+  expect(within(dialog).queryByRole("combobox", { name: /渠道/ })).toBeNull();
   await testAct(async () => { fireEvent.change(within(dialog).getByRole("spinbutton", { name: /月应上课数/ }), { target: { value: "12" } }); });
   await testAct(async () => { fireEvent.change(within(dialog).getByRole("spinbutton", { name: /结算单价/ }), { target: { value: "150" } }); });
   await testAct(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "保存" })); });
-  await within(row).findByRole("cell", { name: "许老师" });
   expect(within(row).getByRole("cell", { name: "12" })).toBeTruthy();
   expect(demoRepository.read().catalog.find(p => p.id === "pr0")).toMatchObject({
-    parentId: "ch0",
-    channelIds: ["ch0"],
     monthlyLessons: 12,
     unitPrice: 150,
   });
@@ -955,17 +951,17 @@ it("新增渠道可选择合作项目，重新编辑回显并可取消配对", a
 it("渠道和项目分 Tab 展示各自字段，新建类型跟随当前 Tab", async () => {
   mount("/settings?tab=org");
   await screen.findByRole("button", {name:"新建渠道"});
-  expect(screen.getByRole("columnheader", {name:"下属项目（课包）"})).toBeTruthy();
+  expect(screen.getByRole("columnheader", {name:"合作项目（课程包）"})).toBeTruthy();
   expect(screen.queryByRole("columnheader", {name:"月应上课数"})).toBeNull();
   expect(screen.queryByRole("columnheader", {name:"类型"})).toBeNull();
-  fireEvent.click(screen.getByRole("tab", {name:"项目（课包/课程产品）"}));
-  expect(screen.getByRole("columnheader", {name:"所属一级渠道"})).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", {name:"项目（课程包）"}));
+  expect(screen.getByRole("columnheader", {name:"关联渠道"})).toBeTruthy();
   expect(screen.getByRole("columnheader", {name:"月应上课数"})).toBeTruthy();
   expect(screen.getByRole("columnheader", {name:"结算单价"})).toBeTruthy();
   fireEvent.click(screen.getByRole("button", {name:"新建项目"}));
   const dialog = await screen.findByRole("dialog", {name:"新增项目"});
   expect(within(dialog).getByRole("textbox", {name:/名称/})).toBeTruthy();
-  expect(within(dialog).getByRole("combobox", {name:"所属一级渠道"})).toBeTruthy();
+  expect(within(dialog).queryByRole("combobox", {name:/渠道/})).toBeNull();
   expect(within(dialog).getByRole("spinbutton", {name:/月应上课数/})).toBeTruthy();
 });
 

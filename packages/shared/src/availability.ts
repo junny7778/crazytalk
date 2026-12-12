@@ -1,4 +1,4 @@
-import type { Teacher } from "./model";
+import type { Leave, Lesson, Teacher } from "./model";
 
 const dayNames = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 const minuteOf = (time: string) => {
@@ -47,15 +47,86 @@ export function overlapsLeave(
   start: string,
   end: string,
 ): boolean {
-  const normalize = (value: string, endOfDay = false) =>
-    value.length === 10
-      ? `${value}T${endOfDay ? "23:59" : "00:00"}`
-      : value.replace(" ", "T").slice(0, 16);
+  const toBoundIso = (value: string, endOfDay = false) => {
+    const trimmed = value.trim().replace(" ", "T");
+    if (trimmed.length === 10) {
+      return `${trimmed}T${endOfDay ? "23:59:59" : "00:00:00"}+08:00`;
+    }
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+      return `${trimmed}+08:00`;
+    }
+    return `${trimmed.slice(0, 16)}:00+08:00`;
+  };
   const a = new Date(`${date}T${time}:00+08:00`).getTime();
   const b = a + duration * 60000;
-  const from = new Date(normalize(start) + ":00+08:00").getTime();
-  const to = new Date(normalize(end, true) + ":00+08:00").getTime();
-  return a < to && from < b;
+  const from = Date.parse(toBoundIso(start, false));
+  const to = Date.parse(toBoundIso(end, true));
+  return Number.isFinite(from) && Number.isFinite(to) && a < to && from < b;
+}
+
+export function isEffectiveLeave(leave: Pick<Leave, "status">): boolean {
+  return leave.status === "已登记" || leave.status === "已通过";
+}
+
+export function isBlockingTimeRangeLeave(
+  leave: Pick<Leave, "status" | "mode">,
+): boolean {
+  return isEffectiveLeave(leave) && (leave.mode ?? "time_range") === "time_range";
+}
+
+export function leaveAffectsLesson(
+  leave: Pick<Leave, "teacherId" | "mode" | "start" | "end" | "lessonIds">,
+  lesson: Pick<Lesson, "id" | "teacherId" | "date" | "time" | "duration">,
+): boolean {
+  if (leave.teacherId !== lesson.teacherId) return false;
+  if ((leave.mode ?? "time_range") === "lessons") {
+    return Boolean(leave.lessonIds?.includes(lesson.id));
+  }
+  return overlapsLeave(
+    lesson.date,
+    lesson.time,
+    lesson.duration,
+    leave.start,
+    leave.end,
+  );
+}
+
+export function findMatchingEffectiveLeaveForLesson(
+  leaves: Leave[],
+  lesson: Pick<Lesson, "id" | "teacherId" | "date" | "time" | "duration">,
+): Leave | undefined {
+  const matches = leaves.filter(
+    (lv) => isEffectiveLeave(lv) && leaveAffectsLesson(lv, lesson),
+  );
+  if (matches.length <= 1) return matches[0];
+  return matches
+    .slice()
+    .sort((a, b) =>
+      (a.submittedAt || "9999").localeCompare(b.submittedAt || "9999"),
+    )[0];
+}
+
+export function deriveLeaveWindowFromLessons(
+  lessons: Pick<Lesson, "date" | "time" | "duration">[],
+): { start: string; end: string } {
+  if (!lessons.length) return { start: "", end: "" };
+  let minStartMs = Number.POSITIVE_INFINITY;
+  let maxEndMs = Number.NEGATIVE_INFINITY;
+  for (const lesson of lessons) {
+    const startMs = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`);
+    const endMs = startMs + lesson.duration * 60_000;
+    if (Number.isFinite(startMs) && startMs < minStartMs) minStartMs = startMs;
+    if (Number.isFinite(endMs) && endMs > maxEndMs) maxEndMs = endMs;
+  }
+  if (!Number.isFinite(minStartMs) || !Number.isFinite(maxEndMs)) {
+    return { start: "", end: "" };
+  }
+  const toBeijingMinute = (ms: number) =>
+    new Date(ms + 8 * 3_600_000).toISOString().slice(0, 16);
+  return {
+    start: toBeijingMinute(minStartMs),
+    end: toBeijingMinute(maxEndMs),
+  };
 }
 
 export function isRegularTime(
@@ -187,4 +258,51 @@ export function availabilityError(teacher: Teacher): string {
     return checkSlots(teacher.pendingSchedule.slots);
   }
   return "";
+}
+
+export function findTeacherAvailabilityChangeConflicts(
+  lessons: Lesson[],
+  currentTeacher: Teacher,
+  nextTeacher: Teacher,
+  referenceToday: string,
+): Lesson[] {
+  return lessons
+    .filter(
+      (lesson) =>
+        lesson.teacherId === currentTeacher.id &&
+        lesson.date >= referenceToday &&
+        lesson.status === "未开始" &&
+        isRegularTime(currentTeacher, lesson.date, lesson.time, lesson.duration) &&
+        !isRegularTime(nextTeacher, lesson.date, lesson.time, lesson.duration),
+    )
+    .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+}
+
+export function suggestConflictFreeEffectiveDate(
+  lessons: Lesson[],
+  currentTeacher: Teacher,
+  candidateSlots: Teacher["availability"],
+  conflicts: Lesson[],
+  referenceToday: string,
+): string | null {
+  if (!conflicts.length) return null;
+  const lastConflictDate = conflicts[conflicts.length - 1]?.date || "";
+  if (!isScheduleDate(lastConflictDate)) return null;
+  const nextDayMs = Date.parse(`${lastConflictDate}T12:00:00Z`) + 86_400_000;
+  if (!Number.isFinite(nextDayMs)) return null;
+  const suggestedDate = new Date(nextDayMs).toISOString().slice(0, 10);
+  if (!isScheduleDate(suggestedDate) || suggestedDate <= referenceToday) {
+    return null;
+  }
+  const simulated: Teacher = {
+    ...currentTeacher,
+    pendingSchedule: { effectiveDate: suggestedDate, slots: candidateSlots },
+  };
+  const remaining = findTeacherAvailabilityChangeConflicts(
+    lessons,
+    currentTeacher,
+    simulated,
+    referenceToday,
+  );
+  return remaining.length === 0 ? suggestedDate : null;
 }

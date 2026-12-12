@@ -55,10 +55,10 @@ export function getFixedSchedulePlans(
     student.roster,
     student.ownerAccountId,
   );
-  if (studentOrg.team === "待分配" || studentOrg.group === "待分配") return [];
+  if (studentOrg.team === "待分配") return [];
   const teachers = data.teachers.filter(
     (t) =>
-      Boolean(t.team && t.group && t.team === studentOrg.team && t.group === studentOrg.group) &&
+      Boolean(t.team && t.team === studentOrg.team) &&
       !teacherSchedulingAccountIssue(t) &&
       materials.some(c => !materialMatchIssue(data, student, t, c.name)) &&
       !teacherFit(data, student, t).blocked.length &&

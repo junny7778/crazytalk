@@ -250,6 +250,7 @@ it("补排两节不会只约一节就结束，需全部同步成功才完成待�
   let data = completeOffboard(fixture());
   const s = data.students[0];
   const teacher = data.teachers.find((t) => t.id === "t2")!;
+  teacher.team = "B队";
   teacher.status = "在职";
   teacher.trained = true;
   teacher.availabilityFrom = "";
@@ -562,14 +563,14 @@ describe("选项 A：按日生效、立即停排、OP 底薪截止、撤销改�
     expect(() =>
       assertCommandAccess(state, { accountId: tm.id, roleId: tm.roleId, name: tm.name }, notifyCmdA),
     ).toThrow(/负责教务/);
-    // Peer ops in same group (not owner of sA) blocked
+    // Peer ops in same group allowed to help handle offboard notice
     expect(() =>
       assertCommandAccess(state, { accountId: peerOpsA.id, roleId: peerOpsA.roleId, name: peerOpsA.name }, notifyCmdA),
-    ).toThrow(/负责教务/);
-    // Other group ops blocked
+    ).not.toThrow();
+    // Other group ops allowed to help handle offboard notice (delegated standby)
     expect(() =>
       assertCommandAccess(state, { accountId: opsB.id, roleId: opsB.roleId, name: opsB.name }, notifyCmdA),
-    ).toThrow(/负责教务|数据范围/);
+    ).not.toThrow();
     // Owner ops allowed
     expect(() =>
       assertCommandAccess(state, { accountId: opsA.id, roleId: opsA.roleId, name: opsA.name }, notifyCmdA),

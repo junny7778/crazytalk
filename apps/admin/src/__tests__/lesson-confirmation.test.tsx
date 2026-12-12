@@ -359,7 +359,10 @@ it.each(["未开始", "已完成"] as const)(
     const data = demoRepository.read();
     const lesson = data.lessons[0];
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-01T00:00:00+08:00"));
-    if (status === "未开始") lesson.date = "2026-11-02";
+    if (status === "未开始") {
+      lesson.date = "2026-11-02";
+      lesson.deducted = false;
+    }
     lesson.status = status;
     lesson.teacherIn = "20:31";
     lesson.teacherOut = "20:56";
@@ -372,25 +375,30 @@ it.each(["未开始", "已完成"] as const)(
     await testAct(async () => { fireEvent.click(
       within(checkbox.closest("tr")!).getByRole("button", { name: "详情" }),
     ); });
-    const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
+    const dialogEl = screen.getByRole("dialog", { name: "课程详情" });
+    const summaryCard = within(dialogEl.querySelector(".ld-summary-card")! as HTMLElement);
     for (const label of [
       "学员",
       "老师",
-      "上课日期",
-      "计划开始时间",
-      "计划时长",
-      "课程类型",
-      "老师进入时间",
-      "老师离开时间",
-      "学员进入时间",
-      "学员离开时间",
+      "类型",
+      "上课时间",
+      "课程教材",
+      "考勤情况",
     ])
-      expect(dialog.getByText(label)).toBeTruthy();
-    for (const time of ["20:31", "20:56", "20:32", "20:57"]) {
-      if (status === "未开始") expect(dialog.queryByText(time)).toBeNull();
-      else expect(dialog.getByText(time)).toBeTruthy();
+      expect(summaryCard.getByText(label)).toBeTruthy();
+    const teacherCard = within(within(dialogEl).getByRole("region", { name: "老师出勤" }));
+    const studentCard = within(within(dialogEl).getByRole("region", { name: "学员出勤" }));
+    if (status === "未开始") {
+      expect(teacherCard.getByText("尚未开始")).toBeTruthy();
+      expect(studentCard.getByText("尚未开始")).toBeTruthy();
+      for (const time of ["20:31", "20:56", "20:32", "20:57"]) {
+        expect(within(dialogEl).queryByText(time)).toBeNull();
+      }
+      expect(within(checkbox.closest("tr")!).getByText("尚未结算")).toBeTruthy();
+    } else {
+      expect(teacherCard.getByText("20:31 – 20:56")).toBeTruthy();
+      expect(studentCard.getByText("20:32 – 20:57")).toBeTruthy();
     }
-    if (status === "未开始") expect(dialog.getByText("尚未结算")).toBeTruthy();
   },
 );
 
@@ -424,10 +432,9 @@ it.each([
   if (label === "等待回传") expect(row.queryByText(/已过计划结束时间，待核实/)).toBeNull();
   fireEvent.click(row.getByRole("button", { name: "详情" }));
   const detail = within(screen.getByRole("dialog", { name: "课程详情" }));
-  expect(detail.getByText("考勤", { selector: "dt", exact: true }).nextElementSibling?.textContent).toBe(label);
-  for (const [field, time] of [["老师进入时间", "20:30"], ["学员进入时间", "20:30"], ["老师离开时间", "20:55"], ["学员离开时间", "20:55"]]) {
-    expect(detail.getByText(field).nextElementSibling?.textContent).toBe(time);
-  }
+  expect(detail.getByText("考勤情况", { selector: "dt", exact: true }).nextElementSibling?.textContent).toBe(label);
+  expect(within(detail.getByRole("region", { name: "老师出勤" })).getByText("20:30 – 20:55")).toBeTruthy();
+  expect(within(detail.getByRole("region", { name: "学员出勤" })).getByText("20:30 – 20:55")).toBeTruthy();
   if (label === "数据缺失") {
     fireEvent.click(detail.getByRole("button", { name: "核实" }));
     const form = within(screen.getByRole("dialog", { name: "核实上课记录" }));
@@ -460,8 +467,8 @@ it("最终摘要确认学员缺席后，列表和详情展示缺席，可单独�
   expect(row.queryByRole("button", { name: "核实" })).toBeNull();
   fireEvent.click(row.getByRole("button", { name: "详情" }));
   const detail = within(screen.getByRole("dialog", { name: "课程详情" }));
-  expect(detail.getByText("考勤", { selector: "dt", exact: true }).nextElementSibling?.textContent).toBe("学员缺席");
-  expect(detail.getByText("学员考勤", { selector: "dt" }).nextElementSibling?.textContent).toBe("缺席");
+  expect(detail.getByText("考勤情况", { selector: "dt", exact: true }).nextElementSibling?.textContent).toBe("学员缺席");
+  expect(within(detail.getByRole("region", { name: "学员出勤" })).getByText("缺席")).toBeTruthy();
   expect(detail.queryByRole("button", { name: "核实" })).toBeNull();
   fireEvent.click(detail.getByRole("button", { name: "确认学员课时" }));
   const form = within(screen.getByRole("dialog", { name: "确认学员课时" }));
@@ -630,8 +637,8 @@ it("从网络课程实际取消，到工资单录入双方应得金额", async (
   fireEvent.click(payrollForm.getByRole("button", { name: "保存处理结果" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "核实薪资明细" })).toBeNull());
   const table = within(payroll.getByRole("table", { name: "薪资明细" }));
-  expect(table.getByText("+₱73")).toBeTruthy();
-  expect(table.getByText("+₱22")).toBeTruthy();
+  expect(table.getByText("+73")).toBeTruthy();
+  expect(table.getByText("+22")).toBeTruthy();
   expect(table.getByText(/办公室核实双方实际金额/)).toBeTruthy();
 });
 

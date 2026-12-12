@@ -85,7 +85,7 @@ describe("Batch 4 L3/L4/L6/G10/G12/L5 验收", () => {
     expect(adminHtml).toContain("/brand/logo-symbol.webp");
     expect(existsSync(path.join(repoRoot, "apps/admin/public/brand/logo-symbol.webp"))).toBe(true);
     expect(teacherHtml).toContain('<link rel="icon"');
-    expect(teacherHtml).toContain("data:image/svg+xml");
+    expect(teacherHtml).toContain("/brand/logo-symbol.webp");
   });
 
   it("L4: Toast 浮层定位改至右下角且不拦截空白区域点击", () => {

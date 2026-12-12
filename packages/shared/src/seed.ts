@@ -84,8 +84,8 @@ export function createSeed(): DemoState {
     ...(i === 7
       ? {}
       : i % 3 === 0
-        ? { team: "B队", group: "一组" }
-        : { team: "A队", group: "二组" }),
+        ? { team: "B队" }
+        : { team: "A队" }),
     accent: ["B+", "A", "B+", "B", "A", "B+", "B", "A"][i],
     level: i % 3 ? "B" : "A",
     categories: i === 6 ? ["成人", "商务"] : ["少儿", "成人", "雅思"],
@@ -454,8 +454,14 @@ export function createSeed(): DemoState {
         teacherId: "t1",
         date: "2026-10-29",
         type: "回访",
-        content: "家长反馈孩子最近更愿意开口，继续观察阅读进度。",
+        content: "月度跟进 · 4 星 · 家长反馈孩子最近更愿意开口，继续观察阅读进度。",
         operator: "Rita",
+        visit: {
+          stage: "月度跟进",
+          stars: 4,
+          text: "家长反馈孩子最近更愿意开口，继续观察阅读进度。",
+          evidence: "",
+        },
       },
     ],
     actions: [
@@ -515,6 +521,7 @@ export function createSeed(): DemoState {
         description: "课酬核对与薪资发放",
         permissions: [
           "payroll.view",
+          "payroll.export",
           "payroll.adjust",
           "payroll.confirm",
           "payroll.mark_paid",
@@ -555,7 +562,7 @@ export function createSeed(): DemoState {
         name: "Tina",
         phone: "13700009012",
         roleId: "tm",
-        scope: "本组",
+        scope: "直属老师",
         enabled: true,
       },
       {

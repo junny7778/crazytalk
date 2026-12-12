@@ -114,8 +114,8 @@ export function channelProjectSettlement(
   for (const p of data.catalog) {
     if (p.type !== "项目" || p.unitPrice === undefined) continue;
     const linkedChannelIds = [
-      ...(p.parentId ? [p.parentId] : []),
       ...(p.channelIds ?? []),
+      ...(p.parentId && !p.channelIds?.includes(p.parentId) ? [p.parentId] : []),
     ];
     if (!linkedChannelIds.length) {
       projectPrices.set(`*:${p.name}`, p.unitPrice);

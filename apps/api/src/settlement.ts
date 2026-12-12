@@ -1,4 +1,4 @@
-import { lockBusiness, readState, readStateReadOnly, runBusinessTransaction, writeState } from "./store";
+import { database, lockBusiness, readState, readStateReadOnly, runBusinessTransaction, writeState } from "./store";
 import type { DemoState } from "../../../packages/shared/src/model";
 import { configureBusinessClock } from "../../../packages/shared/src/model";
 import { transition } from "../../../packages/shared/src/domain";
@@ -8,38 +8,104 @@ import { hasPostClassPhoto, requiresPostClassPhoto } from "../../../packages/sha
 import { rulesForPeriod } from "../../../packages/shared/src/halfMonthPayroll";
 import { endTime } from "../../../packages/shared/src/seed";
 import { processDueTeacherOffboardings } from "../../../packages/shared/src/teacherOffboard";
+import { syncStudentRiskTasks } from "../../../packages/shared/src/studentRisk";
 import { getStudentScheduleProgress } from "../../../packages/shared/src/scheduling";
 import { queueClassInChanges } from "./integrations/outbox";
 
-function computeSettlementTransition(before: DemoState, now: number): DemoState {
+export const IN_CLASS_NO_SHOW_DELAY_MS = 60_000;
+
+export interface InClassMapping {
+  lessonId: string;
+  classId: string | null;
+  teacherUid: string | null;
+  studentUid: string | null;
+}
+
+export function findInClassAlertCandidateIds(
+  state: DemoState,
+  now: number,
+): string[] {
+  const ids: string[] = [];
+  for (const lesson of state.lessons) {
+    if (
+      lesson.status === "已取消" ||
+      lesson.status === "已完成" ||
+      lesson.status === "缺席" ||
+      lesson.sync !== "已同步" ||
+      lesson.attendance === "账号待关联" ||
+      lesson.classInAttendanceReceived
+    ) {
+      continue;
+    }
+    const start = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`);
+    const end = start + lesson.duration * 60_000;
+    if (
+      !Number.isFinite(start) ||
+      now < start + IN_CLASS_NO_SHOW_DELAY_MS ||
+      now >= end
+    ) {
+      continue;
+    }
+    const missingTeacher =
+      !lesson.teacherIn && !lesson.attendanceMessages?.老师;
+    const missingStudent =
+      !lesson.studentIn && !lesson.attendanceMessages?.学员;
+    if (missingTeacher || missingStudent) {
+      ids.push(lesson.id);
+    }
+  }
+  return ids;
+}
+
+export function computeSettlementTransition(
+  before: DemoState,
+  now: number,
+  mappingsByLessonId?: Map<string, InClassMapping>,
+): DemoState {
   let updated = before;
   for (const lesson of before.lessons) {
     if (
       lesson.status === "已取消" ||
-      lesson.attendance === "账号待关联" ||
-      lesson.attendance === "无数据"
-    )
+      lesson.status === "已完成" ||
+      lesson.status === "缺席" ||
+      lesson.attendance === "账号待关联"
+    ) {
       continue;
+    }
+    const start = Date.parse(lesson.date + "T" + lesson.time + ":00+08:00");
+    const end = start + lesson.duration * 60_000;
+    if (
+      !Number.isFinite(start) ||
+      now < start + IN_CLASS_NO_SHOW_DELAY_MS ||
+      now >= end
+    ) {
+      continue;
+    }
+
+    const mapping = mappingsByLessonId?.get(lesson.id);
+    const syncedWithClassIn =
+      lesson.sync === "已同步" &&
+      !lesson.classInAttendanceReceived &&
+      Boolean(mapping?.classId);
+
     for (const person of ["学员", "老师"] as const) {
-      const tags =
-        person === "老师"
-          ? lesson.teacherAttendance
-          : lesson.studentAttendance;
-      const absent = tags
-        ? tags.includes("缺席")
-        : lesson.attendance === person + "缺席";
-      if (!absent) continue;
-      const start = Date.parse(
-        lesson.date + "T" + lesson.time + ":00+08:00",
-      );
-      if (
-        now < start ||
-        now >= start + lesson.duration * 60000 ||
-        lesson.attendanceMessages?.[person] ||
-        lesson.status === "已完成" ||
-        lesson.status === "缺席"
-      )
+      if (lesson.attendanceMessages?.[person] || lesson.attendanceFinal?.[person]) {
         continue;
+      }
+      const enteredAt = person === "老师" ? lesson.teacherIn : lesson.studentIn;
+      if (enteredAt) continue;
+
+      const tags =
+        person === "老师" ? lesson.teacherAttendance : lesson.studentAttendance;
+      const explicitAbsent =
+        lesson.attendance !== "无数据" &&
+        (tags ? tags.includes("缺席") : lesson.attendance === person + "缺席");
+      const mappedUid =
+        person === "老师" ? mapping?.teacherUid : mapping?.studentUid;
+      const realTimeNoShow = syncedWithClassIn && Boolean(mappedUid);
+
+      if (!explicitAbsent && !realTimeNoShow) continue;
+
       updated = transition(updated, {
         type: "lesson.attendance",
         id: lesson.id,
@@ -85,14 +151,35 @@ function computeSettlementTransition(before: DemoState, now: number): DemoState 
       ],
     };
   }
-  return after;
+  return syncStudentRiskTasks(after, now);
+}
+
+async function loadInClassMappings(
+  client: Pick<typeof database, "classInLesson">,
+  lessonIds: string[],
+): Promise<Map<string, InClassMapping> | undefined> {
+  if (!lessonIds.length) return undefined;
+  const rows = await client.classInLesson.findMany({
+    where: { lessonId: { in: lessonIds } },
+    select: {
+      lessonId: true,
+      classId: true,
+      teacherUid: true,
+      studentUid: true,
+    },
+  });
+  return new Map(rows.map((row) => [row.lessonId, row]));
 }
 
 export async function settleCompletedLessons() {
   const preNow = Date.now();
   configureBusinessClock(preNow);
   const preview = await readStateReadOnly();
-  if (computeSettlementTransition(preview, preNow) === preview) {
+  const previewMappings = await loadInClassMappings(
+    database,
+    findInClassAlertCandidateIds(preview, preNow),
+  );
+  if (computeSettlementTransition(preview, preNow, previewMappings) === preview) {
     return;
   }
 
@@ -102,7 +189,11 @@ export async function settleCompletedLessons() {
       configureBusinessClock();
       const before = await readState(tx);
       const now = Date.now();
-      const after = computeSettlementTransition(before, now);
+      const txMappings = await loadInClassMappings(
+        tx,
+        findInClassAlertCandidateIds(before, now),
+      );
+      const after = computeSettlementTransition(before, now, txMappings);
       if (after === before) return;
       const offboardedNow = after.teachers.filter((afterTeacher) => {
         const beforeTeacher = before.teachers.find(

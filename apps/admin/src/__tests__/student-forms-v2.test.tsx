@@ -127,12 +127,13 @@ describe("学生原表表单与客户操作", () => {
       await change(label, value);
     expect(screen.queryByLabelText("关联老师")).toBeNull();
     const teachers = demoRepository.read().teachers;
-    const active = teachers.find((teacher) => teacher.status === "在职");
-    if (!active) throw new Error("缺少在职老师");
+    const active = teachers.find((teacher) => teacher.status === "在职" && teacher.team === "B队");
+    if (!active) throw new Error("缺少 B队 在职老师");
+    await choose("负责教务", "Roma · B队 / 一组");
     await testAct(async () => {
       fireEvent.click(screen.getByRole("combobox", { name: "上课老师" }));
     });
-    for (const teacher of teachers.filter((item) => item.status !== "在职")) {
+    for (const teacher of teachers.filter((item) => item.status !== "在职" || item.team !== "B队")) {
       expect(
         screen.queryByRole("option", {
           name: `${teacher.name} · ${teacher.so}`,

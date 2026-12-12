@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { z } from "zod";
+import { createManagedSignal, createRandomId } from "./browserCompat";
 import { configureBusinessClock, type Command, type DemoState } from "./model";
 import {
   BusinessRequestError,
@@ -20,6 +21,7 @@ import {
   identitySchema,
   resolveBusinessSyncEnvelope,
   setBusinessIdentity,
+  setBusinessPortal,
   setBusinessSyncSnapshot,
   type Identity,
 } from "./businessClient";
@@ -65,6 +67,11 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
   const [busy, setBusy] = useState(false);
   const wasAuthenticatedRef = useRef(false);
   const dataRef = useRef<DemoState | null>(null);
+  if (portal) setBusinessPortal(portal);
+
+  useEffect(() => {
+    setBusinessPortal(portal);
+  }, [portal]);
 
   function acceptState(next: DemoState) {
     setPayrollRevision(getBusinessPayrollRevision() || next.revision);
@@ -95,12 +102,14 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
   }, []);
 
   async function load(cancel?: AbortSignal) {
+    setBusinessPortal(portal);
     setStartup("loading");
     setError("");
-    const timeout = AbortSignal.timeout(15000);
-    const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
-    const requestId = crypto.randomUUID();
+    let managed: ReturnType<typeof createManagedSignal> | null = null;
     try {
+      managed = createManagedSignal(15000, cancel);
+      const { signal } = managed;
+      const requestId = createRandomId();
       configureBusinessClock();
       const probe = sessionProbeSchema.parse(await businessRequest("/session", "GET", undefined, signal, requestId));
       if (!probe.authenticated || !probe.identity) {
@@ -151,6 +160,8 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
         return;
       }
       setStartup("failed");
+    } finally {
+      managed?.cleanup();
     }
   }
 
@@ -167,8 +178,10 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
     const refresh = async () => {
       if (document.visibilityState === "hidden" || refreshing) return;
       refreshing = true;
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+      let managed: ReturnType<typeof createManagedSignal> | null = null;
       try {
+        managed = createManagedSignal(15000, controller.signal);
+        const { signal } = managed;
         const curRev = dataRef.current?.revision;
         const curScope = getBusinessScopeHash();
         const query =
@@ -178,7 +191,8 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
         const raw = await businessRequest("/state" + query, "GET", undefined, signal);
         if (signal.aborted) return;
         if (raw === undefined) {
-          // 204 Not Modified: zero state updates, zero re-renders
+          // 204 Not Modified: keep clock fresh across midnight without replacing state
+          configureBusinessClock();
           setError("");
           return;
         }
@@ -194,6 +208,7 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
       } catch (cause) {
         if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "业务服务连接失败");
       } finally {
+        managed?.cleanup();
         refreshing = false;
       }
     };
@@ -212,7 +227,7 @@ export function BusinessProvider({ children, loadingScreen, failureScreen: Failu
   }, [identity?.accountId]);
 
   async function signIn(event: React.FormEvent) {
-    event.preventDefault(); setBusy(true); setError("");
+    event.preventDefault(); setBusy(true); setError(""); setBusinessPortal(portal);
     try { await businessRequest("/session", "POST", { login, password, ...(portal ? { portal } : {}) }); await load(); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "登录失败"); }
     finally { setBusy(false); }

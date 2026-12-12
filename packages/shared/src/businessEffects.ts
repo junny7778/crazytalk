@@ -33,8 +33,6 @@ export function applyBusinessEffects(state: DemoState, command: Command) {
     const event = state.events.find(item => item.studentId === student.id && item.type === "退费");
     if (event) event.serviceStopResults = structuredClone(student.serviceStopResults);
   }
-  state.tasks = state.tasks.filter(task => !(members.has(task.studentId) &&
-    task.status === "待处理" && ["退款停用：候课名单", "退款停用：服务权限"].includes(task.title)));
 }
 
 export function refundMembers(state: DemoState, studentId: string) {

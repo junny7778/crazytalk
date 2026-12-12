@@ -14,6 +14,7 @@ import { matchingSurveyOptions, normalizeStudentLevel, studentSurveyPrefill } fr
 import { applyHalfMonthCommand, changeTeacherRate, rememberLessonPay, rulesForPeriod } from "./halfMonthPayroll";
 import { beijingDateString, checkInWindowStatus, formatEndClock, resolveCheckInRecipients } from "./checkIn";
 import { autoSettleLessons } from "./autoLessonSettlement";
+import { syncStudentRiskTasks } from "./studentRisk";
 import {
   STUDENT_FEEDBACK_MIN_WORDS,
   countFeedbackWords,
@@ -31,7 +32,7 @@ import {
 } from "./teacherOffboard";
 import { getStudentScheduleProgress } from "./scheduling";
 import { isUnstartedBooking, cancelForRebooking } from "./classInChanges";
-import { migrateStudentOwners } from "./organization";
+import { migrateStudentOwners, teacherTeamMatchIssue } from "./organization";
 import { teacherFit } from "./teacherMatch";
 import {
   accountBalanceAlignmentIssue,
@@ -93,6 +94,11 @@ import {
   isScheduleDate,
   availabilityError,
   overlapsLeave,
+  isBlockingTimeRangeLeave,
+  leaveAffectsLesson,
+  findMatchingEffectiveLeaveForLesson,
+  deriveLeaveWindowFromLessons,
+  findTeacherAvailabilityChangeConflicts,
 } from "./availability";
 export { overlapsLeave };
 import { nextStudentId } from "./studentIds";
@@ -109,9 +115,39 @@ function parseStudentLevelInput(value: string): "" | "L1" | "L2" | "L3" {
   if (!normalized) throw new Error("学员等级仅支持 L1、L2、L3");
   return normalized;
 }
-export function canChangeStudentLesson(student: Student | undefined, lesson: Lesson) {
-  return !!student && !["停课", "结课", "退费"].includes(student.status)
-    && lesson.status === "未开始" && lesson.date >= DEMO_TODAY;
+export const CLASSIN_CHANGE_LOCK_MINUTES = 20;
+export const CLASSIN_CHANGE_LOCK_MS = CLASSIN_CHANGE_LOCK_MINUTES * 60_000;
+
+function lessonChangeStartMs(lesson: Pick<Lesson, "date" | "time">) {
+  return Date.parse(`${lesson.date}T${lesson.time}:00+08:00`);
+}
+
+export function isLessonInClassInChangeLockWindow(
+  lesson: Pick<Lesson, "date" | "time">,
+  nowMs = schedulingNow(),
+) {
+  const startMs = lessonChangeStartMs(lesson);
+  return Number.isFinite(startMs) && startMs - nowMs <= CLASSIN_CHANGE_LOCK_MS;
+}
+
+export function lessonChangeLockMessage(action: "cancel" | "reschedule") {
+  return action === "cancel"
+    ? `距离开课不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（或已开课），ClassIn 已锁定课节无法取消；请改用「异常登记」处理，如需补课请手动补课时`
+    : `距离开课不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（或已开课），ClassIn 已锁定课节无法调课；请改用「异常登记」处理`;
+}
+
+export function canChangeStudentLesson(
+  student: Student | undefined,
+  lesson: Lesson,
+  nowMs = schedulingNow(),
+) {
+  return (
+    !!student &&
+    !["停课", "结课", "退费"].includes(student.status) &&
+    lesson.status === "未开始" &&
+    lesson.date >= DEMO_TODAY &&
+    !isLessonInClassInChangeLockWindow(lesson, nowMs)
+  );
 }
 
 export function cancellationCharge(lesson: Lesson, responsibility: string, kind: string, waived: boolean, at: string) {
@@ -119,7 +155,11 @@ export function cancellationCharge(lesson: Lesson, responsibility: string, kind:
   if (!Number.isFinite(leadMinutes)) throw new Error("取消时间无效");
   if (responsibility === "学员" && kind === "学员请假")
     return leadMinutes < 180 && !waived ? lesson.plannedUnits ?? scheduleUnits(lesson.duration) : 0;
-  if (responsibility === "老师" || ["教材错误或重复","老师缺席","已核实网络故障"].includes(kind)) return 0;
+  if (
+    responsibility === "老师" ||
+    responsibility === "平台" ||
+    ["教材错误或重复", "老师缺席", "已核实网络故障", "换老师", "换时间", "停课"].includes(kind)
+  ) return 0;
   return undefined;
 }
 
@@ -159,7 +199,7 @@ export function isAvailable(
     data.leaves.some(
       (l) =>
         l.teacherId === teacherId &&
-        ["已登记","已通过"].includes(l.status) &&
+        isBlockingTimeRangeLeave(l) &&
         overlapsLeave(date, time, duration, l.start, l.end),
     )
   )
@@ -377,6 +417,7 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
 
     case "lesson.reschedule":
     case "lesson.cancel":
+    case "lesson.verifyCancel":
     case "lesson.changeTeacher": {
       const targetId = "id" in command ? command.id : undefined;
       const targetStudentId = "studentId" in command ? command.studentId : current.lessons.find((l) => l.id === targetId)?.studentId;
@@ -393,7 +434,12 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
         : undefined;
       base.slotLocks = structuredClone(current.slotLocks ?? []);
       base.credits = [...current.credits];
-      if (current.tasks?.some((t) => t.rebooking) || command.type === "lesson.changeTeacher") {
+      if (
+        current.tasks?.some((t) => t.rebooking || t.sourceType === "lesson") ||
+        command.type === "lesson.changeTeacher" ||
+        command.type === "lesson.cancel" ||
+        command.type === "lesson.verifyCancel"
+      ) {
         base.tasks = structuredClone(current.tasks ?? []);
       }
       return base;
@@ -499,6 +545,12 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       base.feedback = fid
         ? cloneMatching(current.feedback, (f) => f.id === fid)
         : [...current.feedback];
+      base.tasks = fid
+        ? cloneMatching(
+            current.tasks ?? [],
+            (t) => t.sourceType === "feedback" && t.sourceId === fid,
+          )
+        : [...(current.tasks ?? [])];
       base.actions = [...current.actions];
       base.catalog = structuredClone(current.catalog);
       return base;
@@ -550,9 +602,10 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
         command.type === "leave.request" ? command.leave.teacherId : command.teacherId;
       base.teachers = cloneMatching(current.teachers, (t) => t.id === targetTeacherId);
       base.leaves = [...current.leaves];
-      if (command.type === "teacher.leave" && command.cancelLessons) {
+      if (command.type === "teacher.leave") {
         base.lessons = cloneMatching(current.lessons, (l) => l.teacherId === targetTeacherId);
-        base.students = structuredClone(current.students);
+        base.tasks = [...(current.tasks ?? [])];
+        base.teacherMessages = [...(current.teacherMessages ?? [])];
       }
       return base;
     }
@@ -563,7 +616,14 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       if (targetLeave) {
         base.teachers = cloneMatching(current.teachers, (t) => t.id === targetLeave.teacherId);
         base.lessons = cloneMatching(current.lessons, (l) => l.teacherId === targetLeave.teacherId);
+        base.tasks = [...(current.tasks ?? [])];
+        base.teacherMessages = [...(current.teacherMessages ?? [])];
       }
+      return base;
+    }
+
+    case "leave.withdraw": {
+      base.leaves = cloneMatching(current.leaves, (l) => l.id === command.id);
       return base;
     }
 
@@ -598,6 +658,30 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
     case "training.attempt.submit":
       base.trainingAttempts = [...(current.trainingAttempts ?? [])];
       base.teachers = cloneMatching(current.teachers, (t) => t.id === command.teacherId);
+      return base;
+
+    case "notification.ack":
+    case "notification.ackAll":
+      base.notificationAcks = current.notificationAcks
+        ? Object.fromEntries(
+            Object.entries(current.notificationAcks).map(([k, list]) => [k, [...list]]),
+          )
+        : {};
+      return base;
+
+    case "checkin.resolve":
+      base.teacherCheckIns = cloneMatching(
+        current.teacherCheckIns ?? [],
+        (c) => c.id === command.id,
+      );
+      return base;
+
+    case "lesson.attendanceFollowUp.resolve":
+    case "lesson.networkAlert.resolve":
+      base.lessons = cloneMatching(
+        current.lessons,
+        (l) => l.id === command.lessonId,
+      );
       return base;
 
     default:
@@ -786,6 +870,7 @@ export function transition(
         title: `${t.name}${title}`,
         sourceType: "teacher",
         sourceId,
+        teacherId: t.id,
         lessonIds: courses.map((item) => item.id),
         note: `涉及 ${courses.length} 节课，请核对安排并联系家长。`,
       });
@@ -998,9 +1083,99 @@ export function transition(
     l.status = "已取消";
     return charge;
   }
+  function resolveCancellationSettlement(
+    l: Lesson,
+    params: {
+      responsibility: "学员" | "老师" | "平台";
+      kind?: string;
+      cancelledAt?: string;
+      waived?: boolean;
+      waiverMode?: "none" | "entitlement" | "leader_override";
+    },
+  ) {
+    const matchingLeave =
+      params.responsibility === "老师"
+        ? findMatchingEffectiveLeaveForLesson(data.leaves, l)
+        : undefined;
+    const cancelAt =
+      params.cancelledAt || matchingLeave?.submittedAt || recordedAt;
+    const leadMinutes =
+      (Date.parse(l.date + "T" + l.time + ":00+08:00") - Date.parse(cancelAt)) /
+      60000;
+    if (!Number.isFinite(leadMinutes)) throw new Error("取消时间无效");
+    const wantsWaiver =
+      params.waiverMode === "entitlement" ||
+      params.waiverMode === "leader_override" ||
+      (params.waiverMode === undefined && Boolean(params.waived));
+    const isWithin3hStudentLeave =
+      params.responsibility === "学员" &&
+      params.kind === "学员请假" &&
+      leadMinutes < 180;
+    let waived = false;
+    let waiverType: "entitlement" | "leader_override" | undefined;
+    let waivedBy: string | undefined;
+    let entitlementAfter: number | undefined;
+    if (isWithin3hStudentLeave && wantsWaiver) {
+      const entitlement = getStudentCancelEntitlement(data, l.studentId);
+      if (params.waiverMode === "entitlement" && entitlement.remaining <= 0) {
+        throw new Error("当前学员没有可用的新购免扣权益");
+      }
+      waiverType =
+        params.waiverMode === "leader_override"
+          ? "leader_override"
+          : entitlement.remaining > 0
+            ? "entitlement"
+            : "leader_override";
+      waived = true;
+      waivedBy = command.operator || "教务";
+      if (waiverType === "entitlement") {
+        entitlementAfter = Math.max(0, entitlement.remaining - 1);
+      }
+    } else if (
+      !isWithin3hStudentLeave &&
+      params.kind !== "学员请假" &&
+      wantsWaiver
+    ) {
+      waived = Boolean(params.waived);
+      if (waived) waivedBy = command.operator || "TM";
+    } else if (
+      params.responsibility === "老师" &&
+      params.kind !== "学员请假" &&
+      matchingLeave?.waiveCancelPenalty
+    ) {
+      waived = true;
+      waivedBy = matchingLeave.reviewedBy || matchingLeave.submittedBy || "TM";
+    }
+    const charge = params.kind
+      ? settleCancellation(l, {
+          kind: params.kind,
+          at: cancelAt,
+          responsibility: params.responsibility,
+          waived,
+          ...(waiverType ? { waiverType } : {}),
+          ...(waived && waivedBy ? { waivedBy } : {}),
+        })
+      : undefined;
+    const waiverSummary =
+      waiverType === "entitlement"
+        ? `（使用新购免扣权益，剩余 ${entitlementAfter} 次）`
+        : waiverType === "leader_override"
+          ? "（教务组长特批免扣）"
+          : "";
+    return {
+      charge,
+      waiverType,
+      waiverSummary,
+    };
+  }
   function notifyAbsence(l: Lesson, person: "学员" | "老师", at: string) {
     l.attendanceMessages ??= {};
     l.attendanceMessages[person] ??= at;
+    if (person === "学员") l.absenceNotice = "已送达";
+  }
+  function notifyPostClassAbsence(l: Lesson, person: "学员" | "老师", at: string) {
+    l.absenceNotifications ??= {};
+    l.absenceNotifications[person] ??= at;
     if (person === "学员") l.absenceNotice = "已送达";
   }
   function confirmAbsence(l: Lesson, person: "学员" | "老师") {
@@ -1033,9 +1208,11 @@ export function transition(
           if (l.attendance === command.person + "缺席") l.attendance = "正常";
         }
         l[key] ||= new Date(at + 8 * 3600000).toISOString().slice(11, 16);
+      } else if (command.result === "缺席") {
+        notifyPostClassAbsence(l, command.person, command.at);
+        confirmAbsence(l, command.person);
       } else {
         notifyAbsence(l, command.person, command.at);
-        if (command.result === "缺席") confirmAbsence(l, command.person);
       }
       break;
     }
@@ -1745,33 +1922,6 @@ export function transition(
             detail: "已停止本地排课，外部账号权限待核实。",
           },
         ];
-        for (const step of s.serviceStopResults.filter(
-          (item) => item.status !== "本地模拟完成",
-        )) {
-          if (
-            !data.tasks.some(
-              (task) =>
-                task.studentId === s.id &&
-                task.title === `退款停用：${step.step}` &&
-                task.status === "待处理",
-            )
-          )
-            data.tasks.unshift({
-              id: id(),
-              studentId: s.id,
-              title: `退款停用：${step.step}`,
-              owner: s.owner || "待分配",
-              dueDate: "",
-              note: step.detail,
-              status: "待处理",
-              result: "",
-              completedAt: "",
-              sourceType: "student",
-              sourceId: `refund:${s.id}:${step.step}`,
-              createdAt: recordedAt,
-              createdBy: command.operator || "教务",
-            });
-        }
       }
       event(command.status, command.reason, s.id);
       if (command.status === "退费")
@@ -1837,11 +1987,18 @@ export function transition(
       );
       if (task.status === "已完成")
         throw new Error("这条待办已经完成，请勿重复提交");
+      if (task.sourceType === "teacher" && task.sourceId?.startsWith("offboard-notice:"))
+        throw new Error("请前往老师学员列表勾选「老师离职通知」完成此待办");
       if (task.rebooking) throw new Error("请先完成对应课程的重新安排，系统会自动完成此待办");
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
       task.status = "已完成";
       task.result = command.result?.trim() || "";
       task.completedAt = recordedAt;
       task.completedBy = command.operator || "教务";
+      task.completedByAccountId = command.operatorAccountId;
+      task.completedByRoleId = actorAccount?.roleId;
       event(
         "完成待办",
         `${task.title}${task.result ? `：${task.result}` : ""}`,
@@ -1946,16 +2103,38 @@ export function transition(
     case "service.add": {
       if (!command.content.trim()) throw new Error("请填写回访内容");
       student(command.studentId);
-      event(
-        "回访",
-        command.content +
-          (command.satisfaction ? ` · 满意度：${command.satisfaction}` : ""),
-        command.studentId,
-      );
-      if(command.stars!==undefined){
-        if(!Number.isInteger(command.stars)||command.stars<1||command.stars>5)throw new Error("请评 1 至 5 星");
-        data.events[0].visit={stars:command.stars,stage:command.stage||"常规跟进",text:command.content,evidence:command.evidence||""};
-        data.events[0].content=`${data.events[0].visit.stage} · ${command.stars} 星 · ${command.content}`;
+      if (command.stars !== undefined) {
+        if (!Number.isInteger(command.stars) || command.stars < 1 || command.stars > 5)
+          throw new Error("请评 1 至 5 星");
+        const screenshots = command.screenshots ?? [];
+        const legacyEvidence = command.evidence?.trim() || "";
+        if (
+          [1, 2, 5].includes(command.stars) &&
+          screenshots.length === 0 &&
+          !legacyEvidence
+        ) {
+          throw new Error("1、2、5 星回访请至少上传 1 张反馈截图");
+        }
+        const stage = command.stage || "常规跟进";
+        event(
+          "回访",
+          `${stage} · ${command.stars} 星 · ${command.content}`,
+          command.studentId,
+        );
+        data.events[0].visit = {
+          stars: command.stars,
+          stage,
+          text: command.content,
+          evidence: screenshots[0]?.dataUrl || legacyEvidence,
+          ...(screenshots.length ? { screenshots } : {}),
+        };
+      } else {
+        event(
+          "回访",
+          command.content +
+            (command.satisfaction ? ` · 满意度：${command.satisfaction}` : ""),
+          command.studentId,
+        );
       }
       message = "回访已记录";
       break;
@@ -2022,6 +2201,8 @@ export function transition(
         throw new Error("本次排课只能选择一本教材");
       for (const [slotIndex,slot] of command.slots.entries()) {
         const t = teacher(slot.teacherId ?? command.teacherId);
+        const teamIssue = teacherTeamMatchIssue(data, s, t);
+        if (teamIssue) throw new Error(teamIssue);
         const material = slot.material ?? command.material;
         const materialIssue = materialMatchIssue(data, s, t, material);
         if (materialIssue) throw new Error(materialIssue);
@@ -2125,6 +2306,10 @@ export function transition(
       const accountIssue = schedulingBookingIssue(data, l.studentId, [command.teacherId]);
       if (accountIssue) throw new Error(accountIssue);
       if (l.status !== "未开始") throw new Error("只能调整尚未开始的课程");
+      const nowMs = schedulingNow();
+      if (isLessonInClassInChangeLockWindow(l, nowMs)) {
+        throw new Error(lessonChangeLockMessage("reschedule"));
+      }
       if (command.teacherId !== l.teacherId) throw new Error("换老师需先取消原预约，再重新排课");
       const t = teacher(command.teacherId);
       const s = student(l.studentId);
@@ -2146,6 +2331,9 @@ export function transition(
       );
       if (reasons.length) throw new Error(reasons[0]);
       if (command.date < DEMO_TODAY) throw new Error("请选择今天或之后的时间");
+      if (isLessonInClassInChangeLockWindow({ date: command.date, time: command.time }, nowMs)) {
+        throw new Error(`新上课时间距离当前不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（或已过时），请选择更晚的时间`);
+      }
       const before = `${l.date} ${l.time}`;
       if (l.kind === "固定课" && !l.fixedOrigin)
         l.fixedOrigin = { date: l.date, time: l.time };
@@ -2199,19 +2387,43 @@ export function transition(
       event("考勤核实", command.reason + " · " + command.note, l.studentId, l.teacherId);
       if (command.reason === "学员缺席" || command.reason === "老师缺席") {
         const person = command.reason === "老师缺席" ? "老师" : "学员";
+        if (person === "学员" && l.teacherAttendance?.some((tag) => tag === "缺席" || tag === "迟到" || tag === "早退")) {
+          l.teacherAttendance = ["正常"];
+        }
+        if (person === "老师" && l.studentAttendance?.includes("缺席")) {
+          l.studentAttendance = ["正常"];
+        }
+        delete l.classInTeacherExceptionMinutes;
+        delete l.classInTeacherLateMinutes;
+        delete l.classInTeacherEarlyMinutes;
         confirmAbsence(l, person);
-        notifyAbsence(l, person, recordedAt);
+        if (person === "学员") l.absenceNotice = "已送达";
       } else if (command.deduct !== undefined && (command.reason === "老师迟到" || command.reason === "老师早退")) {
         (l.attendanceFinal ??= {}).老师 = true;
         l.attendance = command.reason;
         l.teacherAttendance = [command.reason === "老师迟到" ? "迟到" : "早退"];
+        delete l.classInTeacherLateMinutes;
+        delete l.classInTeacherEarlyMinutes;
         if (command.minutes !== undefined) {
           l.classInTeacherExceptionMinutes = command.minutes;
           if (command.reason === "老师迟到") l.classInTeacherLateMinutes = command.minutes;
           else l.classInTeacherEarlyMinutes = command.minutes;
+        } else {
+          delete l.classInTeacherExceptionMinutes;
         }
         (l.attendanceFinal ??= {}).学员 = true;
-        if (!l.studentAttendance?.length) l.studentAttendance = ["正常"];
+        if (!l.studentAttendance?.length || l.studentAttendance.includes("缺席")) {
+          l.studentAttendance = ["正常"];
+        }
+      } else if (command.deduct !== undefined) {
+        if (["学员缺席", "老师缺席", "老师迟到", "老师早退"].includes(l.attendance)) {
+          l.attendance = "正常";
+          l.teacherAttendance = ["正常"];
+          l.studentAttendance = ["正常"];
+          delete l.classInTeacherExceptionMinutes;
+          delete l.classInTeacherLateMinutes;
+          delete l.classInTeacherEarlyMinutes;
+        }
       }
       if (command.deduct !== undefined) {
         deduct(l, command.deduct, command.deduct ? command.units : undefined);
@@ -2241,57 +2453,22 @@ export function transition(
       const l = lesson(command.id);
       if (l.status === "已取消") throw new Error("这节课已经取消");
       if (!command.reason.trim()) throw new Error("请选择取消原因");
-      if (bothAttendedInClassIn(l)) l.classInAttendanceIssue = cancellationAttendanceConflict;
-      const cancelAt = command.cancelledAt || recordedAt;
-      const leadMinutes =
-        (Date.parse(l.date + "T" + l.time + ":00+08:00") - Date.parse(cancelAt)) /
-        60000;
-      if (!Number.isFinite(leadMinutes)) throw new Error("取消时间无效");
-      const wantsWaiver =
-        command.waiverMode === "entitlement" ||
-        command.waiverMode === "leader_override" ||
-        (command.waiverMode === undefined && Boolean(command.waived));
-      const isWithin3hStudentLeave =
-        command.responsibility === "学员" &&
-        command.kind === "学员请假" &&
-        leadMinutes < 180;
-      let waived = false;
-      let waiverType: "entitlement" | "leader_override" | undefined;
-      let waivedBy: string | undefined;
-      let entitlementAfter: number | undefined;
-      if (isWithin3hStudentLeave && wantsWaiver) {
-        const entitlement = getStudentCancelEntitlement(data, l.studentId);
-        if (command.waiverMode === "entitlement" && entitlement.remaining <= 0) {
-          throw new Error("当前学员没有可用的新购免扣权益");
+      const isClassInInboundCancel =
+        command.operator === "ClassIn 同步" && !command.operatorAccountId;
+      if (!isClassInInboundCancel) {
+        if (l.status !== "未开始") {
+          throw new Error("只能取消尚未开始的课程；已开课或已结束课程请改用「异常登记」或更正结果");
         }
-        waiverType =
-          command.waiverMode === "leader_override"
-            ? "leader_override"
-            : entitlement.remaining > 0
-              ? "entitlement"
-              : "leader_override";
-        waived = true;
-        waivedBy = command.operator || "教务";
-        if (waiverType === "entitlement") {
-          entitlementAfter = Math.max(0, entitlement.remaining - 1);
+        if (isLessonInClassInChangeLockWindow(l, schedulingNow())) {
+          throw new Error(lessonChangeLockMessage("cancel"));
         }
-      } else if (!isWithin3hStudentLeave && command.kind !== "学员请假" && wantsWaiver) {
-        waived = Boolean(command.waived);
       }
-      const charge = command.kind ? settleCancellation(l, {
-        kind: command.kind,
-        at: cancelAt,
-        responsibility: command.responsibility,
-        waived,
-        ...(waiverType ? { waiverType, waivedBy } : {}),
-      }) : undefined;
+      if (bothAttendedInClassIn(l)) l.classInAttendanceIssue = cancellationAttendanceConflict;
+      const { charge, waiverType, waiverSummary } = resolveCancellationSettlement(
+        l,
+        command,
+      );
       l.status = "已取消";
-      const waiverSummary =
-        waiverType === "entitlement"
-          ? `（使用新购免扣权益，剩余 ${entitlementAfter} 次）`
-          : waiverType === "leader_override"
-            ? "（教务组长特批免扣）"
-            : "";
       l.note = `${command.responsibility}原因：${command.reason}${waiverSummary}`;
       if (charge === undefined) addTask({
         studentId: l.studentId,
@@ -2323,6 +2500,60 @@ export function transition(
                 ? "课程已取消，已由教务组长特批免扣课时"
                 : "课程已取消，本节不扣课时"
             : `课程已取消，本节扣 ${charge} 课时`;
+      break;
+    }
+    case "lesson.verifyCancel": {
+      const l = lesson(command.id);
+      if (l.status !== "已取消") {
+        throw new Error("仅支持核实已取消课程");
+      }
+      if (l.cancellation) {
+        throw new Error("这节课的取消原因已核实");
+      }
+      if (!command.kind.trim()) {
+        throw new Error("请选择取消类型");
+      }
+      if (!command.reason.trim()) {
+        throw new Error("请填写核实说明");
+      }
+      const { charge, waiverType, waiverSummary } = resolveCancellationSettlement(
+        l,
+        command,
+      );
+      if (charge === undefined) {
+        throw new Error("请选择有效的取消类型");
+      }
+      l.note = `${command.responsibility}原因（外部取消核实）：${command.reason.trim()}${waiverSummary}`;
+      const resultSummary = `${command.responsibility}（${command.kind}）${waiverSummary}：${command.reason.trim()}${charge > 0 ? `；补扣 ${charge} 课时` : "；不扣课时"}`;
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
+      for (const t of data.tasks ?? []) {
+        if (
+          t.status === "待处理" &&
+          t.sourceType === "lesson" &&
+          (t.sourceId === l.id || t.lessonIds?.includes(l.id))
+        ) {
+          t.status = "已完成";
+          t.completedAt = recordedAt;
+          t.completedBy = command.operator || "教务";
+          t.completedByAccountId = command.operatorAccountId;
+          t.completedByRoleId = actorAccount?.roleId;
+          t.result = resultSummary;
+        }
+      }
+      event("核实外部取消", l.note, l.studentId, l.teacherId, {
+        relatedType: "lesson",
+        relatedId: l.id,
+      });
+      message =
+        charge === 0
+          ? waiverType === "entitlement"
+            ? "外部取消已核实，已使用 1 次新购免扣权益，本节不扣课时"
+            : waiverType === "leader_override"
+              ? "外部取消已核实，已由教务组长特批免扣课时"
+              : "外部取消已核实，本节不扣课时"
+          : `外部取消已核实，本节补扣 ${charge} 课时`;
       break;
     }
     case "lesson.changeTeacher": {
@@ -2391,7 +2622,7 @@ export function transition(
           if (command.conclusion === "老师缺席" || command.conclusion === "学员缺席") {
             const person = command.conclusion === "老师缺席" ? "老师" : "学员";
             confirmAbsence(l, person);
-            notifyAbsence(l, person, recordedAt);
+            if (person === "学员") l.absenceNotice = "已送达";
           } else if (command.conclusion === "正常上课" || (network && command.networkOutcome === "正常完课")) {
             l.attendance = "正常";
             l.attendanceFinal = { 老师: true, 学员: true };
@@ -2409,7 +2640,7 @@ export function transition(
         if (command.decision === "缺席") {
           l.attendance = "学员缺席";
           l.studentAttendance = ["缺席"];
-          notifyAbsence(l, "学员", recordedAt);
+          l.absenceNotice = "已送达";
         }
         if (command.operator !== "系统自动扣课") {
           l.note = command.reason;
@@ -2447,13 +2678,22 @@ export function transition(
       if (
         command.attendance !== undefined &&
         (command.attendance !== l.attendance ||
-          (command.attendance === "正常" && /迟到|早退|缺席/.test(l.incident?.reason ?? "")))
+          (command.attendance === "正常" && Boolean(l.incident)))
       ) {
         l.attendance = command.attendance;
         delete l.teacherAttendance;
         delete l.studentAttendance;
-        if (l.incident && /缺席|迟到|早退/.test(l.incident.reason)) delete l.incident;
+        if (
+          l.incident &&
+          (command.attendance === "正常" ||
+            /缺席|迟到|早退/.test(l.incident.reason))
+        ) {
+          delete l.incident;
+        }
         if (command.attendance === "正常") {
+          delete l.classInTeacherExceptionMinutes;
+          delete l.classInTeacherLateMinutes;
+          delete l.classInTeacherEarlyMinutes;
           l.attendanceFinal = { 老师: true, 学员: true };
           l.teacherAttendance = ["正常"];
           l.studentAttendance = ["正常"];
@@ -2505,6 +2745,9 @@ export function transition(
       const input = command.feedback;
       const learner = student(input.studentId);
       const tutor = teacher(input.teacherId);
+      const entrySource = command.entrySource ?? "cs";
+      const autoArchived = Boolean(command.autoArchived);
+      const createdAt = command.createdAt || recordedAt;
       const fields = details(
         "categories" in input
           ? input
@@ -2526,6 +2769,7 @@ export function transition(
             },
       );
       const repeat =
+        !autoArchived &&
         fields.rating === "差评" &&
         data.feedback.some(
           (record) =>
@@ -2539,19 +2783,36 @@ export function transition(
         ...fields,
         id: `FB-${id()}`,
         category: fields.categories[0] || "",
-        status: fields.rating === "好评" ? "等待判定" : "待处理",
+        status: autoArchived
+          ? "已完成"
+          : fields.rating === "好评"
+            ? "等待判定"
+            : "待处理",
         processNote: "",
         verdict: "",
         measures: [],
         repeat,
+        entrySource,
+        ...(autoArchived ? { autoArchived: true } : {}),
+        ...(command.classInScore !== undefined
+          ? { classInScore: command.classInScore }
+          : {}),
+        ...(command.classInComment !== undefined
+          ? { classInComment: command.classInComment }
+          : {}),
+        createdAt,
       });
-      followUp(record, "反馈资料", "登记反馈");
+      followUp(
+        record,
+        "反馈资料",
+        autoArchived ? "ClassIn 课后评价自动归档" : "登记反馈",
+      );
       data.feedback.unshift(record);
       event("登记反馈", record.content, record.studentId, record.teacherId, {
         relatedType: "feedback",
         relatedId: record.id,
       });
-      if (record.status !== "已完成")
+      if (!autoArchived && record.status !== "已完成")
         addTask({
           studentId: learner.id,
           title: record.rating === "好评" ? "审核学员好评" : "跟进学生反馈",
@@ -2561,11 +2822,12 @@ export function transition(
           sourceId: record.id,
           lessonIds: record.lessonId ? [record.lessonId] : [],
         });
-      message = "反馈已登记";
+      message = autoArchived ? "ClassIn 评价已自动归档" : "反馈已登记";
       break;
     }
     case "feedback.edit": {
       const record = feedback(command.id);
+      const wasAutoArchived = Boolean(record.autoArchived);
       const fields = details(command.feedback);
       const labels: Record<keyof FeedbackDetailsInput, string> = {
         studentId: "学员",
@@ -2606,6 +2868,17 @@ export function transition(
         )
         .map((field) => labels[field]);
       Object.assign(record, fields, { category: fields.categories[0] || "" });
+      if (wasAutoArchived) {
+        record.autoArchived = false;
+        if (
+          fields.rating === "差评" &&
+          record.status === "已完成" &&
+          !record.completedBy
+        ) {
+          record.status = "待处理";
+          if (!record.customerProgress) record.customerProgress = "未处理";
+        }
+      }
       record.repeat =
         fields.rating === "差评" &&
         data.feedback.some(
@@ -2652,6 +2925,10 @@ export function transition(
         message = "内容没有变化";
         break;
       }
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
+      if (record.autoArchived) record.autoArchived = false;
       record.customerProgress = command.progress;
       record.customerResult = command.result;
       record.processNote = command.note;
@@ -2665,6 +2942,29 @@ export function transition(
               : ["处理中", "已处理", "待回访"].includes(command.progress)
                 ? "处理中"
                 : "待处理";
+      if (command.progress === "已完成") {
+        record.completedAt = recordedAt;
+        record.completedBy = command.operator || actorAccount?.name || "教务";
+        record.completedByAccountId = command.operatorAccountId;
+        record.completedByRoleId = actorAccount?.roleId;
+        for (const t of data.tasks) {
+          if (
+            t.sourceType === "feedback" &&
+            t.sourceId === record.id &&
+            t.status !== "已完成"
+          ) {
+            t.status = "已完成";
+            t.completedAt = recordedAt;
+            t.completedBy = record.completedBy;
+            t.result = command.note || "已确认结单";
+          }
+        }
+      } else if (command.progress !== "") {
+        delete record.completedAt;
+        delete record.completedBy;
+        delete record.completedByAccountId;
+        delete record.completedByRoleId;
+      }
       followUp(
         record,
         "客服处理",
@@ -2708,27 +3008,36 @@ export function transition(
         message = "内容没有变化";
         break;
       }
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
+      if (record.autoArchived) record.autoArchived = false;
       record.jointVerdict = command.jointVerdict;
       if (record.tmResult !== command.result) record.tmPayRuleVersion = command.result === "处理成功" ? (data.payRuleChanges?.length ?? 0) : undefined;
       record.tmResult = command.result;
       record.tmDate = command.date;
       record.tmNote = command.note;
       const terminalTmResults = ["处理成功", "处理失败", "无需处理", "判定无效"];
-      if (
-        (record.rating === "好评" || record.status === "等待判定") &&
-        terminalTmResults.includes(command.result)
-      ) {
-        record.status = "已完成";
-        if (record.customerProgress === "待TM判定") {
-          record.customerProgress = "已完成";
-        }
-        for (const t of data.tasks) {
-          if (t.sourceType === "feedback" && t.sourceId === record.id && t.status !== "已完成") {
-            t.status = "已完成";
-            t.completedAt = recordedAt;
-            t.completedBy = command.operator || "教务";
-            t.result = `TM 审核：${command.result}`;
+      if (terminalTmResults.includes(command.result)) {
+        if (record.rating === "好评") {
+          record.status = "已完成";
+          if (record.customerProgress === "待TM判定") {
+            record.customerProgress = "已完成";
           }
+          record.completedAt ||= recordedAt;
+          record.completedBy ||= command.operator || actorAccount?.name || "教务";
+          record.completedByAccountId ||= command.operatorAccountId;
+          record.completedByRoleId ||= actorAccount?.roleId;
+          for (const t of data.tasks) {
+            if (t.sourceType === "feedback" && t.sourceId === record.id && t.status !== "已完成") {
+              t.status = "已完成";
+              t.completedAt = recordedAt;
+              t.completedBy = command.operator || actorAccount?.name || "教务";
+              t.result = `TM 审核：${command.result}`;
+            }
+          }
+        } else if (record.status === "等待判定") {
+          record.status = "处理中";
         }
       }
       followUp(
@@ -2888,15 +3197,12 @@ export function transition(
       if (scheduleError) throw new Error(scheduleError);
       const found = data.teachers.find((t) => t.id === command.teacher.id);
       const nextTeam = parsedTeacher.data.team?.trim() || undefined;
-      const nextGroup = parsedTeacher.data.group?.trim() || undefined;
-      if (Boolean(nextTeam) !== Boolean(nextGroup)) throw new Error("请同时选择所属队伍和组别");
-      if (nextTeam && (!found || found.team !== nextTeam || found.group !== nextGroup)) {
-        const teamEntry = data.catalog.find(c => c.type === "队伍" && c.name === nextTeam && c.enabled);
-        if (!teamEntry || !data.catalog.some(c => c.type === "组别" && c.parentId === teamEntry.id && c.name === nextGroup && c.enabled))
-          throw new Error("请选择基础资料中启用的队伍与组别");
+      if (nextTeam && (!found || found.team !== nextTeam)) {
+        if (!data.catalog.some(c => c.type === "队伍" && c.name === nextTeam && c.enabled))
+          throw new Error("请选择基础资料中启用的队伍");
       }
       parsedTeacher.data.team = nextTeam;
-      parsedTeacher.data.group = nextGroup;
+      delete parsedTeacher.data.group;
       if (found?.classInUid && parsedTeacher.data.classInUid !== undefined && found.classInUid !== parsedTeacher.data.classInUid) throw new Error("老师 ClassIn 账号不能直接改绑，请先核实已有课程与班级");
       for (const tag of parsedTeacher.data.tags) {
         if (found?.tags.includes(tag)) continue;
@@ -2921,6 +3227,7 @@ export function transition(
       parsedTeacher.data.status = found ? found.status : "在职";
       if (found) {
         const currentDay = new Date(Date.parse(recordedAt) + 8 * 3600000).toISOString().slice(0, 10);
+        const referenceToday = currentDay < DEMO_TODAY ? currentDay : DEMO_TODAY;
         if (found.payMode && parsedTeacher.data.payMode && found.payMode !== parsedTeacher.data.payMode) {
           const history = (found.payModeHistory ??= []);
           if (history.at(-1)?.until !== currentDay) history.push({ until: currentDay, mode: found.payMode });
@@ -2942,7 +3249,6 @@ export function transition(
             (parsedTeacher.data.availabilityFrom !== found.availabilityFrom
               ? parsedTeacher.data.availabilityFrom
               : undefined);
-          const referenceToday = currentDay < DEMO_TODAY ? currentDay : DEMO_TODAY;
           const effective = explicitDate || DEMO_TODAY;
           if (command.scheduleEffectiveDate && !isScheduleDate(command.scheduleEffectiveDate)) {
             throw new Error("请选择有效的课表生效日期");
@@ -2987,6 +3293,31 @@ export function transition(
             }
           }
         }
+        const pendingCheckSchedule = JSON.stringify([
+          parsedTeacher.data.availability,
+          parsedTeacher.data.availabilityFrom,
+          parsedTeacher.data.availabilitySource,
+          parsedTeacher.data.pendingSchedule,
+        ]);
+        if (beforeSchedule && beforeSchedule !== pendingCheckSchedule) {
+          const availabilityConflicts = findTeacherAvailabilityChangeConflicts(
+            data.lessons,
+            found,
+            parsedTeacher.data,
+            referenceToday,
+          );
+          if (availabilityConflicts.length > 0) {
+            const preview = availabilityConflicts
+              .slice(0, 3)
+              .map((l) => `${l.date} ${l.time}`)
+              .join("、");
+            throw new Error(
+              command.clearPendingSchedule
+                ? `有 ${availabilityConflicts.length} 节未开始课程依赖待生效课表（如 ${preview}），请先联系教务取消或改期后再撤销`
+                : `新可用时间与 ${availabilityConflicts.length} 节未开始课程冲突（如 ${preview}），请先联系教务取消或改期，或延后课表生效日期后再保存`,
+            );
+          }
+        }
       }
       parsedTeacher.data.teacherNumber = found?.teacherNumber || newTeacherNumber(data.teachers);
       if (found) {
@@ -3010,9 +3341,10 @@ export function transition(
           (l) =>
             l.teacherId === command.teacher.id &&
             l.date >= DEMO_TODAY &&
-            l.status === "未开始",
+            l.status === "未开始" &&
+            l.conflict,
         )) {
-          l.conflict =
+          if (
             isAvailable(
               data,
               l.teacherId,
@@ -3023,44 +3355,170 @@ export function transition(
               l.id,
               false,
               true,
-            ).length > 0;
+            ).length === 0
+          ) {
+            l.conflict = false;
+          }
         }
-        const impacted = data.lessons.filter(
-          (item) =>
-            item.teacherId === command.teacher.id &&
-            item.date >= DEMO_TODAY &&
-            item.status === "未开始" &&
-            item.conflict,
-        );
-        teacherTasks(
-          parsedTeacher.data,
-          impacted,
-          "调整可上课时间",
-          `availability:${command.teacher.id}:${afterSchedule}`,
-        );
       }
       event("修改老师", "更新老师资料与可上课时间", "", command.teacher.id);
       break;
     }
     case "leave.request":
     case "teacher.leave": {
-      const info = command.type === "leave.request" ? command.leave : command;
+      const isTeacherRequest = command.type === "leave.request";
+      const info = isTeacherRequest ? command.leave : command;
       const t = teacher(info.teacherId);
-      if (!info.start || !info.end || info.end < info.start || !info.reason.trim()) throw new Error("请检查请假起止时间和原因");
-      if (data.leaves.some(l=>l.teacherId===t.id && l.start===info.start && l.end===info.end && l.status==="已登记")) {message="请假已登记";break;}
-      const impacted = data.lessons.filter(l=>l.teacherId===t.id && l.status==="未开始" && overlapsLeave(l.date,l.time,l.duration,info.start,info.end));
-      data.leaves.push({id:id(),teacherId:t.id,start:info.start,end:info.end,reason:info.reason,status:"已登记"});
-      teacherTasks(t,impacted,"请假，需要核对课程",`leave:${t.id}:${info.start}:${info.end}`);
-      impacted.forEach(l=>{l.leaveFlag=true;});
-      event("老师请假",`${info.start} 至 ${info.end}，涉及 ${impacted.length} 节已排课`,"",t.id);
-      pushTeacherMessage(
-        t.id,
-        "academic",
-        "请假记录已更新 / Leave Recorded",
-        `${info.start} 至 ${info.end} 请假已登记（${info.reason}）`,
-        "/me/attendance",
-      );
-      message=`请假已登记，${impacted.length} 节课由教务跟进`;
+      if (t.status === "已离职") {
+        throw new Error("已离职老师不可申请或登记请假");
+      }
+      const mode = info.mode ?? "time_range";
+      const reasonText = info.reason.trim();
+      if (!reasonText) throw new Error("请填写请假或取消原因");
+
+      const sameLessonSelection = (a?: string[], b?: string[]) => {
+        const sa = [...new Set(a ?? [])].sort();
+        const sb = [...new Set(b ?? [])].sort();
+        return sa.length === sb.length && sa.every((v, idx) => v === sb[idx]);
+      };
+
+      let start = "";
+      let end = "";
+      let selectedLessonIds: string[] | undefined;
+      let impacted: Lesson[] = [];
+
+      if (mode === "lessons") {
+        const uniqueIds = [...new Set((info.lessonIds ?? []).filter(Boolean))];
+        if (!uniqueIds.length) {
+          throw new Error("请至少选择一节需要取消的课程");
+        }
+        const selected = uniqueIds.map((lid) => lesson(lid));
+        for (const item of selected) {
+          if (item.teacherId !== t.id) {
+            throw new Error("只能选择该老师名下的课程");
+          }
+          if (item.status !== "未开始") {
+            throw new Error("仅可选择尚未开始的课程");
+          }
+        }
+        const window = deriveLeaveWindowFromLessons(selected);
+        start = window.start;
+        end = window.end;
+        selectedLessonIds = uniqueIds;
+        impacted = selected;
+      } else {
+        start = info.start?.trim() || "";
+        end = info.end?.trim() || "";
+        const toBoundIso = (value: string, endOfDay = false) => {
+          const trimmed = value.trim().replace(" ", "T");
+          if (trimmed.length === 10) {
+            return `${trimmed}T${endOfDay ? "23:59:59" : "00:00:00"}+08:00`;
+          }
+          if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+            return `${trimmed}+08:00`;
+          }
+          return `${trimmed.slice(0, 16)}:00+08:00`;
+        };
+        const startMs = start
+          ? Date.parse(toBoundIso(start, false))
+          : Number.NaN;
+        const endMs = end
+          ? Date.parse(toBoundIso(end, true))
+          : Number.NaN;
+        if (!start || !end || !Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+          throw new Error("请检查请假起止时间和原因");
+        }
+        impacted = data.lessons.filter(
+          (l) =>
+            l.teacherId === t.id &&
+            l.status === "未开始" &&
+            overlapsLeave(l.date, l.time, l.duration, start, end),
+        );
+      }
+
+      const targetStatus = isTeacherRequest ? "待审批" : "已登记";
+      if (
+        data.leaves.some(
+          (l) =>
+            l.teacherId === t.id &&
+            l.status === targetStatus &&
+            (l.mode ?? "time_range") === mode &&
+            (mode === "lessons"
+              ? sameLessonSelection(l.lessonIds, selectedLessonIds)
+              : l.start === start && l.end === end),
+        )
+      ) {
+        message = isTeacherRequest ? "已有相同的待审批申请" : "请假已登记";
+        break;
+      }
+
+      const leaveId = id();
+      const leaveRecord: DemoState["leaves"][number] = {
+        id: leaveId,
+        teacherId: t.id,
+        mode,
+        start,
+        end,
+        ...(selectedLessonIds ? { lessonIds: selectedLessonIds } : {}),
+        affectedLessonIds: impacted.map((l) => l.id),
+        reason: reasonText,
+        status: targetStatus,
+        source: isTeacherRequest ? "teacher" : "tm",
+        submittedAt: recordedAt,
+        submittedBy: command.operator || (isTeacherRequest ? t.name : "TM"),
+        submittedByAccountId: command.operatorAccountId,
+        ...(!isTeacherRequest && command.waiveCancelPenalty
+          ? { waiveCancelPenalty: true }
+          : {}),
+      };
+      data.leaves.push(leaveRecord);
+
+      if (isTeacherRequest) {
+        event(
+          mode === "lessons" ? "老师取消课申请" : "老师请假申请",
+          mode === "lessons"
+            ? `申请取消 ${impacted.length} 节课程（${reasonText}）`
+            : `${start} 至 ${end}，涉及 ${impacted.length} 节已排课（${reasonText}）`,
+          "",
+          t.id,
+        );
+        message =
+          mode === "lessons"
+            ? "取消课申请已提交，等待 TM 审批"
+            : "请假申请已提交，等待 TM 审批";
+      } else {
+        impacted.forEach((l) => {
+          l.leaveFlag = true;
+        });
+        teacherTasks(
+          t,
+          impacted,
+          mode === "lessons"
+            ? "申请取消课程，需要通知学员"
+            : "请假，需要核对课程",
+          `leave:${leaveId}`,
+        );
+        event(
+          mode === "lessons" ? "登记老师取消课" : "老师请假",
+          mode === "lessons"
+            ? `登记取消 ${impacted.length} 节课程（${reasonText}）`
+            : `${start} 至 ${end}，涉及 ${impacted.length} 节已排课`,
+          "",
+          t.id,
+        );
+        pushTeacherMessage(
+          t.id,
+          "academic",
+          mode === "lessons"
+            ? "取消课记录已更新 / Lesson Cancellation Recorded"
+            : "请假记录已更新 / Leave Recorded",
+          mode === "lessons"
+            ? `已登记取消 ${impacted.length} 节课程（${reasonText}）`
+            : `${start} 至 ${end} 请假已登记（${reasonText}）`,
+          "/me/attendance",
+        );
+        message = `请假已登记，${impacted.length} 节课由教务跟进`;
+      }
       break;
     }
     case "teacher.offboard": {
@@ -3196,15 +3654,22 @@ export function transition(
       );
       if (noticeTask) {
         if (command.notified) {
+          const actorAccount = command.operatorAccountId
+            ? data.accounts.find((a) => a.id === command.operatorAccountId)
+            : undefined;
           noticeTask.status = "已完成";
           noticeTask.result = "已通知学员老师离职";
           noticeTask.completedAt = recordedAt;
           noticeTask.completedBy = command.operator || "教务";
+          noticeTask.completedByAccountId = command.operatorAccountId;
+          noticeTask.completedByRoleId = actorAccount?.roleId;
         } else {
           noticeTask.status = "待处理";
           noticeTask.result = "";
           noticeTask.completedAt = "";
           noticeTask.completedBy = undefined;
+          noticeTask.completedByAccountId = undefined;
+          noticeTask.completedByRoleId = undefined;
         }
       }
       event(
@@ -3474,13 +3939,20 @@ export function transition(
       ) {
         throw new Error("老师端登录账号请在老师详情页管理");
       }
-      if (command.account.roleId === "admin" ? command.account.scope !== "全部" : !["全部", "本队", "本组"].includes(command.account.scope)) throw new Error("数据范围只能选择全部、本队或本组，管理员使用全部");
-      if (!!command.account.team !== !!command.account.group?.trim()) throw new Error("队伍与队内组别需一起填写");
-      if (["本队", "本组"].includes(command.account.scope) && !command.account.team) throw new Error("请先分配队伍与组别");
-      if (command.account.team && (!a || a.team !== command.account.team || a.group !== command.account.group)) {
-        const team = data.catalog.find(c => c.type === "队伍" && c.name === command.account.team && c.enabled);
-        if (!team || !data.catalog.some(c => c.type === "组别" && c.parentId === team.id && c.name === command.account.group && c.enabled))
-          throw new Error("请选择基础资料中启用的队伍与组别");
+      const isTmAccount = command.account.roleId === "tm";
+      if (isTmAccount) {
+        delete command.account.team;
+        delete command.account.group;
+        command.account.scope = "直属老师";
+      } else {
+        if (command.account.roleId === "admin" ? command.account.scope !== "全部" : !["全部", "本队", "本组"].includes(command.account.scope)) throw new Error("数据范围只能选择全部、本队或本组，管理员使用全部");
+        if (!!command.account.team !== !!command.account.group?.trim()) throw new Error("队伍与队内组别需一起填写");
+        if (["本队", "本组"].includes(command.account.scope) && !command.account.team) throw new Error("请先分配队伍与组别");
+        if (command.account.team && (!a || a.team !== command.account.team || a.group !== command.account.group)) {
+          const team = data.catalog.find(c => c.type === "队伍" && c.name === command.account.team && c.enabled);
+          if (!team || !data.catalog.some(c => c.type === "组别" && c.parentId === team.id && c.name === command.account.group && c.enabled))
+            throw new Error("请选择基础资料中启用的队伍与组别");
+        }
       }
 
       if (
@@ -3548,23 +4020,16 @@ export function transition(
           }
           for (const tutor of data.teachers) {
             if (incoming.type === "队伍" && tutor.team === previous.name) tutor.team = incoming.name;
-            if (incoming.type === "组别" && tutor.team === team?.name && tutor.group === previous.name) tutor.group = incoming.name;
           }
         }
       }
       if (incoming.type === "项目") {
         incoming.historicalChannelIds = [...new Set([...(previous?.historicalChannelIds || []), ...(previous?.channelIds || [])])];
-        incoming.scopeChannelId = previous?.scopeChannelId;
-
-        if (incoming.parentId && (!incoming.channelIds || incoming.parentId !== previous?.parentId)) {
-          incoming.channelIds = [incoming.parentId];
-          incoming.scopeChannelId = incoming.parentId;
-        } else if (incoming.channelIds?.length && (!incoming.parentId || !incoming.channelIds.includes(incoming.parentId))) {
-          incoming.parentId = incoming.channelIds[0];
-          incoming.scopeChannelId = incoming.parentId;
-        } else if (incoming.channelIds && !incoming.channelIds.length) {
-          delete incoming.parentId;
+        if (incoming.channelIds === undefined) {
+          incoming.channelIds = previous?.channelIds ?? [];
         }
+        delete incoming.parentId;
+        delete incoming.scopeChannelId;
         if (incoming.unitPrice !== undefined && (!Number.isFinite(incoming.unitPrice) || incoming.unitPrice < 0))
           throw new Error("请填写有效的结算单价");
         for (const channelId of incoming.channelIds || []) {
@@ -3575,7 +4040,7 @@ export function transition(
           throw new Error("请填写正整数月应上课数");
         if (previous && previous.name !== incoming.name)
           for (const student of data.students)
-            if (student.project === previous.name && data.catalog.some(c => c.name === student.channel && [...(previous.channelIds || []), ...(previous.historicalChannelIds || [])].includes(c.id))) student.project = incoming.name;
+            if (student.project === previous.name) student.project = incoming.name;
       }
       if(previous && incoming.type === "渠道" && incoming.name !== previous.name)
         for(const student of data.students) if(student.channel === previous.name) student.channel = incoming.name;
@@ -3584,9 +4049,8 @@ export function transition(
           { at: recordedAt, lessons: incoming.monthlyLessons, operator: command.operator || "教务" }];
       }
       if (incoming.type === "项目" || incoming.type === "渠道") {
-        if (data.catalog.some(item => item.id !== incoming.id && item.type === incoming.type &&
-          item.name.trim() === incoming.name.trim() && (incoming.type === "渠道" || [...(item.channelIds || []), ...(item.historicalChannelIds || [])].some(id => [...(incoming.channelIds || []), ...(incoming.historicalChannelIds || [])].includes(id)))))
-          throw new Error("同一合作渠道不能关联同名的不同项目");
+        if (data.catalog.some(item => item.id !== incoming.id && item.type === incoming.type && item.name.trim() === incoming.name.trim()))
+          throw new Error(incoming.type === "渠道" ? "已有同名渠道" : "已有同名项目");
       }
       if (incoming.type === "渠道" && command.projectIds) {
         for (const id of command.projectIds) {
@@ -3598,14 +4062,12 @@ export function transition(
           const linked = project.channelIds?.includes(incoming.id) || false;
           const selected = command.projectIds.includes(project.id);
           if (linked === selected) continue;
-          if (selected && data.catalog.some(p => p.type === "项目" && p.id !== project.id && p.name.trim() === project.name.trim() && [...(p.channelIds || []), ...(p.historicalChannelIds || [])].includes(incoming.id)))
-            throw new Error("同一合作渠道不能关联同名的不同项目");
           project.historicalChannelIds = [...new Set([...(project.historicalChannelIds || []), ...(project.channelIds || [])])];
           project.channelIds = selected
             ? [...(project.channelIds || []), incoming.id]
             : (project.channelIds || []).filter(id => id !== incoming.id);
-          if (selected && !project.parentId) project.parentId = incoming.id;
-          else if (!selected && project.parentId === incoming.id) project.parentId = project.channelIds[0];
+          delete project.parentId;
+          delete project.scopeChannelId;
         }
       }
       if (command.entry.type === "反馈分类") {
@@ -3727,42 +4189,91 @@ export function transition(
         data.leaves.find((l) => l.id === command.id),
         "找不到这条申请",
       );
-      if(leave.status !== "待审批")throw new Error("该请假记录无需审批");
+      if (leave.status !== "待审批") throw new Error("该请假记录无需审批");
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
+      const t = teacher(leave.teacherId);
+      const isLessonsMode = (leave.mode ?? "time_range") === "lessons";
+      const reviewNote = command.note?.trim() || "";
       leave.status = command.approve ? "已通过" : "已驳回";
+      leave.reviewedAt = recordedAt;
+      leave.reviewedBy = command.operator || "TM";
+      leave.reviewedByAccountId = command.operatorAccountId;
+      leave.reviewedByRoleId = actorAccount?.roleId;
+      if (reviewNote) leave.reviewNote = reviewNote;
+
       if (command.approve) {
-        const t = teacher(leave.teacherId);
+        if (command.waiveCancelPenalty) {
+          leave.waiveCancelPenalty = true;
+        }
         const impacted = data.lessons.filter(
           (item) =>
             item.teacherId === t.id &&
             item.status === "未开始" &&
-            overlapsLeave(
-              item.date,
-              item.time,
-              item.duration,
-              leave.start,
-              leave.end,
-            ),
+            leaveAffectsLesson(leave, item),
         );
+        leave.affectedLessonIds = impacted.map((item) => item.id);
         impacted.forEach((item) => {
           item.leaveFlag = true;
         });
         teacherTasks(
           t,
           impacted,
-          "请假，需要核对课程",
-          `leave:${t.id}:${leave.start}:${leave.end}`,
+          isLessonsMode
+            ? "申请取消课程，需要通知学员"
+            : "请假，需要核对课程",
+          `leave:${leave.id}`,
+        );
+        event(
+          isLessonsMode ? "审批通过老师取消课" : "审批通过老师请假",
+          isLessonsMode
+            ? `通过取消 ${impacted.length} 节课程申请，涉及 ${new Set(impacted.map((i) => i.studentId)).size} 位学员`
+            : `${leave.start} 至 ${leave.end} 请假通过，涉及 ${impacted.length} 节已排课`,
+          "",
+          t.id,
+        );
+      } else {
+        event(
+          isLessonsMode ? "驳回老师取消课" : "驳回老师请假",
+          `${leave.start} 至 ${leave.end}${reviewNote ? `：${reviewNote}` : ""}`,
+          "",
+          t.id,
         );
       }
       pushTeacherMessage(
         leave.teacherId,
         "academic",
         command.approve
-          ? "请假审批通过 / Leave Approved"
-          : "请假审批未通过 / Leave Rejected",
-        `${leave.start} 至 ${leave.end} 的请假申请已${command.approve ? "通过" : "驳回"}`,
+          ? isLessonsMode
+            ? "取消课审批通过 / Cancellation Approved"
+            : "请假审批通过 / Leave Approved"
+          : isLessonsMode
+            ? "取消课审批未通过 / Cancellation Rejected"
+            : "请假审批未通过 / Leave Rejected",
+        `${leave.start} 至 ${leave.end} 的${isLessonsMode ? "取消课" : "请假"}申请已${command.approve ? "通过" : "驳回"}${reviewNote ? `（${reviewNote}）` : ""}`,
         "/me/attendance",
       );
-      message = command.approve ? "请假已通过" : "申请已驳回";
+      message = command.approve ? "申请已审批通过" : "申请已驳回";
+      break;
+    }
+    case "leave.withdraw": {
+      const leave = required(
+        data.leaves.find((l) => l.id === command.id),
+        "找不到这条申请",
+      );
+      if (leave.status !== "待审批") {
+        throw new Error("仅待审批的申请可撤回");
+      }
+      leave.status = "已撤回";
+      leave.withdrawnAt = recordedAt;
+      event(
+        "撤回请假申请",
+        `${leave.start} 至 ${leave.end}（${leave.reason}）`,
+        "",
+        leave.teacherId,
+      );
+      message = "申请已撤回";
       break;
     }
     case "language.set":
@@ -3893,13 +4404,53 @@ export function transition(
     case "trainingCourse.save": {
       const payload = command.course;
       if (!payload.title.trim()) throw new Error("请填写课程标题");
+      if (
+        !Number.isInteger(payload.passScore) ||
+        payload.passScore < 0 ||
+        payload.passScore > 100
+      ) {
+        throw new Error("及格分数需在 0–100 之间");
+      }
       const nextId = payload.id || id();
       const idx = data.trainingCourses.findIndex((item) => item.id === nextId);
+      const existing = idx >= 0 ? data.trainingCourses[idx] : undefined;
+      const existingMaterialIds = new Set(existing?.materials.map((m) => m.id) ?? []);
+      for (const mat of payload.materials) {
+        if (!existingMaterialIds.has(mat.id) && mat.kind !== "pdf" && mat.kind !== "video") {
+          throw new Error("培训资料仅支持 PDF 文档或视频");
+        }
+      }
+      const normalizedQuestions = payload.questions.map((q, qIdx) => {
+        const prompt = q.prompt.trim();
+        if (!prompt) {
+          throw new Error(`第 ${qIdx + 1} 题缺少题干`);
+        }
+        const options = q.options.map((opt) => opt.trim());
+        if (options.length < 2 || options.some((opt) => !opt)) {
+          throw new Error(`第 ${qIdx + 1} 题至少需要 2 个非空选项`);
+        }
+        const answerIndices = [...new Set(q.answerIndices)]
+          .filter((n) => n >= 0 && n < options.length)
+          .sort((a, b) => a - b);
+        if (answerIndices.length === 0) {
+          throw new Error(`第 ${qIdx + 1} 题请至少设置 1 个正确答案`);
+        }
+        if (!q.multi && answerIndices.length !== 1) {
+          throw new Error(`第 ${qIdx + 1} 题为单选题，只能设置 1 个正确答案`);
+        }
+        return {
+          ...q,
+          prompt,
+          options,
+          answerIndices,
+        };
+      });
       const item: TrainingCourse = {
         ...payload,
         id: nextId,
         title: payload.title.trim(),
         summary: payload.summary.trim(),
+        questions: normalizedQuestions,
         updatedAt: recordedAt,
       };
       if (idx >= 0) data.trainingCourses[idx] = item;
@@ -4039,6 +4590,133 @@ export function transition(
       message = existing ? "Student feedback updated" : "Student feedback submitted";
       break;
     }
+    case "notification.ack": {
+      const ackAccountId =
+        command.operatorAccountId ||
+        data.accounts.find((a) => a.roleId === "admin" && a.enabled)?.id ||
+        "u1";
+      const ackName =
+        command.operator ||
+        data.accounts.find((a) => a.id === ackAccountId)?.name ||
+        "管理员";
+      data.notificationAcks ??= {};
+      const existing = data.notificationAcks[command.id] ?? [];
+      if (existing.length === 0) {
+        data.notificationAcks[command.id] = [
+          { accountId: ackAccountId, name: ackName, at: recordedAt },
+        ];
+        message = "已确认知晓";
+      } else {
+        message =
+          existing[0].accountId === ackAccountId
+            ? "已确认知晓"
+            : `${existing[0].name} 已确认知晓`;
+      }
+      break;
+    }
+    case "notification.ackAll": {
+      const ackAccountId =
+        command.operatorAccountId ||
+        data.accounts.find((a) => a.roleId === "admin" && a.enabled)?.id ||
+        "u1";
+      const ackName =
+        command.operator ||
+        data.accounts.find((a) => a.id === ackAccountId)?.name ||
+        "管理员";
+      data.notificationAcks ??= {};
+      for (const notifId of command.ids) {
+        const existing = data.notificationAcks[notifId] ?? [];
+        if (existing.length === 0) {
+          data.notificationAcks[notifId] = [
+            { accountId: ackAccountId, name: ackName, at: recordedAt },
+          ];
+        }
+      }
+      message = "已全部标为已知晓";
+      break;
+    }
+    case "checkin.resolve": {
+      const record = required(
+        (data.teacherCheckIns ?? []).find((item) => item.id === command.id),
+        "找不到这条打卡提醒",
+      );
+      if (record.status !== "missed" || record.resolvedAt) {
+        throw new Error("这条未打卡提醒已经处理");
+      }
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
+      record.resolvedAt = recordedAt;
+      record.resolvedBy = command.operator || "教务";
+      record.resolvedByAccountId = command.operatorAccountId;
+      record.resolvedByRoleId = actorAccount?.roleId;
+      record.resolutionNote = command.note?.trim() || "已核实跟进";
+      event(
+        "处理未打卡提醒",
+        `${teacher(record.teacherId).name} · ${record.date} 首课 ${record.firstLessonStart}：${record.resolutionNote}`,
+        "",
+        record.teacherId,
+      );
+      message = "已标记未打卡提醒为已处理";
+      break;
+    }
+    case "lesson.attendanceFollowUp.resolve": {
+      const l = lesson(command.lessonId);
+      if (!l.attendanceMessages?.[command.person]) {
+        throw new Error("这节课没有对应的未到堂提醒");
+      }
+      if (l.attendanceHandled?.[command.person]) {
+        throw new Error("这条未到堂提醒已经处理");
+      }
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
+      l.attendanceHandled ??= {};
+      l.attendanceHandled[command.person] = {
+        at: recordedAt,
+        by: command.operator || "教务",
+        byAccountId: command.operatorAccountId,
+        byRoleId: actorAccount?.roleId,
+        note: command.note?.trim() || "已核实跟进",
+      };
+      event(
+        "处理考勤提醒",
+        `${l.date} ${l.time} ${command.person}未到堂提醒：${l.attendanceHandled[command.person]!.note}`,
+        l.studentId,
+        l.teacherId,
+        { relatedType: "lesson", relatedId: l.id },
+      );
+      message = "已标记考勤提醒为已处理";
+      break;
+    }
+    case "lesson.networkAlert.resolve": {
+      const l = lesson(command.lessonId);
+      if (!l.networkAlertAt) {
+        throw new Error("这节课没有课中网络异常提醒");
+      }
+      if (l.networkHandled) {
+        throw new Error("这条课中网络异常提醒已经处理");
+      }
+      const actorAccount = command.operatorAccountId
+        ? data.accounts.find((a) => a.id === command.operatorAccountId)
+        : undefined;
+      l.networkHandled = {
+        at: recordedAt,
+        by: command.operator || "教务",
+        byAccountId: command.operatorAccountId,
+        byRoleId: actorAccount?.roleId,
+        note: command.note?.trim() || "已核实跟进",
+      };
+      event(
+        "处理网络异常提醒",
+        `${l.date} ${l.time} 课中网络异常：${l.networkHandled.note}`,
+        l.studentId,
+        l.teacherId,
+        { relatedType: "lesson", relatedId: l.id },
+      );
+      message = "已标记课中网络异常提醒为已处理";
+      break;
+    }
     default: {
       const exhaustive: never = command;
       throw new Error(`Unsupported command ${exhaustive}`);
@@ -4060,6 +4738,13 @@ export function transition(
         if (!owner || (!owner.enabled && before?.ownerAccountId !== owner.id) || owner.roleId !== "ops") throw new Error("请选择启用的负责教务账号");
         next.owner = owner.name;
       }
+      if (command.type !== "student.import" && next.teacherId && next.teacherId !== before?.teacherId) {
+        const assignedTeacher = data.teachers.find((t) => t.id === next.teacherId);
+        if (assignedTeacher) {
+          const teamIssue = teacherTeamMatchIssue(data, next, assignedTeacher);
+          if (teamIssue) throw new Error(teamIssue);
+        }
+      }
       if (before && before.channel === next.channel && before.project === next.project) continue;
       if (!next.channel && !next.project) continue;
       const channel = data.catalog.find(c => c.type === "渠道" && c.name === next.channel && c.enabled);
@@ -4071,6 +4756,19 @@ export function transition(
   refreshOffboardRebooking(data);
   if (command.type === "report.save") {
     return { data: autoSettleLessons(data, operationsNow()), message };
+  }
+  if (
+    [
+      "lesson.cancel",
+      "lesson.verifyCancel",
+      "lesson.attendance",
+      "lesson.incident",
+      "lesson.resolve",
+      "lesson.correct",
+      "student.lifecycle",
+    ].includes(command.type)
+  ) {
+    return { data: syncStudentRiskTasks(data, operationsNow(), DEMO_TODAY), message };
   }
   return { data, message };
 }

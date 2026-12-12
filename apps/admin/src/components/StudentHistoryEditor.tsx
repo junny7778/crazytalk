@@ -273,6 +273,7 @@ export default function StudentHistoryEditor({
       </div>
       <Modal
         open={discard}
+        width={400}
         title="放弃未保存的内容？"
         onClose={() => setDiscard(false)}
         footer={

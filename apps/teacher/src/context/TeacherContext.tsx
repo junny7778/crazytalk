@@ -4,6 +4,8 @@ import {
   checkInWindowStatus,
   DEMO_TODAY,
   canEditReportInPayPeriod,
+  isTeacherAbsent,
+  isTeacherStudentAbsent,
   requiresPostClassPhoto,
   rulesForPeriod,
   type Announcement,
@@ -111,7 +113,12 @@ export function TeacherPortalProvider({
   const feedback = useMemo(
     () =>
       data.feedback.filter(
-        (item) => item.teacherId === teacher?.id && item.status === "已完成",
+        (item) =>
+          item.teacherId === teacher?.id &&
+          !item.autoArchived &&
+          (businessMode() ||
+            item.status === "已完成" ||
+            item.tmResult === "处理成功"),
       ),
     [data.feedback, teacher?.id],
   );
@@ -169,12 +176,19 @@ export function TeacherPortalProvider({
     () =>
       lessons.filter((lesson) => {
         if (!canEditReportInPayPeriod(data, lesson)) return false;
+        if (
+          lesson.status === "已取消" ||
+          isTeacherAbsent(lesson) ||
+          isTeacherStudentAbsent(lesson, studentCancelMinutes)
+        ) {
+          return false;
+        }
         const needPhoto = requiresPostClassPhoto(lesson, studentCancelMinutes);
         const existingReport = reports.find((r) => r.lessonId === lesson.id);
         if (needPhoto) {
           return !existingReport?.screenshot;
         }
-        return !existingReport && lesson.status !== "已取消" && lesson.status !== "缺席";
+        return !existingReport;
       }),
     [data, lessons, reports, studentCancelMinutes],
   );

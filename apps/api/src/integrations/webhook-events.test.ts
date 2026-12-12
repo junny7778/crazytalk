@@ -29,6 +29,8 @@ function makeLessonAndTx(lessonPatch: Partial<Lesson> = {}) {
     ...lessonPatch,
   };
   currentState.lessons = [lesson];
+  const networkReports = new Map<string, Record<string, unknown>>();
+  const classroomExits = new Map<string, Record<string, unknown>>();
   const tx = {
     classInLesson: {
       findFirst: async () => ({
@@ -39,10 +41,32 @@ function makeLessonAndTx(lessonPatch: Partial<Lesson> = {}) {
         studentUid: "s-uid",
       }),
     },
+    classInNetworkReport: {
+      upsert: async ({ where, create, update }: { where: { id: string }; create: Record<string, unknown>; update: Record<string, unknown> }) => {
+        const next = networkReports.has(where.id)
+          ? { ...networkReports.get(where.id)!, ...update }
+          : create;
+        networkReports.set(where.id, next);
+        return next;
+      },
+      findMany: async ({ where }: { where: { lessonId: string } }) =>
+        Array.from(networkReports.values()).filter((row) => row.lessonId === where.lessonId),
+    },
+    classInClassroomExit: {
+      upsert: async ({ where, create, update }: { where: { id: string }; create: Record<string, unknown>; update: Record<string, unknown> }) => {
+        const next = classroomExits.has(where.id)
+          ? { ...classroomExits.get(where.id)!, ...update }
+          : create;
+        classroomExits.set(where.id, next);
+        return next;
+      },
+      findMany: async ({ where }: { where: { lessonId: string } }) =>
+        Array.from(classroomExits.values()).filter((row) => row.lessonId === where.lessonId),
+    },
   } as never;
   const start = Math.floor(Date.parse("2026-11-02T19:00:00+08:00") / 1000);
   const end = start + 25 * 60;
-  return { tx, start, end };
+  return { tx, start, end, networkReports, classroomExits };
 }
 
 describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
@@ -237,8 +261,8 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
     expect(updated.classInAttendanceIssue).toContain("已有到堂记录，与摘要缺席矛盾");
   });
 
-  it("G2: 正常或轻微波动的 Net 回调不生成网络异常事件", async () => {
-    const { tx, start } = makeLessonAndTx();
+  it("G2: 仅 good/normal/bad 或单成员糟糕/掉线不足 3 次时标正常，不生成网络异常事件", async () => {
+    const { tx, start, networkReports } = makeLessonAndTx();
     const initialEvents = currentState.events.length;
 
     const r1 = await applyClassInEvent(tx, {
@@ -247,8 +271,8 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
       ClassID: "200",
       UID: "s-uid",
       ActionTime: start + 300,
-      Data: { good: 591, normal: 0, poor: 0, bad: 0, notReach: 0, total: 591, loss: 0, avgDelay: 12 },
-    });
+      Data: { good: 591, normal: 0, poor: 0, bad: 0, notReach: 0, total: 591, loss: 0, avgDelay: "12" },
+    }, "net-1");
     const r2 = await applyClassInEvent(tx, {
       Cmd: "Net",
       CourseID: "100",
@@ -256,49 +280,291 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
       UID: "t-uid",
       ActionTime: start + 600,
       Data: { good: 111, normal: 0, poor: 0, bad: 9, notReach: 0, total: 120, loss: 0, avgDelay: 14 },
-    });
+    }, "net-2");
+    const r3 = await applyClassInEvent(tx, {
+      Cmd: "Net",
+      CourseID: "100",
+      ClassID: "200",
+      UID: "s-uid",
+      ActionTime: start + 900,
+      Data: { good: 49, normal: 1, poor: 4, bad: 0, notReach: 1, total: 55, loss: 14, udpTotalPkts: 110, avgDelay: 0 },
+    }, "net-3");
+    const r4 = await applyClassInEvent(tx, {
+      Cmd: "Net",
+      CourseID: "100",
+      ClassID: "200",
+      UID: "s-uid",
+      ActionTime: start + 1200,
+      Data: { good: 40, normal: 0, poor: 2, bad: 0, notReach: 0, total: 42, loss: 1, udpTotalPkts: 80, avgDelay: "68.5" },
+    }, "net-4");
 
-    expect(r1).toBeNull();
-    expect(r2).toBeNull();
+    expect([r1, r2, r3, r4]).toEqual([null, null, null, null]);
+    expect(networkReports.size).toBe(4);
+    expect(currentState.lessons[0].classInNetworkSummary?.status).toBe("正常");
+    expect(currentState.lessons[0].classInNetworkSummary?.studentIssueCount).toBe(2);
+    expect(currentState.lessons[0].classInNetworkSummary?.teacherIssueCount).toBe(0);
     expect(currentState.events.length).toBe(initialEvents);
   });
 
-  it("G2: 真正异常的 Net 回调写入带成员与指标摘要的事件，同一成员同一课节去重", async () => {
-    const { tx, start } = makeLessonAndTx();
+  it("G2: 同一成员 >= 3 次糟糕/掉线上报标网络异常，并支持 67371111 退出原因与 Device 记录", async () => {
+    const { tx, start, classroomExits } = makeLessonAndTx();
     const initialEvents = currentState.events.length;
 
-    const r1 = await applyClassInEvent(tx, {
-      Cmd: "Net",
+    await applyClassInEvent(tx, {
+      Cmd: 67371107,
+      CourseID: "100",
+      ClassID: "200",
+      UID: "t-uid",
+      Identity: 3,
+      Device: 9,
+      ActionTime: start,
+    }, "in-t");
+
+    await applyClassInEvent(tx, {
+      Cmd: 67371111,
       CourseID: "100",
       ClassID: "200",
       UID: "s-uid",
-      ActionTime: start + 320,
-      Data: { good: 49, normal: 1, poor: 4, bad: 0, notReach: 1, total: 55, loss: 14, udpTotalPkts: 110, avgDelay: 0 },
-    });
-    const r2 = await applyClassInEvent(tx, {
-      Cmd: "Net",
-      CourseID: "100",
-      ClassID: "200",
-      UID: "s-uid",
+      Identity: 1,
+      ClientID: 0,
+      Reason: 56,
       ActionTime: start + 420,
-      Data: { good: 30, normal: 0, poor: 10, bad: 10, notReach: 2, total: 52, loss: 20, udpTotalPkts: 100, avgDelay: 350 },
-    });
-    const rTeacher = await applyClassInEvent(tx, {
+    }, "exit-s");
+
+    for (const [idx, patch] of [
+      { poor: 4, notReach: 0 },
+      { poor: 0, notReach: 2 },
+      { poor: 3, notReach: 1 },
+    ].entries()) {
+      await applyClassInEvent(tx, {
+        Cmd: "Net",
+        CourseID: "100",
+        ClassID: "200",
+        UID: "s-uid",
+        ActionTime: start + (idx + 1) * 300,
+        Data: { good: 40, normal: 0, bad: 0, total: 50, avgDelay: "79", avgVariance: "2.126", ...patch },
+      }, `net-s-${idx}`);
+    }
+
+    // 老师端仅 bad>0（不是 poor/notReach）不计糟糕
+    await applyClassInEvent(tx, {
       Cmd: "Net",
       CourseID: "100",
       ClassID: "200",
       UID: "t-uid",
-      ActionTime: start + 450,
-      Data: { good: 40, normal: 0, poor: 10, bad: 5, notReach: 1, total: 56, loss: 0, avgDelay: 18 },
+      ActionTime: start + 300,
+      Data: { good: 100, normal: 0, bad: 20, poor: 0, notReach: 0, total: 120, avgDelay: 18 },
+    }, "net-t-1");
+
+    const updated = currentState.lessons[0];
+    expect(updated.classInTeacherDevice).toBe(9);
+    expect(classroomExits.size).toBe(1);
+    expect(updated.classInNetworkSummary?.status).toBe("网络异常");
+    expect(updated.classInNetworkSummary?.studentIssueCount).toBe(3);
+    expect(updated.classInNetworkSummary?.studentDisconnectCount).toBe(1);
+    expect(updated.classInNetworkSummary?.teacherIssueCount).toBe(0);
+    const netEvents = currentState.events.filter((e) => e.type === "网络报告待核实");
+    expect(netEvents).toHaveLength(1);
+    expect(netEvents[0].content).toContain("学员本节课出现 3 次糟糕/掉线网络上报");
+    expect(currentState.events.length).toBe(initialEvents + 1);
+    expect(updated.networkAlertAt).toBe(new Date((start + 900) * 1000).toISOString());
+    expect(updated.networkAlertSides).toEqual(["学员"]);
+  });
+
+  it("课后收到 Net 上报仍更新网络明细，但不触发课中网络异常告警", async () => {
+    const { tx, start, end } = makeLessonAndTx();
+
+    for (const idx of [0, 1, 2]) {
+      await applyClassInEvent(tx, {
+        Cmd: "Net",
+        CourseID: "100",
+        ClassID: "200",
+        UID: "t-uid",
+        ActionTime: end + (idx + 1) * 60,
+        Data: { good: 30, normal: 0, poor: 2, bad: 0, notReach: 1, total: 33, avgDelay: 80 },
+      }, `net-after-${idx}`);
+    }
+
+    const updated = currentState.lessons[0];
+    expect(updated.classInNetworkSummary?.status).toBe("网络异常");
+    expect(updated.classInNetworkSummary?.teacherIssueCount).toBe(3);
+    expect(updated.networkAlertAt).toBeUndefined();
+    expect(updated.networkAlertSides).toBeUndefined();
+  });
+
+  it("课中 67371111 连续网络掉线 >= 2 次时即使暂无 Net 报告也触发课中网络异常告警", async () => {
+    const { tx, start } = makeLessonAndTx();
+
+    await applyClassInEvent(tx, {
+      Cmd: 67371111,
+      CourseID: "100",
+      ClassID: "200",
+      UID: "t-uid",
+      Identity: 3,
+      Reason: 56,
+      ActionTime: start + 180,
+    }, "exit-t-1");
+    expect(currentState.lessons[0].networkAlertAt).toBeUndefined();
+
+    await applyClassInEvent(tx, {
+      Cmd: 67371111,
+      CourseID: "100",
+      ClassID: "200",
+      UID: "t-uid",
+      Identity: 3,
+      Reason: 6,
+      ActionTime: start + 360,
+    }, "exit-t-2");
+
+    const updated = currentState.lessons[0];
+    expect(updated.networkAlertAt).toBe(new Date((start + 360) * 1000).toISOString());
+    expect(updated.networkAlertSides).toEqual(["老师"]);
+  });
+});
+
+describe("ClassIn Rating webhook 1-5 星课后评价与覆盖更新", () => {
+  it("1–2 星写入待处理差评并关联课节，3–5 星自动归档为好评，T2S 被过滤不误入库", async () => {
+    // 1. T2S（老师评学生）被忽略返回错误提示
+    {
+      const { tx, end } = makeLessonAndTx();
+      const beforeCount = currentState.feedback.length;
+      const err = await applyClassInEvent(tx, {
+        Cmd: "Rating",
+        CourseID: "100",
+        ClassID: "200",
+        TUID: "t-uid",
+        ActionTime: end + 60,
+        Comments: {
+          "s-uid": { T2S: { Score: 5, Comment: "Good student" } },
+        },
+      });
+      expect(err).toBe("评价未包含本节学员对老师的评分");
+      expect(currentState.feedback.length).toBe(beforeCount);
+    }
+
+    // 2. 1 星 & 2 星 -> 差评 + 待处理 + entrySource="classin" + autoArchived falsy
+    for (const [score, grade] of [[1, "一星"], [2, "二星"]] as const) {
+      const { tx, end } = makeLessonAndTx();
+      currentState.feedback = [];
+      const err = await applyClassInEvent(tx, {
+        Cmd: "Rating",
+        CourseID: "100",
+        ClassID: "200",
+        TUID: "t-uid",
+        ActionTime: end + 60,
+        Comments: {
+          "s-uid": { S2T: { Score: score, Comment: "  老师语速偏快  " } },
+        },
+      });
+      expect(err).toBeNull();
+      expect(currentState.feedback).toHaveLength(1);
+      expect(currentState.feedback[0]).toMatchObject({
+        lessonId: "wh-lesson-1",
+        rating: "差评",
+        grade,
+        entrySource: "classin",
+        status: "待处理",
+        classInScore: score,
+        classInComment: "老师语速偏快",
+        content: "老师语速偏快",
+        date: "2026-11-02",
+      });
+      expect(currentState.feedback[0].autoArchived).toBeFalsy();
+    }
+
+    // 3. 3/4/5 星 -> 好评 + 已完成 + autoArchived=true，Comment 为 null/空时回退默认文案
+    for (const [score, grade] of [[3, "三星"], [4, "四星"], [5, "五星"]] as const) {
+      const { tx, end } = makeLessonAndTx();
+      currentState.feedback = [];
+      const err = await applyClassInEvent(tx, {
+        Cmd: "Rating",
+        CourseID: "100",
+        ClassID: "200",
+        TUID: "t-uid",
+        ActionTime: end + 90,
+        Comments: {
+          "s-uid": { S2T: { Score: score, Comment: score === 4 ? null : "" } },
+        },
+      });
+      expect(err).toBeNull();
+      expect(currentState.feedback).toHaveLength(1);
+      expect(currentState.feedback[0]).toMatchObject({
+        lessonId: "wh-lesson-1",
+        rating: "好评",
+        grade,
+        entrySource: "classin",
+        autoArchived: true,
+        status: "已完成",
+        classInScore: score,
+        classInComment: "",
+        content: `ClassIn ${score} 星评价`,
+      });
+    }
+  });
+
+  it("同课节多次提交 Rating 覆盖更新同一记录：4 星改 2 星激活待办，2 星改 5 星保留处理中", async () => {
+    const { tx, end } = makeLessonAndTx();
+    currentState.feedback = [];
+
+    // 4 星自动归档
+    await applyClassInEvent(tx, {
+      Cmd: "Rating",
+      CourseID: "100",
+      ClassID: "200",
+      TUID: "t-uid",
+      ActionTime: end + 60,
+      Comments: {
+        "s-uid": { S2T: { Score: 4, Comment: "还可以" } },
+      },
+    });
+    expect(currentState.feedback).toHaveLength(1);
+    const recordId = currentState.feedback[0].id;
+    expect(currentState.feedback[0].autoArchived).toBe(true);
+    expect(currentState.feedback[0].status).toBe("已完成");
+
+    // 学员二次评价改为 2 星 -> 同记录激活为 待处理 差评
+    await applyClassInEvent(tx, {
+      Cmd: "Rating",
+      CourseID: "100",
+      ClassID: "200",
+      TUID: "t-uid",
+      ActionTime: end + 120,
+      Comments: {
+        "s-uid": { S2T: { Score: 2, Comment: "后面回看觉得互动太少" } },
+      },
+    });
+    expect(currentState.feedback).toHaveLength(1);
+    expect(currentState.feedback[0]).toMatchObject({
+      id: recordId,
+      rating: "差评",
+      grade: "二星",
+      status: "待处理",
+      customerProgress: "未处理",
+      autoArchived: false,
+      classInScore: 2,
+      content: "后面回看觉得互动太少",
     });
 
-    expect(r1).toBeNull();
-    expect(r2).toBeNull();
-    expect(rTeacher).toBeNull();
-    expect(currentState.events.length).toBe(initialEvents + 2);
-    const netEvents = currentState.events.filter((e) => e.type === "网络报告待核实");
-    expect(netEvents).toHaveLength(2);
-    expect(netEvents.some((e) => e.content.includes("学员网络异常") && e.content.includes("断连 1 次") && e.content.includes("丢包 14"))).toBe(true);
-    expect(netEvents.some((e) => e.content.includes("老师网络异常") && e.content.includes("断连 1 次"))).toBe(true);
+    // 客服改为处理中后，学员再次改为 5 星 -> 不自动结单，保留处理中
+    currentState.feedback[0].status = "处理中";
+    await applyClassInEvent(tx, {
+      Cmd: "Rating",
+      CourseID: "100",
+      ClassID: "200",
+      TUID: "t-uid",
+      ActionTime: end + 180,
+      Comments: {
+        "s-uid": { S2T: { Score: 5, Comment: "老师沟通后已解决" } },
+      },
+    });
+    expect(currentState.feedback).toHaveLength(1);
+    expect(currentState.feedback[0]).toMatchObject({
+      id: recordId,
+      grade: "五星",
+      rating: "好评",
+      status: "处理中",
+      classInScore: 5,
+      content: "老师沟通后已解决",
+    });
   });
 });

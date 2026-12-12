@@ -399,3 +399,323 @@ export function withDemoPayrollSamples(before: DemoState): DemoState {
   data.revision++;
   return data;
 }
+
+const teacherDemoPayslipBatch = "teacher-payroll-sample-202610-v1";
+
+export function withTeacherDemoPayslip(before: DemoState): DemoState {
+  if (before.importedBatches?.includes(teacherDemoPayslipBatch)) return before;
+  const data = structuredClone(before);
+  (data.importedBatches ??= []).push(teacherDemoPayslipBatch);
+
+  const teacher = data.teachers.find((t) => t.id === "t1");
+  if (!teacher || teacher.status !== "在职") return data;
+  if (
+    data.halfMonthPayroll?.some(
+      (r) => r.teacherId === teacher.id && r.period === "2026-10-1",
+    )
+  ) {
+    return data;
+  }
+
+  data.officePayRates = {
+    BigBrains: 60,
+    CleverOaks: 65,
+    WeTalk: 55,
+    Mellany: 60,
+    ...data.officePayRates,
+  };
+  teacher.payMode ??= "NP";
+
+  const studentA = data.students.find(
+    (s) => s.id === resolveStudentId(data, "s15"),
+  );
+  const studentB = data.students.find(
+    (s) => s.id === resolveStudentId(data, "s22"),
+  );
+  if (!studentA || !studentB) return data;
+
+  const packAId = "demo-payroll-carol-pack-a";
+  const packBId = "demo-payroll-carol-pack-b";
+  const purchaseDate = "2026-10-01";
+  const packA = {
+    id: packAId,
+    studentIds: [studentA.id],
+    units: 3,
+    balance: 3,
+    date: purchaseDate,
+    kind: "新购" as const,
+    channel: studentA.channel,
+    project: studentA.project,
+  };
+  const packB = {
+    id: packBId,
+    studentIds: [studentB.id],
+    units: 3,
+    balance: 3,
+    date: purchaseDate,
+    kind: "新购" as const,
+    channel: studentB.channel,
+    project: studentB.project,
+  };
+  (data.orders ??= []).push(packA, packB);
+  data.credits.unshift(
+    {
+      id: packBId,
+      purchaseId: packBId,
+      purchaseStudentIds: [studentB.id],
+      studentId: studentB.id,
+      orderId: packBId,
+      date: purchaseDate,
+      recordedAt: purchaseDate + "T10:05:00+08:00",
+      type: "新购",
+      units: 3,
+      balance: 3,
+      note: "2026 年 10 月上旬课包 3 课时",
+      operator: "Rita",
+    },
+    {
+      id: packAId,
+      purchaseId: packAId,
+      purchaseStudentIds: [studentA.id],
+      studentId: studentA.id,
+      orderId: packAId,
+      date: purchaseDate,
+      recordedAt: purchaseDate + "T10:00:00+08:00",
+      type: "新购",
+      units: 3,
+      balance: 3,
+      note: "2026 年 10 月上旬课包 3 课时",
+      operator: "Rita",
+    },
+  );
+
+  const lessonSpecs = [
+    {
+      id: "demo-payroll-carol-2026-10-03",
+      student: studentA,
+      pack: packA,
+      date: "2026-10-03",
+      time: "19:00",
+      duration: 25,
+      attendance: "正常",
+    },
+    {
+      id: "demo-payroll-carol-2026-10-06",
+      student: studentB,
+      pack: packB,
+      date: "2026-10-06",
+      time: "19:00",
+      duration: 50,
+      attendance: "正常",
+    },
+    {
+      id: "demo-payroll-carol-2026-10-09",
+      student: studentA,
+      pack: packA,
+      date: "2026-10-09",
+      time: "19:30",
+      duration: 25,
+      attendance: "老师迟到",
+      lateMinutes: 6,
+    },
+    {
+      id: "demo-payroll-carol-2026-10-11",
+      student: studentB,
+      pack: packB,
+      date: "2026-10-11",
+      time: "18:30",
+      duration: 25,
+      attendance: "正常",
+    },
+    {
+      id: "demo-payroll-carol-2026-10-13",
+      student: studentA,
+      pack: packA,
+      date: "2026-10-13",
+      time: "19:00",
+      duration: 25,
+      attendance: "学员缺席",
+    },
+  ] as const;
+
+  for (const spec of lessonSpecs) {
+    if (
+      data.lessons.some(
+        (l) =>
+          l.teacherId === teacher.id &&
+          l.date === spec.date &&
+          l.status !== "已取消" &&
+          minutes(l.time) < minutes(spec.time) + spec.duration &&
+          minutes(l.time) + l.duration > minutes(spec.time),
+      )
+    ) {
+      return before;
+    }
+    const end = endTime(spec.time, spec.duration);
+    const units = spec.duration / 25;
+    const at = spec.date + "T" + end + ":00+08:00";
+    const isLate = spec.attendance === "老师迟到";
+    const isAbsent = spec.attendance === "学员缺席";
+    const lesson: Lesson = lessonSchema.parse({
+      id: spec.id,
+      studentId: spec.student.id,
+      orderId: spec.pack.id,
+      teacherId: teacher.id,
+      date: spec.date,
+      time: spec.time,
+      duration: spec.duration,
+      kind: "固定课",
+      status: "已完成",
+      attendance: spec.attendance,
+      teacherIn: isLate ? endTime(spec.time, spec.lateMinutes) : spec.time,
+      teacherOut: end,
+      studentIn: isAbsent ? "" : spec.time,
+      studentOut: isAbsent ? "" : end,
+      classInAttendanceReceived: true,
+      teacherAttendance: [isLate ? "迟到" : "正常"],
+      studentAttendance: [isAbsent ? "缺席" : "正常"],
+      ...(isLate ? { classInTeacherExceptionMinutes: spec.lateMinutes } : {}),
+      attendanceFinal: { 老师: true, 学员: true },
+      deducted: true,
+      confirmedUnits: units,
+      requiresScreenshot: false,
+      material: spec.student.material,
+      sync: "已同步",
+      syncReason: "",
+      note: isLate
+        ? `核对入堂记录，老师迟到 ${spec.lateMinutes} 分钟，其余课程正常完成。`
+        : isAbsent
+          ? "老师全程在堂，已核实学员缺席。"
+          : "",
+      conflict: false,
+      leaveFlag: false,
+      ...(isLate || isAbsent
+        ? {
+            incident: {
+              reason: spec.attendance,
+              ...(isLate ? { minutes: spec.lateMinutes } : {}),
+              note: isLate
+                ? `核对入堂记录，老师迟到 ${spec.lateMinutes} 分钟，其余课程正常完成。`
+                : "老师全程在堂，已核实学员缺席。",
+              at,
+              operator: "Rita",
+            },
+          }
+        : {}),
+    });
+    data.lessons.push(lesson);
+    rememberLessonPay(data, lesson, at);
+    spec.pack.balance -= units;
+    data.credits.unshift({
+      id: spec.id + "-credit",
+      lessonId: spec.id,
+      studentId: spec.student.id,
+      orderId: spec.pack.id,
+      date: spec.date,
+      recordedAt: at,
+      type: "上课扣课",
+      units: -units,
+      balance: spec.pack.balance,
+      note: spec.date + " " + spec.time + " · " + spec.attendance,
+      operator: "Rita",
+    });
+  }
+
+  data.feedback.push(
+    feedbackSchema.parse({
+      id: "demo-payroll-carol-praise-2026-10-06",
+      studentId: studentB.id,
+      teacherId: teacher.id,
+      lessonId: "demo-payroll-carol-2026-10-06",
+      date: "2026-10-06",
+      teacherName: teacher.name,
+      so: teacher.so,
+      source: studentB.project,
+      owner: "Rita",
+      rating: "好评",
+      category: "教学表扬",
+      categories: ["教学表扬"],
+      grade: "五星",
+      stage: "课中问题",
+      content: "老师课堂节奏把控很好，Emma 整节课积极开口跟读并能自主复述句子。",
+      repeat: false,
+      status: "已完成",
+      customerProgress: "已完成",
+      customerResult: "处理成功",
+      processNote: "已向老师转达家长好评。",
+      verdict: "",
+      measures: [],
+      tmResult: "处理成功",
+      tmDate: "2026-10-06",
+      tmNote: "已核实本节课好评反馈。",
+    }),
+  );
+
+  data.credits.unshift({
+    id: "demo-payroll-carol-renewal-s22",
+    purchaseId: "demo-payroll-carol-renewal-s22",
+    purchaseStudentIds: [studentB.id],
+    studentId: studentB.id,
+    orderId: packBId,
+    date: "2026-10-12",
+    recordedAt: "2026-10-12T10:30:00+08:00",
+    type: "续费",
+    units: 12,
+    balance: 12,
+    note: "原课包已用完，续购 12 课时",
+    operator: "Rita",
+  });
+  packB.balance = 12;
+  refreshPackageBalances(data);
+
+  const closingAt = "2026-10-15T20:00:00+08:00";
+  const { rows } = halfMonthStatement(
+    data,
+    teacher,
+    "2026-10-1",
+    Date.parse(closingAt),
+  );
+  if (
+    !rows.length ||
+    !payrollReadiness(rows, "2026-10-1", Date.parse(closingAt)).canConfirm
+  ) {
+    return before;
+  }
+
+  applyHalfMonthCommand(
+    data,
+    {
+      type: "halfPay.adjust",
+      teacherId: teacher.id,
+      period: "2026-10-1",
+      side: "teacher",
+      amount: 150,
+      note: "国庆排班代课补贴",
+      operator: "Rita",
+    },
+    "2026-10-15T18:00:00+08:00",
+  );
+  applyHalfMonthCommand(
+    data,
+    {
+      type: "halfPay.status",
+      teacherId: teacher.id,
+      period: "2026-10-1",
+      status: "已确认",
+    },
+    closingAt,
+  );
+  applyHalfMonthCommand(
+    data,
+    {
+      type: "halfPay.status",
+      teacherId: teacher.id,
+      period: "2026-10-1",
+      status: "已发放",
+    },
+    closingAt,
+  );
+
+  data.revision++;
+  return data;
+}

@@ -13,7 +13,7 @@ export async function processMappedClassInEvents(nowMs = Date.now()) {
     const pending = await tx.classInWebhook.findMany({ where: { processedAt: null, error: {in:["待关联外部课节","待关联外部班级"]} }, orderBy: { receivedAt: "asc" } });
     for (const row of pending) {
       let error: string | null;
-      try { error = await applyClassInEvent(tx, row.payload); }
+      try { error = await applyClassInEvent(tx, row.payload, row.id); }
       catch { error = "事件字段与订阅契约不一致"; }
       const timedOutUnmatched =
         (error === "待关联外部课节" || error === "待关联外部班级") &&

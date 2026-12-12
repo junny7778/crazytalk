@@ -77,8 +77,8 @@ describe("Batch 1 S2 & S3 UI: 异常课时展示、真实变更记录与超时�
     const row = await screen.findByRole("row", { name: `课程 ${lesson.id}` });
     fireEvent.click(within(row).getByRole("button", { name: "详情" }));
 
+    expect(within(row).getByText("已扣 1 课时")).toBeTruthy();
     const detail = within(screen.getByRole("dialog", { name: "课程详情" }));
-    expect(detail.getByText("课时结果").nextElementSibling?.textContent).toBe("已扣 1 课时");
     expect(detail.getByRole("button", { name: "核实" })).toBeTruthy();
     expect(within(detail.getByRole("list")).getByText(/人工核定迟到后扣课/)).toBeTruthy();
   });
@@ -109,21 +109,37 @@ describe("Batch 1 S2 & S3 UI: 异常课时展示、真实变更记录与超时�
     expect(detail.getByRole("button", { name: "人工核定" })).toBeTruthy();
   });
 
-  it("S3: StudentLessonDrawer 对已结束但仍未开始的课节提供人工确认完课并可完成结课", async () => {
+  it("S3: StudentLessonDrawer 对已结束但仍未开始的课节提供人工核定并可完成结课", async () => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-10T12:00:00+08:00"));
     const data = demoRepository.read();
     const lesson = data.lessons.find((l) => l.status === "未开始")!;
-    lesson.date = "2025-01-06";
-    lesson.time = "19:00";
-    lesson.duration = 25;
+    Object.assign(lesson, {
+      date: "2025-01-06",
+      time: "19:00",
+      duration: 25,
+      deducted: false,
+      teacherIn: undefined,
+      studentIn: undefined,
+      teacherOut: undefined,
+      studentOut: undefined,
+      classInAttendanceReceived: false,
+      classInAttendanceIssue: undefined,
+    });
+    delete lesson.incident;
 
     mountApp("/students", <StudentLessonDrawer lessonId={lesson.id} onClose={() => {}} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "人工确认完课" }));
-    fireEvent.change(screen.getByLabelText(/确认说明/), {
+    fireEvent.click(await screen.findByRole("button", { name: "核实" }));
+    const reviewDialog = within(await screen.findByRole("dialog", { name: "核实上课记录" }));
+    fireEvent.click(reviewDialog.getByRole("combobox", { name: /核实结论/ }));
+    fireEvent.click(screen.getByRole("option", { name: "正常上课" }));
+    fireEvent.change(reviewDialog.getByRole("spinbutton", { name: /本节扣课数量/ }), {
+      target: { value: "1" },
+    });
+    fireEvent.change(reviewDialog.getByRole("textbox", { name: /核实依据/ }), {
       target: { value: "人工确认已正常完课" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "确认课程结果" }));
+    fireEvent.click(reviewDialog.getByRole("button", { name: "确认核实" }));
 
     await waitFor(() => {
       const saved = demoRepository.read().lessons.find((l) => l.id === lesson.id)!;

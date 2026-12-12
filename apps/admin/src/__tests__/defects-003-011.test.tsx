@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe("DEF-004..011 管理端专项修复验证", () => {
-  it("DEF-004: 等待判定的差评经 TM 处理成功后流转为已完成，且提示语无「判定无效」", async () => {
+  it("DEF-004: 等待判定的差评经 TM 处理后不自动结单，需确认学员无异议后手动结单，且提示语无「判定无效」", async () => {
     const record = demoRepository
       .read()
       .feedback.find((f) => f.rating === "差评" && f.status === "等待判定")!;
@@ -75,16 +75,28 @@ describe("DEF-004..011 管理端专项修复验证", () => {
     });
     const dialog = screen.getByRole("dialog", { name: "更新 TM 判定" });
     expect(dialog.textContent).not.toContain("判定无效");
-    expect(dialog.textContent).toContain("处理成功");
-    expect(dialog.textContent).toContain("无需处理");
+    expect(dialog.textContent).toContain("不会自动结单");
     await testAct(async () => {
       fireEvent.click(within(dialog).getByRole("combobox", { name: "TM处理结果" }));
     });
+    expect(screen.getByRole("option", { name: "无需处理" })).toBeTruthy();
     await testAct(async () => {
       fireEvent.click(screen.getByRole("option", { name: "处理成功" }));
     });
     await testAct(async () => {
       fireEvent.click(within(dialog).getByRole("button", { name: "保存 TM 判定" }));
+    });
+    const afterTm = demoRepository
+      .read()
+      .feedback.find((f) => f.id === record.id)!;
+    expect(afterTm.status).toBe("处理中");
+
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "确认结单" }));
+    });
+    const closeDialog = await screen.findByRole("dialog", { name: "确认结单" });
+    await testAct(async () => {
+      fireEvent.click(within(closeDialog).getByRole("button", { name: "确认结单" }));
     });
     const updated = demoRepository
       .read()

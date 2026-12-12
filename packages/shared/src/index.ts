@@ -45,10 +45,14 @@ export { isUnstartedBooking } from "./classInChanges";
 export * from "./materials";
 export * from "./halfMonthPayroll";
 export * from "./halfMonthPayrollSchema";
+export { withTeacherDemoPayslip } from "./demoPayrollSamples";
 export * from "./checkIn";
 export * from "./studentFeedback";
 export * from "./autoLessonSettlement";
 export * from "./stateDelta";
 export * from "./stateIndexes";
 
+export * from "./classInNetwork";
 export { schedulingBookingIssue, teacherSchedulingAccountIssue } from "./schedulingAccounts";
+export * from "./adminWork";
+export * from "./studentRisk";

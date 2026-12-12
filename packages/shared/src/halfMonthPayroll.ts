@@ -8,7 +8,12 @@ import {
 } from "./halfMonthPayrollSchema";
 import { halfMonthLastDay, lessonAttendanceBlocker, personAttendance } from "./lessonAttendance";
 export { hasFinalPayrollAttendance } from "./lessonAttendance";
-import { effectiveScheduleOn, overlapsLeave } from "./availability";
+import {
+  effectiveScheduleOn,
+  isBlockingTimeRangeLeave,
+  isEffectiveLeave,
+  overlapsLeave,
+} from "./availability";
 import { scheduleUnits } from "./scheduleCredits";
 import { packagePurchases } from "./packagePurchases";
 
@@ -303,7 +308,7 @@ function calculateStatement(
   const paidSlots = new Map<string, Set<number>>();
   const dayMode = (date: string) => teacher.payModeHistory?.find(entry => date < entry.until)?.mode ?? teacher.payMode;
   const opLeaves = data.leaves.filter(
-    (lv) => lv.teacherId === teacher.id && lv.status !== "已驳回",
+    (lv) => lv.teacherId === teacher.id && isBlockingTimeRangeLeave(lv),
   );
   if (dates.some(date => dayMode(date) === "OP")) {
     for (const date of dates) {
@@ -740,9 +745,9 @@ function calculateStatement(
     !data.leaves.some(
       (l) =>
         l.teacherId === teacher.id &&
+        isEffectiveLeave(l) &&
         l.start.slice(0, 10) <= last &&
-        l.end.slice(0, 10) >= first &&
-        l.status !== "已驳回",
+        l.end.slice(0, 10) >= first,
     ) &&
     !data.feedback.some(
       (f) =>

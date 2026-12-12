@@ -32,8 +32,26 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   assert.ok(task);
   await send({ type: "task.complete", id: task.id, result: "已联系" });
   assert.equal((await read()).tasks.find(t => t.id === task.id)!.result, "已联系");
-  await send({ type: "service.add", studentId: student.id, content: "家长回访完成", stars: 5 });
-  assert.ok((await readStudentEvents(student.id)).some(e => e.studentId === student.id && JSON.stringify(e).includes("家长回访完成")));
+  await send({ type: "service.add", studentId: student.id, content: "缺少截图应拒绝", stars: 5 }, 400);
+  await send({
+    type: "service.add",
+    studentId: student.id,
+    content: "家长回访完成",
+    stars: 5,
+    screenshots: [
+      {
+        id: "visit-shot-1",
+        name: "回访截图.png",
+        dataUrl:
+          "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+1f8AAAAASUVORK5CYII=",
+      },
+    ],
+  });
+  const visitEvent = (await readStudentEvents(student.id)).find(
+    (e) => e.studentId === student.id && e.type === "回访" && e.visit?.text === "家长回访完成",
+  );
+  assert.ok(visitEvent);
+  assert.equal(visitEvent.visit?.screenshots?.length, 1);
   state = await read();
   await send({ type: "credit.deduct", studentId: student.id, units: 1, reason: "余额不足回滚" }, 400);
   const after = await read();

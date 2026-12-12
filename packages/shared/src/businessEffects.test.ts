@@ -24,7 +24,7 @@ it("账号退款清零共享余额并取消所有关联学员未来课，保留�
   expect(result.students.find(s => s.id === other.id)).toMatchObject({ balance: 60, status: "在读" });
   expect(result.lessons.map(l => l.status)).toEqual(["已取消", "已取消", "未开始", "已取消"]);
   expect(result.credits.filter(c => c.type === "退费")).toMatchObject([{ units: -48, balance: 0, orderId: "shared", operator: "验收" }]);
-  expect(result.tasks.some(t => [a.id, b.id].includes(t.studentId) && t.title === "退款停用：服务权限")).toBe(false);
+  expect(result.tasks.some(t => [a.id, b.id].includes(t.studentId) && t.title.startsWith("退款停用："))).toBe(false);
   expect(state.orders[0].balance).toBe(48);
   const siblingEvents = result.events.filter(e => e.studentId === b.id);
   const siblingResults = structuredClone(result.students.find(s => s.id === b.id)!.serviceStopResults);

@@ -1,5 +1,6 @@
 import { BookOpen, Coffee, Headphones, Lightbulb } from "lucide-react";
 import {
+  isTeacherAbsent,
   isTeacherStudentAbsent,
   requiresPostClassPhoto,
   type Lesson,
@@ -47,7 +48,7 @@ export function LessonTimeline({
     if (lesson.status === "已取消") {
       return <span className="th5-tag">{t("cancelled")}</span>;
     }
-    if (lesson.status === "缺席") {
+    if (isTeacherAbsent(lesson)) {
       return <span className="th5-tag bad">{t("teacherAbsent")}</span>;
     }
     const report = reports.find((r) => r.lessonId === lesson.id);

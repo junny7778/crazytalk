@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { studentOrganization, teacherFit, type Teacher, type Student } from "@crazytalk/shared";
+import { studentOrganization, teacherFit, teacherTeamMatchIssue, type Teacher, type Student } from "@crazytalk/shared";
 import { useDemo } from "@crazytalk/shared/react";
 import { Avatar, Badge, Button, Modal } from "@crazytalk/ui";
 import { Check } from "lucide-react";
@@ -36,6 +36,12 @@ export function ScheduleTeacherPicker({
   const studentOrg = student
     ? studentOrganization(data.accounts, student.owner, student.roster, student.ownerAccountId)
     : null;
+  const visibleTeachers = editingTeachers.filter(
+    (t) => !student || !teacherTeamMatchIssue(data, student, t),
+  );
+  const visibleUnbound = unboundTeachers.filter(
+    (t) => !student || !teacherTeamMatchIssue(data, student, t),
+  );
   return (
     <Modal
       open
@@ -89,13 +95,13 @@ export function ScheduleTeacherPicker({
             value={teacherQuery}
             onChange={(e) => setTeacherQuery(e.target.value)}
           />
-          <span className="flex-picker-match-count">可选老师 {editingTeachers.length} 位（推荐老师排在最前，也可自选其他可用老师）</span>
+          <span className="flex-picker-match-count">可选老师 {visibleTeachers.length} 位（推荐老师排在最前，同队共享、禁止跨队）</span>
         </div>
-        {unboundTeachers.filter(t => t.name.toLowerCase().includes(teacherQuery.toLowerCase())).map(t=><div key={t.id} className="stack"><button type="button" className="flex-teacher-choice" disabled>{t.name} · 未绑定 ClassIn</button><TeacherSchedulingAccountNotice teacher={t}/></div>)}
+        {visibleUnbound.filter(t => t.name.toLowerCase().includes(teacherQuery.toLowerCase())).map(t=><div key={t.id} className="stack"><button type="button" className="flex-teacher-choice" disabled>{t.name} · 未绑定 ClassIn</button><TeacherSchedulingAccountNotice teacher={t}/></div>)}
         {children}
         {error && <p role="alert">{error}</p>}
         <div className="flex-teacher-options">
-          {editingTeachers
+          {visibleTeachers
             .filter((t) =>
               t.name
                 .toLowerCase()
@@ -106,8 +112,7 @@ export function ScheduleTeacherPicker({
               const sameOrg = Boolean(
                 studentOrg &&
                   studentOrg.team !== "待分配" &&
-                  t.team === studentOrg.team &&
-                  t.group === studentOrg.group,
+                  t.team === studentOrg.team,
               );
               const recommended = Boolean(student && sameOrg && fit && !fit.blocked.length);
               return (
@@ -124,11 +129,6 @@ export function ScheduleTeacherPicker({
                   <strong>{t.name}</strong>
                   {recommended && <Badge tone="success">推荐</Badge>}
                   {student && fit && <small>{[...fit.matchedPrimary, ...fit.matchedSecondary].join(" · ") || "教材与时间匹配"}</small>}
-                  {student && !sameOrg && studentOrg && studentOrg.team !== "待分配" && (
-                    <small className="flex-teacher-tag">
-                      队伍 {t.team ? `${t.team}/${t.group}` : "未分配"}（可自选）
-                    </small>
-                  )}
                   {student && fit && [...fit.blocked,...fit.warnings].map(note=><small key={note}>{note}（教务可手动选择）</small>)}
                   {pastTeachers.includes(t.id) ? (
                     <small className="flex-teacher-tag">曾授课</small>
@@ -146,8 +146,8 @@ export function ScheduleTeacherPicker({
                 </div>
                 <div className="flex-teacher-facts">
                   <span>
-                    <small>队伍 / 组别</small>
-                    {t.team ? `${t.team} / ${t.group}` : "待分配"}
+                    <small>所属队伍</small>
+                    {t.team || "待分配"}
                   </span>
                   <span>
                     <small>SO · 口音</small>
@@ -164,12 +164,12 @@ export function ScheduleTeacherPicker({
               </button>
               );
             })}
-          {!editingTeachers.length ? (
+          {!visibleTeachers.length ? (
             <p className="muted">
-              没有老师能覆盖本次全部课次，请调整上课时间或重复安排。
+              当前没有同队老师能覆盖本次全部课次，请调整上课时间或重复安排。
             </p>
           ) : (
-            !editingTeachers.some((t) =>
+            !visibleTeachers.some((t) =>
               t.name
                 .toLowerCase()
                 .includes(teacherQuery.trim().toLowerCase()),

@@ -6,6 +6,7 @@ import {
   scopeState,
   type BusinessIdentity,
 } from "../../../packages/shared/src/access";
+import { buildAdminTodos } from "../../../packages/shared/src/adminWork";
 import { studentInScope } from "../../../packages/shared/src/organization";
 import type { DemoState } from "../../../packages/shared/src/model";
 import {
@@ -219,6 +220,9 @@ export function tryBuildScopedDelta(
 
   for (const entry of entries) {
     for (const [k, v] of Object.entries(entry.settingsPatch)) {
+      if (identity.teacherId && ["notificationAcks", "adminTodos"].includes(k)) {
+        continue;
+      }
       if (
         !isAdminFullAccess &&
         [
@@ -295,6 +299,10 @@ export function tryBuildScopedDelta(
         .map((l) => l.id),
     );
     const canAudit = canBusiness(state, identity, "audit.view");
+    const canViewLeaveReason =
+      Boolean(teacherId) ||
+      canBusiness(state, identity, "teacher.view") ||
+      canBusiness(state, identity, "schedule.view");
 
     const filterRow = (ck: StateCollectionKey, raw: unknown): unknown | null => {
       const row = raw as Record<string, unknown>;
@@ -302,7 +310,9 @@ export function tryBuildScopedDelta(
         case "feedback": {
           if (
             !studentIds.has(String(row.studentId)) ||
-            (teacherId && row.status !== "已完成") ||
+            (teacherId &&
+              (Boolean(row.autoArchived) ||
+                (row.status !== "已完成" && row.tmResult !== "处理成功"))) ||
             (!teacherIds.has(String(row.teacherId)) &&
               !(!teacherId && identity.roleId !== "tm" && !row.teacherId))
           ) {
@@ -343,8 +353,13 @@ export function tryBuildScopedDelta(
             studentIds.has(String(row.referrerStudentId))
             ? raw
             : null;
-        case "actions":
         case "leaves":
+          return (teacherId ? row.teacherId === teacherId : teacherIds.has(String(row.teacherId)))
+            ? canViewLeaveReason
+              ? raw
+              : { ...row, reason: "" }
+            : null;
+        case "actions":
         case "teacherMessages":
         case "trainingAttempts":
           return (teacherId ? row.teacherId === teacherId : teacherIds.has(String(row.teacherId)))
@@ -400,6 +415,32 @@ export function tryBuildScopedDelta(
         };
       }
     }
+  }
+
+  if (!identity.teacherId) {
+    const todoAffectingKeys: StateCollectionKey[] = [
+      "tasks",
+      "teacherCheckIns",
+      "lessons",
+      "teachers",
+      "students",
+      "accounts",
+      "leaves",
+      "feedback",
+    ];
+    if (
+      todoAffectingKeys.some((ck) => byKey.has(ck)) ||
+      "notificationAcks" in mergedSettingsPatch
+    ) {
+      mergedSettingsPatch.adminTodos = buildAdminTodos(state, {
+        roleId: identity.roleId,
+        accountId: identity.accountId,
+        can: (permission) => canBusiness(state, identity, permission),
+      });
+    }
+  } else {
+    delete mergedSettingsPatch.notificationAcks;
+    delete mergedSettingsPatch.adminTodos;
   }
 
   return {

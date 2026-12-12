@@ -258,18 +258,25 @@ export function scanMissingCheckInAlerts(
           alertRecipientIds: recipientIds,
         });
       } else if (
-        existingMissed.resolvedAt ||
-        existingMissed.firstLessonId !== firstLesson.id
+        existingMissed.firstLessonId !== firstLesson.id ||
+        (existingMissed.resolvedAt && !existingMissed.resolvedBy)
       ) {
         ensureCheckInsCopy();
         const target = checkIns.find((item) => item.id === existingMissed.id);
         if (target) {
+          const isNewFirstLesson = target.firstLessonId !== firstLesson.id;
           target.firstLessonId = firstLesson.id;
           target.firstLessonStart = firstLesson.time;
           target.firstLessonEnd = firstLessonEnd;
           target.alertSentAt ??= new Date(nowMs).toISOString();
           target.alertRecipientIds = recipientIds;
           delete target.resolvedAt;
+          if (isNewFirstLesson) {
+            delete target.resolvedBy;
+            delete target.resolvedByAccountId;
+            delete target.resolvedByRoleId;
+            delete target.resolutionNote;
+          }
         }
       }
 

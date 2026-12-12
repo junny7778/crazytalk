@@ -4,7 +4,7 @@ import ReactDOM from "react-dom/client";
 import { createBrowserRouter, RouterProvider } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BusinessProvider, type BusinessLoginProps } from "@crazytalk/shared/react";
-import { LoadingFailureScreen, LoadingScreen, ToastProvider } from "@crazytalk/ui";
+import { LazyLoadBoundary, LoadingFailureScreen, LoadingScreen, ToastProvider } from "@crazytalk/ui";
 import "@crazytalk/ui/styles.css";
 import "./style.css";
 
@@ -18,9 +18,11 @@ const DemoEntry =
 
 function LazyBusinessLogin(props: BusinessLoginProps) {
   return (
-    <Suspense fallback={<LoadingScreen message="正在加载登录页…" />}>
-      <BusinessLogin {...props} />
-    </Suspense>
+    <LazyLoadBoundary>
+      <Suspense fallback={<LoadingScreen message="正在加载登录页…" />}>
+        <BusinessLogin {...props} />
+      </Suspense>
+    </LazyLoadBoundary>
   );
 }
 
@@ -33,9 +35,11 @@ const router = createBrowserRouter([
   {
     path: "/intake/:token",
     element: (
-      <Suspense fallback={<LoadingScreen message="正在加载问卷…" />}>
-        <StudentSurvey />
-      </Suspense>
+      <LazyLoadBoundary>
+        <Suspense fallback={<LoadingScreen message="正在加载问卷…" />}>
+          <StudentSurvey />
+        </Suspense>
+      </LazyLoadBoundary>
     ),
   },
   {
@@ -48,14 +52,18 @@ const router = createBrowserRouter([
           failureScreen={LoadingFailureScreen}
           loadingScreen={<LoadingScreen message="正在加载业务数据…" />}
         >
-          <Suspense fallback={<LoadingScreen message="正在加载工作台…" />}>
-            <App />
-          </Suspense>
+          <LazyLoadBoundary>
+            <Suspense fallback={<LoadingScreen message="正在加载工作台…" />}>
+              <App />
+            </Suspense>
+          </LazyLoadBoundary>
         </BusinessProvider>
       ) : (
-        <Suspense fallback={<LoadingScreen message="正在加载演示环境…" />}>
-          <DemoEntry />
-        </Suspense>
+        <LazyLoadBoundary>
+          <Suspense fallback={<LoadingScreen message="正在加载演示环境…" />}>
+            <DemoEntry />
+          </Suspense>
+        </LazyLoadBoundary>
       ),
   },
 ]);

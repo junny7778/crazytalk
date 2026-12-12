@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import type { Student } from "@crazytalk/shared";
-import { Badge, Button, EmptyState, Panel } from "@crazytalk/ui";
+import { Badge, Button, EmptyState, Modal, Panel } from "@crazytalk/ui";
 import {
   studentActivities,
   type StudentActivity,
@@ -23,6 +23,7 @@ export default function StudentService({
   const { events: studentEvents } = useStudentEvents(student.id, { pageSize: 200 });
   const [limit, setLimit] = useState(15);
   const [filter, setFilter] = useState("全部");
+  const [preview, setPreview] = useState<string | null>(null);
   const canViewFeedback = can("feedback.view");
   const records = useMemo(() => {
     const activities = studentActivities(data, student.id, studentEvents).filter((item) => {
@@ -94,6 +95,7 @@ export default function StudentService({
     return `经办人：${item.person}`;
   }
   return (
+    <>
     <Panel
       title="服务记录"
       action={
@@ -155,6 +157,22 @@ export default function StudentService({
                           {item.title}
                         </Badge>
                       )}
+                    {item.type === "回访" && item.visitStage && (
+                      <Badge tone="neutral">{item.visitStage}</Badge>
+                    )}
+                    {item.type === "回访" && item.visitStars !== undefined && (
+                      <Badge
+                        tone={
+                          item.visitStars <= 2
+                            ? "danger"
+                            : item.visitStars === 5
+                              ? "success"
+                              : "neutral"
+                        }
+                      >
+                        {item.visitStars} 星
+                      </Badge>
+                    )}
                   </div>
                   {item.status && (
                     <Badge
@@ -165,6 +183,20 @@ export default function StudentService({
                   )}
                 </div>
                 <p>{item.content}</p>
+                {item.screenshots && item.screenshots.length > 0 && (
+                  <div className="student-feedback-images">
+                    {item.screenshots.map((shot) => (
+                      <button
+                        type="button"
+                        key={shot.id}
+                        onClick={() => setPreview(shot.dataUrl)}
+                        aria-label={`查看截图 ${shot.name}`}
+                      >
+                        <img src={shot.dataUrl} alt={shot.name} />
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <Button
                   size="xs"
                   variant="ghost"
@@ -190,5 +222,20 @@ export default function StudentService({
         />
       )}
     </Panel>
+    <Modal
+      open={!!preview}
+      onClose={() => setPreview(null)}
+      title="反馈截图"
+      width={900}
+    >
+      {preview && (
+        <img
+          className="student-feedback-image-preview"
+          src={preview}
+          alt="反馈截图预览"
+        />
+      )}
+    </Modal>
+    </>
   );
 }

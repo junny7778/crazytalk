@@ -2,6 +2,7 @@ node_modules/
 dist/
 .playwright/
 .env*
+!.env.example
 .DS_Store
 *.log
 *.tsbuildinfo

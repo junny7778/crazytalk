@@ -6,6 +6,7 @@ export function Tooltip({
   title,
   children,
   disabled = false,
+  shouldOpen,
   side = "top",
   align = "start",
   openDelay = 120,
@@ -15,6 +16,7 @@ export function Tooltip({
   title?: string;
   children: ReactNode;
   disabled?: boolean;
+  shouldOpen?: () => boolean;
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
   openDelay?: number;
@@ -53,8 +55,14 @@ export function Tooltip({
       closeTimerRef.current = null;
     }
     if (open) return;
+    if (shouldOpen && !shouldOpen()) return;
     if (openTimerRef.current !== null) {
       clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (openDelay <= 0) {
+      setOpen(true);
+      return;
     }
     openTimerRef.current = setTimeout(() => {
       openTimerRef.current = null;
@@ -69,6 +77,11 @@ export function Tooltip({
     }
     if (closeTimerRef.current !== null) {
       clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (closeDelay <= 0) {
+      setOpen(false);
+      return;
     }
     closeTimerRef.current = setTimeout(() => {
       closeTimerRef.current = null;
@@ -77,7 +90,13 @@ export function Tooltip({
   }
 
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Root
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen && shouldOpen && !shouldOpen()) return;
+        setOpen(nextOpen);
+      }}
+    >
       <Popover.Anchor asChild>
         <span
           className="ct-tooltip-anchor"

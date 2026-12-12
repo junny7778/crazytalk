@@ -173,6 +173,7 @@ describe("运营业务闭环", () => {
   it("老师未完成培训和关闭时间均阻断排课，不含少儿类别仍可为低龄学员排课", () => {
     const data = createSeed();
     const t8 = data.teachers.find((item) => item.id === "t8")!;
+    t8.team = "B队";
     t8.availability = [{ day: 5, start: "16:00", end: "17:00" }];
     t8.availabilityFrom = "";
     expect(() =>

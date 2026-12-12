@@ -3,13 +3,13 @@ import { createSeed } from "./seed";
 import { transition } from "./domain";
 import { assignSampleTeams, organizationView, studentInScope } from "./organization";
 
-it("同名项目分渠道授权，月目标可修改，停用渠道不影响项目", () => {
+it("独立项目可多渠道授权，月目标可修改，停用渠道不影响项目", () => {
   const seed = createSeed();
   const entry = {
     id: "p-a",
     name: "新项目",
     type: "项目" as const,
-    parentId: "ch0",
+    channelIds: ["ch0"],
     monthlyLessons: 12,
     enabled: true,
     detail: "",
@@ -18,19 +18,20 @@ it("同名项目分渠道授权，月目标可修改，停用渠道不影响项�
     transition(data, { type: "catalog.save", entry: next }).data;
   const data = save(save(seed, entry), {
     ...entry,
-    id: "p-b",
-    parentId: "ch1",
+    channelIds: ["ch0", "ch1"],
   });
   const student = { ...data.students[0], project: "新项目", channel: "许老师" };
   expect(studentInScope(data, student, "project:p-a")).toBe(false);
-  expect(studentInScope(data, student, "project:p-b")).toBe(false);
+  expect(() =>
+    save(data, { ...entry, id: "p-b", channelIds: ["ch1"] }),
+  ).toThrow("已有同名项目");
   expect(
     save(data, { ...entry, monthlyLessons: 8 }).catalog.find(
       (c) => c.id === entry.id,
     )?.monthlyLessons,
   ).toBe(8);
   expect(() => save(data, { ...entry, monthlyLessons: 0 })).toThrow("正整数");
-  expect(() => save(data, { ...entry, parentId: "missing" })).toThrow(
+  expect(() => save(data, { ...entry, channelIds: ["missing"] })).toThrow(
     "合作渠道",
   );
   expect(() =>
@@ -117,6 +118,14 @@ it("导入名册按名册队组隔离，Demo旧账号范围刷新后更新", () 
  account.scope="project-all:pr0";
  expect(assignSampleTeams(data)).toBe(true);
  expect(account.scope).toBe("本组");
- expect(data.accounts.filter(a=>a.roleId!=="admin").every(a=>a.team && a.group && a.scope==="本组")).toBe(true);
+ expect(
+   data.accounts
+     .filter((a) => a.roleId === "ops" || a.roleId === "ops_lead")
+     .every((a) => a.team && a.group && a.scope === "本组"),
+ ).toBe(true);
+ expect(data.accounts.find((a) => a.roleId === "tm")).toMatchObject({
+   scope: "直属老师",
+ });
+ expect(data.accounts.find((a) => a.roleId === "tm")?.team).toBeUndefined();
  expect(assignSampleTeams(data)).toBe(false);
 });

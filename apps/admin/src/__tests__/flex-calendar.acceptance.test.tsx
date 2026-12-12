@@ -22,6 +22,7 @@ function fixture() {
   d.teachers = d.teachers.slice(0, 2);
   d.teachers.forEach((t, i) => {
     t.status = "在职";
+    t.team = "B队";
     t.trained = false;
     t.needConfirm = true;
     t.categories = ["成人"];

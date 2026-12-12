@@ -3,8 +3,12 @@ import {
   teacherOffboardPreview,
   canNotifyOffboardStudent,
   isUnstartedBooking,
+  overlapsLeave,
   publicTeacherTags,
+  type Leave,
+  type Lesson,
 } from "@crazytalk/shared";
+import { LeaveReviewModal } from "../../components/LeaveReviewModal";
 import ProfileCard from "../../components/ProfileCard";
 import {
   teacherProfileCard,
@@ -18,9 +22,9 @@ import ListPagination, { useListPage } from "../../components/ListPagination";
 import TeacherAttendance from "../../components/TeacherAttendance";
 import TeacherFeedback from "../../components/TeacherFeedback";
 import TeacherSchedule from "../../components/TeacherSchedule";
-import { DatePicker } from "@crazytalk/ui";
+import { DatePicker, TimePicker } from "@crazytalk/ui";
 import DataTransferButton from "../../components/DataTransferButton";
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
   Link,
   useNavigate,
@@ -57,7 +61,8 @@ import {
   configureBusinessClock,
   addDays,
   getStateIndexes,
-  isRegularTime,
+  findTeacherAvailabilityChangeConflicts,
+  suggestConflictFreeEffectiveDate,
   availabilitySummary,
   type Teacher,
 } from "@crazytalk/shared";
@@ -79,6 +84,7 @@ import {
   StatCard,
   Tabs,
   Tooltip,
+  useToast,
 } from "@crazytalk/ui";
 import { exportCsv, tone, useBusinessAction } from "./common";
 import {
@@ -86,6 +92,13 @@ import {
   TrainingKitManagerPanel,
 } from "../../components/TeacherContentManager";
 import "./operations.css";
+function normalizeLeaveClock(value: string, fallback: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  if (/^\d{2}:\d{2}:\d{2}$/.test(trimmed)) return trimmed;
+  if (/^\d{2}:\d{2}$/.test(trimmed)) return `${trimmed}:00`;
+  return fallback;
+}
 const defaultPhotos = [1, 2, 3, 4].map(
   (number) => `/avatars/avatar-${number}.webp`,
 );
@@ -222,6 +235,7 @@ function TeacherPhoto({
 export default function Teachers() {
   const { data: allData, can, act, roleId, accountId, preview: rolePreview } = useDemo();
   const run = useBusinessAction();
+  const toast = useToast();
   const navigate = useNavigate();
   const { id } = useParams();
   const [params, setParams] = useSearchParams();
@@ -374,6 +388,12 @@ export default function Teachers() {
   }
 
   const [leave, setLeave] = useState(false);
+  const [leaveMode, setLeaveMode] = useState<"time_range" | "lessons">("time_range");
+  const [leaveStartTime, setLeaveStartTime] = useState("00:00:00");
+  const [leaveEndTime, setLeaveEndTime] = useState("23:59:59");
+  const [leaveLessonIds, setLeaveLessonIds] = useState<string[]>([]);
+  const [waiveCancelPenalty, setWaiveCancelPenalty] = useState(false);
+  const [reviewingLeave, setReviewingLeave] = useState<Leave | null>(null);
   const [offboard, setOffboard] = useState(false);
   const [payrollEndDate, setPayrollEndDate] = useState(DEMO_TODAY);
   const [offboardBusy, setOffboardBusy] = useState(false);
@@ -436,12 +456,6 @@ export default function Teachers() {
       label: "所属队伍",
       defaultVisible: true,
       render: (t: Teacher) => t.team || <span className="muted">待分配</span>,
-    },
-    {
-      key: "group",
-      label: "所属组别",
-      defaultVisible: true,
-      render: (t: Teacher) => t.group || <span className="muted">待分配</span>,
     },
     {
       key: "accent",
@@ -579,11 +593,15 @@ export default function Teachers() {
   );
   const [so, setSo] = useState("全部 SO");
   const [teamFilter, setTeamFilter] = useState("");
-  const [groupFilter, setGroupFilter] = useState("");
   const [availabilityDraft, setAvailabilityDraft] =
     useState<AvailabilityValue | null>(null);
   const [scheduleEffectiveDate, setScheduleEffectiveDate] = useState("");
-  const [pendingTeacher, setPendingTeacher] = useState<Teacher | null>(null);
+  const [availabilityConflictBlock, setAvailabilityConflictBlock] = useState<{
+    mode: "save" | "clear_pending";
+    source: "availability_tab" | "edit_modal";
+    conflicts: Lesson[];
+    suggestedDate: string | null;
+  } | null>(null);
   const update = (key: string, value: string) => {
     const p = new URLSearchParams(params);
     p.set(key, value);
@@ -663,34 +681,79 @@ export default function Teachers() {
       cancelled = true;
     };
   }, [offboard, id]);
-  const affected = upcoming.filter((l) => l.date >= start && l.date <= end);
+  const leaveStartBound = start
+    ? `${start}T${normalizeLeaveClock(leaveStartTime, "00:00:00")}`
+    : "";
+  const leaveEndBound = end
+    ? `${end}T${normalizeLeaveClock(leaveEndTime, "23:59:59")}`
+    : "";
+  const affected =
+    leaveMode === "lessons"
+      ? upcoming.filter((l) => leaveLessonIds.includes(l.id))
+      : upcoming.filter((l) =>
+          overlapsLeave(l.date, l.time, l.duration, leaveStartBound, leaveEndBound),
+        );
+  const channelFilter = params.get("channel") || "";
   const projectFilter = params.get("project") || "";
-  const projectTeacherIds = projectFilter ? new Set<string>() : null;
-  if (projectTeacherIds) {
+  const channelOptions = useMemo(
+    () => [
+      ...new Set([
+        ...data.catalog.filter((c) => c.type === "渠道" && c.enabled).map((c) => c.name),
+        ...data.students.map((s) => s.channel).filter(Boolean),
+      ]),
+    ],
+    [data.catalog, data.students],
+  );
+  const projectOptions = useMemo(() => {
+    const channelEntry = channelFilter
+      ? data.catalog.find((c) => c.type === "渠道" && c.name === channelFilter)
+      : undefined;
+    return [
+      ...new Set([
+        ...data.catalog
+          .filter(
+            (p) =>
+              p.type === "项目" &&
+              p.enabled &&
+              (!channelEntry || p.channelIds?.includes(channelEntry.id)),
+          )
+          .map((p) => p.name),
+        ...data.students
+          .filter((s) => !channelFilter || s.channel === channelFilter)
+          .map((s) => s.project)
+          .filter(Boolean),
+      ]),
+    ];
+  }, [channelFilter, data.catalog, data.students]);
+  const channelProjectTeacherIds = useMemo(() => {
+    if (!channelFilter && !projectFilter) return null;
+    const matchedTeacherIds = new Set<string>();
     for (const s of data.students) {
-      if (s.teacherId && s.project === projectFilter) projectTeacherIds.add(s.teacherId);
-    }
-    for (const l of data.lessons) {
-      if (l.teacherId && indexes.studentsById.get(l.studentId)?.project === projectFilter) {
-        projectTeacherIds.add(l.teacherId);
+      if (channelFilter && s.channel !== channelFilter) continue;
+      if (projectFilter && s.project !== projectFilter) continue;
+      if (s.teacherId) matchedTeacherIds.add(s.teacherId);
+      for (const l of indexes.lessonsByStudentId.get(s.id) ?? []) {
+        if (l.teacherId && l.status !== "已取消") {
+          matchedTeacherIds.add(l.teacherId);
+        }
       }
     }
-  }
+    return matchedTeacherIds;
+  }, [channelFilter, projectFilter, data.students, indexes.lessonsByStudentId]);
   const filtered = data.teachers.filter(
     (t) =>
-      (!projectTeacherIds || projectTeacherIds.has(t.id)) &&
+      (!channelProjectTeacherIds || channelProjectTeacherIds.has(t.id)) &&
       (!status || t.status === status) &&
       (!training || (training === "completed" ? t.trained : !t.trained)) &&
       (so === "全部 SO" || t.so === so) &&
       (!teamFilter || (teamFilter === "__unassigned__" ? !t.team : t.team === teamFilter)) &&
-      (!groupFilter || t.group === groupFilter) &&
       `${t.name} ${t.teacherNumber} ${t.so}`.toLowerCase().includes(q.toLowerCase()),
   );
   const listPage = useListPage(filtered);
   useEffect(() => {
     setAvailabilityDraft(null);
     setScheduleEffectiveDate("");
-    setPendingTeacher(null);
+    setAvailabilityConflictBlock(null);
   }, [id]);
   const newTeacher = (): Teacher => ({
     id: `t${Date.now()}`,
@@ -714,28 +777,39 @@ export default function Teachers() {
   });
   const availabilityValue: AvailabilityValue = availabilityDraft ||
     teacher || { availability: [], availabilityFrom: "", availabilityNote: "" };
-  function affectedLessons(candidate: Teacher, effectiveDate?: string) {
+  function affectedLessons(
+    candidate: Teacher,
+    effectiveDate?: string,
+    clearPending = false,
+  ): Lesson[] {
     const current = indexes.teachersById.get(candidate.id);
     if (!current) return [];
-    const availabilityChanged =
-      JSON.stringify(current.availability) !==
-        JSON.stringify(candidate.availability) ||
-      current.availabilityFrom !== candidate.availabilityFrom;
-    if (!availabilityChanged && !effectiveDate) return [];
     const referenceToday = businessMode() ? configureBusinessClock() : DEMO_TODAY;
-    const simulated: Teacher =
-      effectiveDate && effectiveDate > referenceToday
-        ? {
-            ...current,
-            pendingSchedule: { effectiveDate, slots: candidate.availability },
-          }
-        : candidate;
-    return (indexes.lessonsByTeacherId.get(candidate.id) ?? []).filter(
-      (lesson) =>
-        lesson.date >= DEMO_TODAY &&
-        lesson.status === "未开始" &&
-        isRegularTime(current, lesson.date, lesson.time, lesson.duration) &&
-        !isRegularTime(simulated, lesson.date, lesson.time, lesson.duration),
+    let simulated: Teacher;
+    if (clearPending) {
+      if (!current.pendingSchedule) return [];
+      const next = { ...current };
+      delete next.pendingSchedule;
+      simulated = next;
+    } else {
+      const availabilityChanged =
+        JSON.stringify(current.availability) !==
+          JSON.stringify(candidate.availability) ||
+        current.availabilityFrom !== candidate.availabilityFrom;
+      if (!availabilityChanged && !effectiveDate) return [];
+      simulated =
+        effectiveDate && effectiveDate > referenceToday
+          ? {
+              ...current,
+              pendingSchedule: { effectiveDate, slots: candidate.availability },
+            }
+          : candidate;
+    }
+    return findTeacherAvailabilityChangeConflicts(
+      indexes.lessonsByTeacherId.get(candidate.id) ?? [],
+      current,
+      simulated,
+      referenceToday,
     );
   }
   const availabilityCandidate: Teacher | null = teacher
@@ -744,14 +818,14 @@ export default function Teachers() {
   const affectedByAvailability = availabilityCandidate
     ? affectedLessons(availabilityCandidate, scheduleEffectiveDate || undefined)
     : [];
-  const pendingAffected = pendingTeacher
-    ? affectedLessons(pendingTeacher, scheduleEffectiveDate || undefined)
-    : [];
+  const conflictStudentCount = availabilityConflictBlock
+    ? new Set(availabilityConflictBlock.conflicts.map((l) => l.studentId)).size
+    : 0;
   async function persistTeacher(candidate: Teacher, effectiveDate?: string) {
     const onSaved = () => {
       setAvailabilityDraft(null);
       setScheduleEffectiveDate("");
-      setPendingTeacher(null);
+      setAvailabilityConflictBlock(null);
       closeTeacherEditor();
     };
     const savePayload = {
@@ -805,13 +879,59 @@ export default function Teachers() {
       setMediaLoading(false);
     }
   }
-  function saveTeacher(candidate: Teacher, effectiveDate?: string) {
-    if (affectedLessons(candidate, effectiveDate).length) setPendingTeacher(candidate);
-    else persistTeacher(candidate, effectiveDate);
+  function saveTeacher(
+    candidate: Teacher,
+    effectiveDate?: string,
+    source: "availability_tab" | "edit_modal" = "edit_modal",
+  ) {
+    const conflicts = affectedLessons(candidate, effectiveDate);
+    if (conflicts.length > 0) {
+      const current = indexes.teachersById.get(candidate.id);
+      const referenceToday = businessMode() ? configureBusinessClock() : DEMO_TODAY;
+      const suggestedDate = current
+        ? suggestConflictFreeEffectiveDate(
+            indexes.lessonsByTeacherId.get(candidate.id) ?? [],
+            current,
+            candidate.availability,
+            conflicts,
+            referenceToday,
+          )
+        : null;
+      setAvailabilityConflictBlock({
+        mode: "save",
+        source,
+        conflicts,
+        suggestedDate,
+      });
+      return;
+    }
+    void persistTeacher(candidate, effectiveDate);
   }
   function saveAvailability() {
     if (availabilityCandidate)
-      saveTeacher(availabilityCandidate, scheduleEffectiveDate || undefined);
+      saveTeacher(
+        availabilityCandidate,
+        scheduleEffectiveDate || undefined,
+        "availability_tab",
+      );
+  }
+  function clearPendingScheduleWithValidation() {
+    if (!teacher) return;
+    const conflicts = affectedLessons(teacher, undefined, true);
+    if (conflicts.length > 0) {
+      setAvailabilityConflictBlock({
+        mode: "clear_pending",
+        source: "availability_tab",
+        conflicts,
+        suggestedDate: null,
+      });
+      return;
+    }
+    void run({
+      type: "teacher.save",
+      teacher,
+      clearPendingSchedule: true,
+    });
   }
   return (
     <div className="stack">
@@ -850,11 +970,16 @@ export default function Teachers() {
                   <Button
                     variant="ghost"
                     onClick={() => {
+                      setLeaveMode("time_range");
+                      setLeaveStartTime("00:00:00");
+                      setLeaveEndTime("23:59:59");
+                      setLeaveLessonIds([]);
+                      setWaiveCancelPenalty(false);
                       setReason("");
                       setLeave(true);
                     }}
                   >
-                    请假
+                    请假 / 取消课
                   </Button>
                 )}
                 {can("teacher.offboard") && teacher.status === "在职" && (
@@ -917,10 +1042,6 @@ export default function Teachers() {
                 <div>
                   <dt>所属队伍</dt>
                   <dd>{teacher.team || "待分配"}</dd>
-                </div>
-                <div>
-                  <dt>队内组别</dt>
-                  <dd>{teacher.group || "待分配"}</dd>
                 </div>
                 {(teacher.offboarding || teacher.payrollEndDate) && (
                   <div>
@@ -1178,13 +1299,7 @@ export default function Teachers() {
                           <Button
                             size="xs"
                             variant="ghost"
-                            onClick={() =>
-                              void run({
-                                type: "teacher.save",
-                                teacher,
-                                clearPendingSchedule: true,
-                              })
-                            }
+                            onClick={clearPendingScheduleWithValidation}
                           >
                             撤销待生效课表
                           </Button>
@@ -1199,10 +1314,12 @@ export default function Teachers() {
                     </div>
                   )}
                   {availabilityDraft && affectedByAvailability.length > 0 && (
-                    <div className="notice">
+                    <div className="notice notice-danger">
                       <AlertTriangle size={18} />
-                      调整后有 {affectedByAvailability.length}{" "}
-                      节已排课程超出常规时间。课程会保留，请与教务协调。
+                      <span>
+                        调整后与 {affectedByAvailability.length}{" "}
+                        节未开始课程冲突，保存前需先处理冲突课次或延后生效日期。
+                      </span>
                     </div>
                   )}
                   {can("availability.edit") && (
@@ -1429,14 +1546,44 @@ export default function Teachers() {
                     .map((l) => (
                       <div key={l.id} className="inset row between">
                         <dl className="detail-pairs">
+                          <dt>申请方式</dt>
+                          <dd>
+                            {(l.mode ?? "time_range") === "lessons"
+                              ? `取消指定课节（${l.lessonIds?.length ?? l.affectedLessonIds?.length ?? 0} 节）`
+                              : "按时间段请假"}
+                            {l.source === "teacher" ? " · 老师提交" : l.source === "tm" ? " · TM 登记" : ""}
+                          </dd>
                           <dt>开始时间</dt>
                           <dd>{l.start}</dd>
                           <dt>结束时间</dt>
                           <dd>{l.end}</dd>
-                          <dt>请假原因</dt>
+                          <dt>原因</dt>
                           <dd>{l.reason}</dd>
+                          {l.waiveCancelPenalty && (
+                            <>
+                              <dt>扣款处理</dt>
+                              <dd>已豁免老师取消扣款</dd>
+                            </>
+                          )}
+                          {l.reviewNote && (
+                            <>
+                              <dt>审批备注</dt>
+                              <dd>{l.reviewNote}</dd>
+                            </>
+                          )}
                         </dl>
-                        <Badge tone={tone(l.status)}>{l.status}</Badge>
+                        <div className="row">
+                          <Badge tone={tone(l.status)}>{l.status}</Badge>
+                          {l.status === "待审批" && can("teacher.leave") && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => setReviewingLeave(l)}
+                            >
+                              去审批
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     ))
                 ) : (
@@ -1569,7 +1716,6 @@ export default function Teachers() {
                 value={teamFilter}
                 onValueChange={(value) => {
                   setTeamFilter(value);
-                  setGroupFilter("");
                 }}
               >
                 <option value="">全部队伍</option>
@@ -1580,35 +1726,57 @@ export default function Teachers() {
                     <option key={c.id} value={c.name}>{c.name}</option>
                   ))}
               </Select>
-              {teamFilter && teamFilter !== "__unassigned__" && (
-                <Select
-                  aria-label="筛选组别"
-                  value={groupFilter}
-                  onValueChange={setGroupFilter}
-                >
-                  <option value="">全部组别</option>
-                  {data.catalog
-                    .filter(
-                      (c) =>
-                        c.type === "组别" &&
-                        c.enabled &&
-                        c.parentId === data.catalog.find((t) => t.type === "队伍" && t.name === teamFilter)?.id,
-                    )
-                    .map((c) => (
-                      <option key={c.id} value={c.name}>{c.name}</option>
-                    ))}
-                </Select>
-              )}
-              {params.get("project") && (
-                <small>项目：{params.get("project")}</small>
-              )}
+              <Select
+                aria-label="筛选渠道"
+                value={channelFilter}
+                onValueChange={(value) => {
+                  const next = new URLSearchParams(params);
+                  value ? next.set("channel", value) : next.delete("channel");
+                  if (value && projectFilter) {
+                    const targetCh = data.catalog.find(
+                      (c) => c.type === "渠道" && c.name === value,
+                    );
+                    const linked =
+                      (targetCh &&
+                        data.catalog.some(
+                          (p) =>
+                            p.type === "项目" &&
+                            p.name === projectFilter &&
+                            p.channelIds?.includes(targetCh.id),
+                        )) ||
+                      data.students.some(
+                        (s) => s.channel === value && s.project === projectFilter,
+                      );
+                    if (!linked) next.delete("project");
+                  }
+                  setParams(next);
+                }}
+              >
+                <option value="">全部渠道</option>
+                {channelOptions.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </Select>
+              <Select
+                aria-label="筛选项目"
+                value={projectFilter}
+                onValueChange={(value) => {
+                  const next = new URLSearchParams(params);
+                  value ? next.set("project", value) : next.delete("project");
+                  setParams(next);
+                }}
+              >
+                <option value="">全部项目</option>
+                {projectOptions.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </Select>
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={() => {
                   setSo("全部 SO");
                   setTeamFilter("");
-                  setGroupFilter("");
                   setParams({});
                 }}
               >
@@ -1973,13 +2141,9 @@ export default function Teachers() {
                       <Select
                         value={edit.tmAccountId || ""}
                         onValueChange={(tmAccountId) => {
-                          const tm = data.accounts.find((a) => a.id === tmAccountId);
                           setEdit({
                             ...edit,
                             tmAccountId,
-                            ...(!edit.team && !edit.group && tm?.team && tm?.group
-                              ? { team: tm.team, group: tm.group }
-                              : {}),
                           });
                         }}
                       >
@@ -1995,10 +2159,7 @@ export default function Teachers() {
                     </Field>
                   </div>
                   <div className="form-grid">
-                    <Field
-                      label="所属队伍"
-                      hint="用于一键排课匹配（不限定渠道）；未设置队伍/组别的老师不参与一键匹配"
-                    >
+                    <Field label="所属队伍">
                       <Select
                         aria-label="所属队伍"
                         value={edit.team || ""}
@@ -2012,30 +2173,6 @@ export default function Teachers() {
                           .map((t) => (
                             <option key={t.id} value={t.name} disabled={!t.enabled}>
                               {t.name}{!t.enabled ? "（已停用）" : ""}
-                            </option>
-                          ))}
-                      </Select>
-                    </Field>
-                    <Field label="队内组别">
-                      <Select
-                        aria-label="队内组别"
-                        disabled={!edit.team}
-                        value={edit.group || ""}
-                        onValueChange={(group) =>
-                          setEdit({ ...edit, group: group || undefined })
-                        }
-                      >
-                        <option value="">待分配</option>
-                        {data.catalog
-                          .filter(
-                            (c) =>
-                              c.type === "组别" &&
-                              c.parentId === data.catalog.find((t) => t.type === "队伍" && t.name === edit.team)?.id &&
-                              (c.enabled || c.name === edit.group),
-                          )
-                          .map((g) => (
-                            <option key={g.id} value={g.name} disabled={!g.enabled}>
-                              {g.name}{!g.enabled ? "（已停用）" : ""}
                             </option>
                           ))}
                       </Select>
@@ -2344,10 +2481,13 @@ export default function Teachers() {
                     }
                   />
                   {affectedLessons(edit).length > 0 && (
-                    <p className="notice">
-                      有 {affectedLessons(edit).length}{" "}
-                      节已排课程超出调整后的时间。保存后课程会保留，请与教务协调。
-                    </p>
+                    <div className="notice notice-danger">
+                      <AlertTriangle size={18} />
+                      <span>
+                        调整后与 {affectedLessons(edit).length}{" "}
+                        节未开始课程冲突，请先处理冲突课次，或前往「可上课时间」页签设置未来生效日期。
+                      </span>
+                    </div>
                   )}
                 </div>
                 <label className="select-row">
@@ -2453,119 +2593,294 @@ export default function Teachers() {
         )}
       </Modal>
       <Modal
-        open={!!pendingTeacher}
-        onClose={() => setPendingTeacher(null)}
-        title="确认调整可上课时间"
+        open={!!availabilityConflictBlock}
+        onClose={() => setAvailabilityConflictBlock(null)}
+        title={
+          availabilityConflictBlock?.mode === "clear_pending"
+            ? "无法撤销待生效课表"
+            : "无法保存可上课时间"
+        }
+        width={560}
         footer={
           <>
-            <Button onClick={() => setPendingTeacher(null)}>返回修改</Button>
+            {availabilityConflictBlock?.mode === "save" &&
+              availabilityConflictBlock.source === "availability_tab" &&
+              availabilityConflictBlock.suggestedDate && (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const nextDate = availabilityConflictBlock.suggestedDate!;
+                    setScheduleEffectiveDate(nextDate);
+                    setAvailabilityConflictBlock(null);
+                    toast(`已将课表生效日期设为 ${nextDate}，确认后请点击「保存可用时间」`);
+                  }}
+                >
+                  改用 {availabilityConflictBlock.suggestedDate} 起生效
+                </Button>
+              )}
             <Button
               variant="primary"
-              onClick={() =>
-                pendingTeacher &&
-                persistTeacher(
-                  pendingTeacher,
-                  scheduleEffectiveDate || undefined,
-                )
-              }
+              onClick={() => setAvailabilityConflictBlock(null)}
             >
-              确认保存，保留现有课程
+              我知道了，返回修改
             </Button>
           </>
         }
       >
-        <div className="stack">
-          <p>
-            有 <strong>{pendingAffected.length}</strong>{" "}
-            节课不在新的开放时间内。保存后仍保留这些课，请与教务协调。
-          </p>
-          <div className="inset stack-sm">
-            {pendingAffected.slice(0, 8).map((l) => (
-              <div className="row between" key={l.id}>
-                <span>
-                  {l.date} {l.time}
-                </span>
-                <span>
-                  {indexes.studentsById.get(l.studentId)?.name}
-                </span>
+        {availabilityConflictBlock && (
+          <div className="stack">
+            <div className="notice notice-danger">
+              <AlertTriangle size={18} />
+              <span>
+                {availabilityConflictBlock.mode === "clear_pending"
+                  ? `当前有 ${availabilityConflictBlock.conflicts.length} 节未开始课程依赖待生效课表，不可直接撤销；请先联系对应教务取消、改期或换老师后再撤销。`
+                  : `调整后的可用时间与 ${availabilityConflictBlock.conflicts.length} 节未开始课程存在时间冲突，为避免既定课程落入不可授课时段或漏算薪资，不可直接保存。`}
+              </span>
+            </div>
+
+            <div className="availability-conflict-card">
+              <div className="availability-conflict-head">
+                <strong>
+                  冲突课次清单（共 {availabilityConflictBlock.conflicts.length} 节，涉及{" "}
+                  {conflictStudentCount} 位学员）
+                </strong>
+                <Badge tone="danger">
+                  {availabilityConflictBlock.conflicts.length} 节冲突
+                </Badge>
               </div>
-            ))}
-            {pendingAffected.length > 8 && (
-              <small>还有 {pendingAffected.length - 8} 节课</small>
-            )}
+              <div className="availability-conflict-list">
+                <table className="availability-conflict-table">
+                  <thead>
+                    <tr>
+                      <th>上课时间</th>
+                      <th>学员</th>
+                      <th>负责教务</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {availabilityConflictBlock.conflicts.map((lesson) => {
+                      const st = indexes.studentsById.get(lesson.studentId);
+                      const ownerAccount = st?.ownerAccountId
+                        ? data.accounts.find((a) => a.id === st.ownerAccountId)
+                        : undefined;
+                      const ownerName =
+                        ownerAccount?.name || st?.owner?.trim() || "待分配";
+                      return (
+                        <tr key={lesson.id}>
+                          <td>
+                            <span className="availability-conflict-time">
+                              {lesson.date} {lesson.time}
+                            </span>
+                          </td>
+                          <td>{st?.name || lesson.studentId}</td>
+                          <td>
+                            <span className="availability-conflict-owner">
+                              {ownerName}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="inset availability-conflict-guide">
+              <strong>处理方式</strong>
+              {availabilityConflictBlock.mode === "clear_pending" ? (
+                <p className="muted">
+                  请联系上述负责教务将相关课次取消、改期或更换老师后，再重新撤销待生效课表。
+                </p>
+              ) : (
+                <ul>
+                  <li>
+                    <strong>处理已有课程</strong>：联系上述负责教务取消、改期或更换老师后，再重新保存。
+                  </li>
+                  <li>
+                    <strong>延后课表生效日期</strong>：
+                    {availabilityConflictBlock.suggestedDate ? (
+                      <>
+                        {availabilityConflictBlock.source === "edit_modal"
+                          ? "前往老师详情「可上课时间」页签，"
+                          : ""}
+                        将课表生效日期设为{" "}
+                        <strong className="availability-conflict-time">
+                          {availabilityConflictBlock.suggestedDate}
+                        </strong>{" "}
+                        或之后，新课表将按期生效且不影响现有排课。
+                      </>
+                    ) : (
+                      "填写所有冲突课次结束后的未来日期，新课表将从生效日起切换。"
+                    )}
+                  </li>
+                </ul>
+              )}
+            </div>
           </div>
-          <p className="muted">
-            请告知负责教务调整课程，避免老师在无法授课的时间上课。
-          </p>
-        </div>
+        )}
       </Modal>
       <Modal
         open={leave && !!teacher}
         onClose={() => setLeave(false)}
-        title={`${teacher?.name} 请假`}
+        title={`${teacher?.name} 请假 / 取消课`}
         footer={
           <>
             <Button onClick={() => setLeave(false)}>取消</Button>
             <Button
               variant="primary"
-              disabled={!reason.trim() || end < start}
+              disabled={
+                !reason.trim() ||
+                (leaveMode === "lessons"
+                  ? leaveLessonIds.length === 0
+                  : !start || !end || leaveEndBound < leaveStartBound)
+              }
               onClick={async () =>
                 teacher &&
                 (await run(
                   {
                     type: "teacher.leave",
                     teacherId: teacher.id,
-                    start,
-                    end,
+                    mode: leaveMode,
+                    ...(leaveMode === "lessons"
+                      ? { lessonIds: leaveLessonIds }
+                      : { start: leaveStartBound, end: leaveEndBound }),
                     reason,
                     cancelLessons: false,
+                    ...(waiveCancelPenalty ? { waiveCancelPenalty: true } : {}),
                   },
                   () => setLeave(false),
                 ))
               }
             >
-              确认请假
+              确认登记
             </Button>
           </>
         }
       >
         <div className="stack">
-          <div className="form-grid">
-            <Field label="开始日期" required>
-              <DatePicker
-                placeholder="开始日期"
-                mode="date"
-                min={DEMO_TODAY}
-                value={start}
-                onValueChange={(nextValue) => setStart(nextValue)}
-              />
-            </Field>
-            <Field label="结束日期" required>
-              <DatePicker
-                placeholder="结束日期"
-                mode="date"
-                min={start}
-                value={end}
-                onValueChange={(nextValue) => setEnd(nextValue)}
-              />
-            </Field>
-          </div>
+          <Tabs
+            value={leaveMode}
+            onChange={(next) =>
+              setLeaveMode(next === "lessons" ? "lessons" : "time_range")
+            }
+            items={[
+              { value: "time_range", label: "按时间段请假" },
+              { value: "lessons", label: "取消指定课节" },
+            ]}
+          />
+          {leaveMode === "time_range" ? (
+            <>
+              <Field label="开始时间" required>
+                <div className="ops-leave-dt-row">
+                  <DatePicker
+                    aria-label="开始日期"
+                    placeholder="年 / 月 / 日"
+                    mode="date"
+                    min={DEMO_TODAY}
+                    value={start}
+                    onValueChange={(nextValue) => {
+                      setStart(nextValue);
+                      if (nextValue && (!end || end < nextValue)) {
+                        setEnd(nextValue);
+                      }
+                    }}
+                  />
+                  <TimePicker
+                    label="开始时刻"
+                    showSeconds
+                    value={leaveStartTime}
+                    onChange={setLeaveStartTime}
+                  />
+                </div>
+              </Field>
+              <Field label="结束时间" required>
+                <div className="ops-leave-dt-row">
+                  <DatePicker
+                    aria-label="结束日期"
+                    placeholder="年 / 月 / 日"
+                    mode="date"
+                    min={start || DEMO_TODAY}
+                    value={end}
+                    onValueChange={(nextValue) => setEnd(nextValue)}
+                  />
+                  <TimePicker
+                    label="结束时刻"
+                    showSeconds
+                    value={leaveEndTime}
+                    onChange={setLeaveEndTime}
+                  />
+                </div>
+              </Field>
+            </>
+          ) : (
+            <div className="stack">
+              <strong>选择需要取消的未开始课程（{upcoming.length} 节可选）</strong>
+              {upcoming.length ? (
+                <div className="inset stack">
+                  {upcoming.map((item) => {
+                    const student = data.students.find(
+                      (s) => s.id === item.studentId,
+                    );
+                    const checked = leaveLessonIds.includes(item.id);
+                    return (
+                      <label key={item.id} className="row between">
+                        <span className="row">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              setLeaveLessonIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, item.id]
+                                  : prev.filter((id) => id !== item.id),
+                              );
+                            }}
+                          />
+                          <span>
+                            {item.date} {item.time} · {student?.name || item.studentId}
+                          </span>
+                        </span>
+                        <small className="muted">{item.duration} 分钟</small>
+                      </label>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="muted">该老师当前暂无未来未开始课程。</p>
+              )}
+            </div>
+          )}
           <Field label="原因" required>
             <textarea
               value={reason}
               onChange={(e) => setReason(e.target.value)}
             />
           </Field>
+          <label className="row">
+            <input
+              type="checkbox"
+              checked={waiveCancelPenalty}
+              onChange={(e) => setWaiveCancelPenalty(e.target.checked)}
+            />
+            <span>特殊情况豁免老师取消扣款</span>
+          </label>
           <div className="notice">
             <AlertTriangle size={18} />
             <span>
-              这段时间有 {affected.length} 节课受影响，涉及{" "}
+              本次涉及 {affected.length} 节未开始课程，共{" "}
               {new Set(affected.map((l) => l.studentId)).size} 位学员。
             </span>
           </div>
-          <p>登记后通知负责教务逐节跟进。</p>
+          <p className="muted">
+            登记后不会自动取消课程，将标记受影响课程并通知负责教务逐节跟进学员。
+          </p>
         </div>
       </Modal>
+      <LeaveReviewModal
+        leave={reviewingLeave}
+        onClose={() => setReviewingLeave(null)}
+      />
       <Modal
         open={offboard && !!teacher}
         onClose={() => { if (!offboardSubmitting.current) setOffboard(false); }}

@@ -602,7 +602,7 @@ describe("教师常规可用时间表单", () => {
     ).toBe(false);
   });
 
-  it("修改时间先列出受影响课程，确认保存后保留课程", async () => {
+  it("修改时间检测到未开始课次冲突时弹窗拦截并展示冲突学员与负责教务，支持改用建议日期无冲突保存", async () => {
     bindSchedulingStaff(demoRepository.read());
     demoRepository.execute({
       type: "lesson.schedule",
@@ -626,22 +626,34 @@ describe("教师常规可用时间表单", () => {
     await chooseTime("周五 结束时间 1", "10:30");
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "保存可用时间" })); });
     const dialog = within(
-      screen.getByRole("dialog", { name: "确认调整可上课时间" }),
+      screen.getByRole("dialog", { name: "无法保存可上课时间" }),
     );
     expect(dialog.getByText("2026-11-20 10:30")).toBeTruthy();
+    const bookedStudent = demoRepository
+      .read()
+      .students.find((s) => s.id === scheduled.studentId)!;
+    expect(dialog.getByText(bookedStudent.name)).toBeTruthy();
+    expect(dialog.getByText(bookedStudent.owner)).toBeTruthy();
+    expect(dialog.queryByRole("button", { name: "确认保存，保留现有课程" })).toBeNull();
     expect(
       demoRepository
         .read()
         .teachers[0].availability.find((range) => range.day === 5)?.end,
     ).toBe("18:00");
-    await testAct(async () => { fireEvent.click(
-      dialog.getByRole("button", { name: "确认保存，保留现有课程" }),
-    ); });
+
+    // 点击「改用 2026-11-21 起生效」回填建议日期后，再保存可无冲突生成待生效课表
+    await testAct(async () => {
+      fireEvent.click(dialog.getByRole("button", { name: "改用 2026-11-21 起生效" }));
+    });
+    expect(screen.queryByRole("dialog", { name: "无法保存可上课时间" })).toBeNull();
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存可用时间" }));
+    });
     expect(
-      demoRepository
-        .read()
-        .teachers[0].availability.find((range) => range.day === 5)?.end,
-    ).toBe("10:30");
+      demoRepository.read().teachers[0].pendingSchedule,
+    ).toMatchObject({
+      effectiveDate: "2026-11-21",
+    });
     expect(
       demoRepository
         .read()
@@ -650,6 +662,7 @@ describe("教师常规可用时间表单", () => {
       date: scheduled.date,
       time: scheduled.time,
       status: "未开始",
+      conflict: false,
     });
   });
 

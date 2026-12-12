@@ -525,6 +525,9 @@ async function main() {
       CLASSIN_API_BASE: "https://127.0.0.1:1",
       CLASSIN_SID: "test",
       CLASSIN_SECRET: "test",
+      FEISHU_ENABLED: "false",
+      FEISHU_APP_ID: "",
+      FEISHU_APP_SECRET: "",
       CLASSIN_DATA_DIRECTORY: ".data/" + schema,
       UPLOAD_DIRECTORY: ".data/" + schema + "/uploads",
       BUSINESS_ORIGIN: "http://127.0.0.1:5175,http://127.0.0.1:5176",
@@ -622,7 +625,7 @@ async function main() {
             studentId: "bench-s-1",
             content: "压测回访写入验证",
             stage: "常规跟进",
-            stars: 5,
+            stars: 4,
           },
         }),
       });

@@ -19,6 +19,20 @@ function fixture() {
     reason: "历史退费",
     simulateFailure: true,
   }).data;
+  data.tasks.unshift({
+    id: "legacy-student-refund-task",
+    studentId: "s1",
+    title: "退款停用：候课名单",
+    owner: "林悦",
+    dueDate: "",
+    note: "历史遗留任务",
+    status: "待处理",
+    result: "",
+    completedAt: "",
+    sourceType: "student",
+    sourceId: "refund:s1:候课名单",
+    createdAt: "2026-10-20T10:00:00+08:00",
+  });
   data = transition(data, {
     type: "referral.add",
     studentId: "s1",

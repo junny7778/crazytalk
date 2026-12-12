@@ -124,7 +124,7 @@ describe("独立验收：教师时间与排课", () => {
 });
 
   it("排课成功定位新日期并展示课程，重复安排被阻止", async()=>{
- const d=demoRepository.read();d.lessons=[];d.leaves=[];d.teachers[0].availability=[{day:1,start:"18:00",end:"21:00"}];d.teachers[0].availabilityFrom="";
+ const d=demoRepository.read();d.lessons=[];d.leaves=[];d.students[2].owner="Roma";d.students[2].ownerAccountId="u3";d.teachers[0].availability=[{day:1,start:"18:00",end:"21:00"}];d.teachers[0].availabilityFrom="";
  mount("/schedule?teacher=t1&date=2026-11-23");await clickSchedule("为该老师排课");await clickSchedule(/2026-11-23 18:30 可排课/);await clickSchedule("确认时段");await selectStudentCard("排课测试学员");await clickSchedule("确定排课");expect(screen.getByText(/课程已保存，可在下方查看同步状态/)).toBeTruthy();expect(screen.getByRole("region",{name:"已安排课程"}).textContent).toContain("18:30");
  await clickSchedule("为该老师排课");expect(screen.queryByRole("button",{name:/2026-11-23 18:30 可排课/})).toBeNull();expect(screen.queryByRole("button",{name:"确认时段"})).toBeNull();
 

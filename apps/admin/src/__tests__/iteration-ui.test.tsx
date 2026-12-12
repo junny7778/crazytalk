@@ -120,19 +120,20 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
     expect(demoRepository.read().credits[0].units).toBe(5);
   });
 
-  it("T2.3 课程抽屉支持直接异常处理（lesson.incident）", async () => {
+  it("T2.3 课程抽屉通过统一更正结果支持登记异常（lesson.incident）", async () => {
     const state = demoRepository.read();
     const lesson = state.lessons[0];
     mount(<StudentLessonDrawer lessonId={lesson.id} onClose={() => {}} />);
 
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "异常登记" }));
+      fireEvent.click(screen.getByRole("button", { name: "更正结果" }));
     });
+    await choose("考勤 / 异常结论", "老师网络故障");
     await testAct(async () => {
-      fireEvent.change(screen.getByLabelText("异常核实说明"), {
+      fireEvent.change(screen.getByLabelText("更正原因"), {
         target: { value: "网络卡顿超过10分钟" },
       });
-      fireEvent.click(screen.getByRole("button", { name: "提交异常登记" }));
+      fireEvent.click(screen.getByRole("button", { name: "保存更正" }));
     });
     await waitFor(() =>
       expect(demoRepository.read().lessons.find((l) => l.id === lesson.id)?.incident?.note).toBe(
@@ -356,20 +357,26 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "周一", pressed: true }));
     });
-    expect(screen.getByText(/调整后有 1 节已排课程超出常规时间/)).toBeTruthy();
+    expect(screen.getByText(/调整后与 1 节未开始课程冲突，保存前需先处理冲突课次或延后生效日期/)).toBeTruthy();
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "保存可用时间" }));
     });
-    const modal = await screen.findByRole("dialog");
+    const modal = await screen.findByRole("dialog", { name: "无法保存可上课时间" });
     expect(within(modal).getByText("2026-11-16 19:00")).toBeTruthy();
     expect(within(modal).queryByText("2026-11-09 19:00")).toBeNull();
+    expect(within(modal).queryByRole("button", { name: "确认保存，保留现有课程" })).toBeNull();
     await testAct(async () => {
-      fireEvent.click(within(modal).getByRole("button", { name: "确认保存，保留现有课程" }));
+      fireEvent.click(within(modal).getByRole("button", { name: "改用 2026-11-17 起生效" }));
+    });
+    expect(effectiveInput.value).toBe("2026-11-17");
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "保存可用时间" }));
     });
     await waitFor(() => {
       const next = demoRepository.read();
+      expect(next.teachers.find((t) => t.id === tutor.id)?.pendingSchedule?.effectiveDate).toBe("2026-11-17");
       expect(next.lessons.find((l) => l.id === "l-before-eff")?.conflict).toBe(false);
-      expect(next.lessons.find((l) => l.id === "l-after-eff")?.conflict).toBe(true);
+      expect(next.lessons.find((l) => l.id === "l-after-eff")?.conflict).toBe(false);
     });
   });
 });

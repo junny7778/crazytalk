@@ -15,8 +15,9 @@ model Account {
   enabled      Boolean   @default(true)
   roleId       String    @default("admin")
   teacherId    String?
-  sessions     Session[]
-  preferences  Json      @default("{}")
+  sessions      Session[]
+  feishuBinding FeishuBinding?
+  preferences   Json           @default("{}")
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -383,4 +384,126 @@ model StudentFeedback {
   data     Json
 
   @@index([position])
+}
+
+model ClassInNetworkReport {
+  id                  String   @id
+  lessonId            String
+  courseId            String
+  classId             String
+  uid                 String
+  role                String
+  actionTime          Int
+  reportTime          Int
+  mediaDuration       Int      @default(0)
+  localIP             String   @default("")
+  socket              String   @default("UDP")
+  mediaPort           Int      @default(0)
+  good                Int      @default(0)
+  normal              Int      @default(0)
+  bad                 Int      @default(0)
+  poor                Int      @default(0)
+  notReach            Int      @default(0)
+  total               Int      @default(0)
+  avgDelay            Float    @default(0)
+  avgVariance         Float    @default(0)
+  loss                Int      @default(0)
+  udpTotalPkts        Int      @default(0)
+  isPoor              Boolean  @default(false)
+  isOffline           Boolean  @default(false)
+  isIssue             Boolean  @default(false)
+  gatewayGood         Int      @default(0)
+  gatewayNormal       Int      @default(0)
+  gatewayBad          Int      @default(0)
+  gatewayPoor         Int      @default(0)
+  gatewayNotReach     Int      @default(0)
+  gatewayTotal        Int      @default(0)
+  gatewayAvgDelay     Float    @default(0)
+  gatewayAvgVariance  Float    @default(0)
+  gatewayLoss         Int      @default(0)
+  gatewayAddress      String   @default("")
+  gateway2Good        Int      @default(0)
+  gateway2Normal      Int      @default(0)
+  gateway2Bad         Int      @default(0)
+  gateway2Poor        Int      @default(0)
+  gateway2NotReach    Int      @default(0)
+  gateway2Total       Int      @default(0)
+  gateway2AvgDelay    Float    @default(0)
+  gateway2AvgVariance Float    @default(0)
+  gateway2Loss        Int      @default(0)
+  gateway2Address     String   @default("")
+  cpuLow              Int      @default(0)
+  cpuMedium           Int      @default(0)
+  cpuHigh             Int      @default(0)
+  cpuBusy             Int      @default(0)
+  cpuTotal            Int      @default(0)
+  createdAt           DateTime @default(now())
+
+  @@index([lessonId, role, reportTime])
+  @@index([courseId, classId])
+}
+
+model ClassInClassroomExit {
+  id         String   @id
+  lessonId   String
+  courseId   String
+  classId    String
+  uid        String
+  role       String
+  clientId   Int      @default(0)
+  actionTime Int
+  reason     Int
+  createdAt  DateTime @default(now())
+
+  @@index([lessonId, role, actionTime])
+  @@index([courseId, classId])
+}
+
+model FeishuBinding {
+  accountId  String   @id
+  account    Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  openId     String   @unique
+  unionId    String?
+  feishuName String
+  avatarUrl  String?
+  boundAt    DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([openId])
+}
+
+model FeishuOAuthState {
+  state      String   @id
+  accountId  String
+  returnPath String   @default("/")
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  @@index([expiresAt])
+  @@index([accountId])
+}
+
+model FeishuDelivery {
+  id              String    @id @default(uuid())
+  dedupeKey       String    @unique
+  eventType       String
+  sourceKey       String
+  targetType      String
+  targetId        String
+  recipientName   String    @default("")
+  accountId       String?
+  title           String
+  payload         Json
+  status          String    @default("pending")
+  attempts        Int       @default(0)
+  retryAt         DateTime?
+  feishuMessageId String?
+  error           String?
+  createdAt       DateTime  @default(now())
+  sentAt          DateTime?
+  updatedAt       DateTime  @updatedAt
+
+  @@index([status, retryAt, createdAt])
+  @@index([eventType, createdAt])
+  @@index([sourceKey])
 }

@@ -12,6 +12,7 @@ import {
 import {
   canEditReportInPayPeriod,
   formatDate,
+  isTeacherAbsent,
   isTeacherStudentAbsent,
   normalizeStudentLevel,
   requiresPostClassPhoto,
@@ -64,19 +65,20 @@ export function LessonDetailPage() {
 
   const student = students.find((item) => item.id === lesson.studentId);
   const studentAbsent = isTeacherStudentAbsent(lesson, studentCancelMinutes);
+  const teacherAbsent = isTeacherAbsent(lesson);
   const needPhoto = requiresPostClassPhoto(lesson, studentCancelMinutes);
   const canEdit =
     canEditReportInPayPeriod(data, lesson) &&
     !studentAbsent &&
-    lesson.status !== "已取消" &&
-    lesson.status !== "缺席";
+    !teacherAbsent &&
+    lesson.status !== "已取消";
   const periodLocked = !canEditReportInPayPeriod(data, lesson);
 
   const statusTagInfo: { label: string; cls: string } = studentAbsent
     ? { label: t("studentAbsent"), cls: "warn" }
     : lesson.status === "已取消"
       ? { label: t("cancelled"), cls: "" }
-      : lesson.status === "缺席"
+      : teacherAbsent
         ? { label: t("teacherAbsent"), cls: "bad" }
         : needPhoto
           ? report?.screenshot

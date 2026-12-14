@@ -1817,3 +1817,207 @@ details[open]:not(.student-more) > summary::before { transform: rotate(45deg); }
 .feishu-bind-primary {
   min-width: 180px;
 }
+
+.students-table th.visit-col,
+.students-table td.visit-col {
+  min-width: 80px;
+  white-space: nowrap;
+  position: relative;
+}
+.students-table th.visit-col {
+  background: var(--ct-gray-50);
+}
+.students-table th.visit-col-filtered,
+.students-table td.visit-col-filtered {
+  background: var(--ct-brand-50);
+}
+.visit-th-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.visit-th-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ct-gray-400);
+  cursor: pointer;
+}
+.visit-th-filter-btn:hover,
+.visit-th-filter-btn.is-active {
+  color: var(--ct-brand-600);
+  background: var(--ct-white);
+}
+.visit-cell-btn,
+.visit-cell-empty {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+}
+.visit-cell-btn:hover,
+.visit-cell-empty:hover {
+  background: var(--ct-gray-100);
+}
+.visit-tooltip-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 176px;
+}
+.visit-tooltip-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  line-height: 1.5;
+}
+.visit-tooltip-label {
+  color: var(--ct-gray-500);
+  flex-shrink: 0;
+}
+.visit-tooltip-value {
+  color: var(--ct-gray-900);
+  text-align: right;
+  font-weight: 500;
+  min-width: 0;
+  word-break: break-word;
+}
+.visit-tooltip-hint {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ct-gray-100);
+  color: var(--ct-brand-600);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.visit-legacy-text {
+  font-size: 12px;
+}
+.visit-month-picker {
+  width: 150px;
+}
+.visit-result-dropdown {
+  position: relative;
+}
+.visit-filter-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  min-width: 210px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ct-white);
+  border: 1px solid var(--ct-gray-200);
+  box-shadow: var(--ct-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.visit-header-popover {
+  right: 0;
+  left: auto;
+}
+.visit-filter-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--ct-gray-200);
+}
+.visit-filter-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.visit-filter-tags {
+  padding-top: 6px;
+  border-top: 1px solid var(--ct-gray-200);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.visit-filter-section-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ct-gray-500);
+}
+.visit-tag-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.visit-tag-option {
+  font-size: 13px;
+}
+.visit-tag-option.is-checked {
+  color: var(--ct-brand-700);
+}
+.students-view-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  border-bottom: 1px solid var(--ct-gray-200);
+  margin-bottom: 16px;
+}
+.students-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 24px;
+}
+.students-view-tab {
+  height: 40px;
+  padding: 0 2px;
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ct-gray-600);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+.students-view-tab:hover {
+  color: var(--ct-gray-900);
+}
+.students-view-tab.is-active {
+  color: var(--ct-brand-700);
+  border-bottom-color: var(--ct-brand-500);
+  font-weight: 600;
+}
+.students-view-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 8px;
+}
+.students-columns-panel {
+  gap: 12px;
+}
+.students-columns-visits {
+  padding-top: 10px;
+  border-top: 1px solid var(--ct-gray-200);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.students-columns-subtitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ct-gray-700);
+}

@@ -7,6 +7,7 @@ export function Tooltip({
   children,
   disabled = false,
   shouldOpen,
+  closeOnClick = false,
   side = "top",
   align = "start",
   openDelay = 120,
@@ -17,6 +18,7 @@ export function Tooltip({
   children: ReactNode;
   disabled?: boolean;
   shouldOpen?: () => boolean;
+  closeOnClick?: boolean;
   side?: "top" | "bottom" | "left" | "right";
   align?: "start" | "center" | "end";
   openDelay?: number;
@@ -35,6 +37,11 @@ export function Tooltip({
       clearTimeout(closeTimerRef.current);
       closeTimerRef.current = null;
     }
+  }
+
+  function closeImmediately() {
+    clearTimers();
+    setOpen(false);
   }
 
   useEffect(() => {
@@ -102,6 +109,7 @@ export function Tooltip({
           className="ct-tooltip-anchor"
           onMouseEnter={handleOpen}
           onMouseLeave={handleClose}
+          onClick={closeOnClick ? closeImmediately : undefined}
         >
           {children}
         </span>

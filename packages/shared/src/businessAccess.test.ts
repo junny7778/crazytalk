@@ -438,8 +438,9 @@ describe("业务接口权限边界", () => {
       permissions: [],
     });
     state.students[0].preferences = "私密偏好";
-    state.teachers[0].notes = "内部老师备注";
-    state.teachers[0].introVideo = "/api/files/private";
+    const aTeamTeacher = state.teachers.find((t) => t.team === "A队")!;
+    aTeamTeacher.notes = "内部老师备注";
+    aTeamTeacher.introVideo = "/api/files/private";
     const visible = scopeState(state, {
       accountId: account.id,
       roleId: account.roleId,
@@ -452,8 +453,9 @@ describe("业务接口权限边界", () => {
       phone: "",
     });
     expect(visible.students[0].surveyOriginal).toBeUndefined();
+    expect(visible.teachers.every((t) => t.team === "A队")).toBe(true);
     expect(visible.teachers[0]).toMatchObject({
-      id: state.teachers[0].id,
+      id: aTeamTeacher.id,
       phone: "",
       notes: "",
       introVideo: "",
@@ -465,7 +467,7 @@ describe("业务接口权限边界", () => {
       ...visible.reports,
       ...visible.events,
     ]).toEqual([]);
-    expect(state.teachers[0].notes).toBe("内部老师备注");
+    expect(aTeamTeacher.notes).toBe("内部老师备注");
   });
 
   it("请求边界剥离伪造操作者及模拟失败参数", () => {
@@ -501,7 +503,7 @@ it("普通账号授权全部后可跨队读取和操作，角色操作权限仍�
  expect(()=>assertCommandAccess(state,identity,{type:"account.save",account})).toThrow("权限");
 });
 
-it("按负责老师的 SO 限定单价编辑范围", () => {
+it("TM 可协同编辑全部老师所属 SO 单价（仅限有 pay_rate.edit 权限时）", () => {
   const data = createSeed();
   const tm = data.accounts.find(account => account.roleId === "tm")!;
   data.roles.find(role => role.id === "tm")!.permissions.push("pay_rate.edit", "payroll.view", "field.pay_amount");
@@ -512,7 +514,7 @@ it("按负责老师的 SO 限定单价编辑范围", () => {
   expect(() => check(data.teachers[0].so)).not.toThrow();
   data.teachers[1].so = "其他 SO";
   delete data.teachers[1].tmAccountId;
-  expect(() => check(data.teachers[1].so)).toThrow("本人负责");
+  expect(() => check(data.teachers[1].so)).not.toThrow();
 });
 
 it("老师可见本人已确认与已发放半月薪资，且彻底剥离机构费率与待核字段", () => {
@@ -673,7 +675,7 @@ it("老师可见本人已确认与已发放半月薪资，且彻底剥离机构�
   expect(state.halfMonthPayroll).toEqual(before);
 });
 
-it("默认财务与 TM 角色具备薪资导出权限，且 TM 仅能查看直属老师薪资并幂等迁移旧角色", () => {
+it("默认财务与 TM 角色具备薪资导出权限，且 TM 可查看全部老师薪资并幂等迁移旧角色", () => {
   const fresh = createSeed();
   const tmRole = fresh.roles.find((r) => r.id === "tm")!;
   const financeRole = fresh.roles.find((r) => r.id === "finance")!;
@@ -694,8 +696,11 @@ it("默认财务与 TM 角色具备薪资导出权限，且 TM 仅能查看直�
     roleId: tm.roleId,
     name: tm.name,
   });
-  expect(visible.teachers.map((t) => t.id)).toEqual([fresh.teachers[0].id]);
-  expect(visible.halfMonthPayroll?.map((r) => r.teacherId)).toEqual([fresh.teachers[0].id]);
+  expect(visible.teachers.map((t) => t.id)).toEqual(fresh.teachers.map((t) => t.id));
+  expect(visible.halfMonthPayroll?.map((r) => r.teacherId)).toEqual([
+    fresh.teachers[0].id,
+    fresh.teachers[1].id,
+  ]);
 
   // Legacy data migration backfills TM & Finance idempotently
   const legacy = createSeed();

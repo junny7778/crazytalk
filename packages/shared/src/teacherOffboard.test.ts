@@ -507,14 +507,16 @@ describe("选项 A：按日生效、立即停排、OP 底薪截止、撤销改�
     ).toEqual([]);
   });
 
-  it("权限与跨组脱敏：TM 不可代勾，非负责教务不可勾，负责教务/教务组长/管理员可勾且跨组保留准确总进度", () => {
+  it("权限与跨组脱敏：TM 不可代勾，同队 CS 可看离职老师且跨组保留准确总进度，外队不可见", () => {
     const data = createSeed();
-    const t1 = data.teachers.find((t) => t.id === "t1")!;
+    const tTarget = data.teachers.find((t) => t.team === "A队")!;
     const tm = data.accounts.find((a) => a.roleId === "tm" && a.enabled)!;
-    t1.tmAccountId = tm.id;
-    const opsA = data.accounts.find((a) => a.id === "u2")!; // Rita A队 二组
+    tTarget.tmAccountId = tm.id;
+    const opsA = { ...data.accounts.find((a) => a.id === "u2")!, scope: "本组" }; // Rita A队 二组
     const opsB = data.accounts.find((a) => a.id === "u3")!; // Roma B队 一组
     const admin = data.accounts.find((a) => a.roleId === "admin" && a.enabled)!;
+    const idxA = data.accounts.findIndex((a) => a.id === "u2");
+    data.accounts[idxA] = opsA;
 
     // Add a second ops in A队 二组 to verify owner-only restriction vs ops_lead
     const peerOpsA = {
@@ -541,20 +543,20 @@ describe("选项 A：按日生效、立即停排、OP 底薪截止、撤销改�
 
     const sample = data.lessons[0];
     data.lessons = [
-      { ...sample, id: "la", studentId: sA.id, teacherId: t1.id, date: "2099-01-02", time: "19:00", status: "未开始" },
-      { ...sample, id: "lb", studentId: sB.id, teacherId: t1.id, date: "2099-01-03", time: "19:00", status: "未开始" },
+      { ...sample, id: "la", studentId: sA.id, teacherId: tTarget.id, date: "2099-01-02", time: "19:00", status: "未开始" },
+      { ...sample, id: "lb", studentId: sB.id, teacherId: tTarget.id, date: "2099-01-03", time: "19:00", status: "未开始" },
     ];
 
     const state = transition(data, {
       type: "teacher.offboard",
-      teacherId: t1.id,
+      teacherId: tTarget.id,
       effectiveDate: "2026-11-20",
       reason: "跨组权限验证",
     }).data;
 
     const notifyCmdA = {
       type: "teacher.offboard.notifyStudent" as const,
-      teacherId: t1.id,
+      teacherId: tTarget.id,
       studentId: sA.id,
       notified: true,
     };
@@ -584,16 +586,20 @@ describe("选项 A：按日生效、立即停排、OP 底薪截止、撤销改�
       assertCommandAccess(state, { accountId: admin.id, roleId: admin.roleId, name: admin.name }, notifyCmdA),
     ).not.toThrow();
 
-    // Cross-group masking in scopeState preserves total progress while masking studentName
+    // Cross-group masking in scopeState preserves total progress while masking studentName for same-team CS
     const scopedOpsA = scopeState(state, { accountId: opsA.id, roleId: opsA.roleId, name: opsA.name });
-    const scopedT1 = scopedOpsA.teachers.find((t) => t.id === t1.id)!;
-    expect(scopedT1.offboarding?.totalNoticeCount).toBe(2);
-    expect(scopedT1.offboarding?.notifiedNoticeCount).toBe(0);
-    expect(scopedT1.offboarding?.studentNotices.find((n) => n.studentId === sB.id)?.studentName).toBe(
+    const scopedTarget = scopedOpsA.teachers.find((t) => t.id === tTarget.id)!;
+    expect(scopedTarget.offboarding?.totalNoticeCount).toBe(2);
+    expect(scopedTarget.offboarding?.notifiedNoticeCount).toBe(0);
+    expect(scopedTarget.offboarding?.studentNotices.find((n) => n.studentId === sB.id)?.studentName).toBe(
       "其他组学员",
     );
-    expect(scopedT1.offboarding?.studentNotices.find((n) => n.studentId === sA.id)?.studentName).toBe(
+    expect(scopedTarget.offboarding?.studentNotices.find((n) => n.studentId === sA.id)?.studentName).toBe(
       sA.name,
     );
+
+    // Other-team CS does not see A队 teacher
+    const scopedOpsB = scopeState(state, { accountId: opsB.id, roleId: opsB.roleId, name: opsB.name });
+    expect(scopedOpsB.teachers.some((t) => t.id === tTarget.id)).toBe(false);
   });
 });

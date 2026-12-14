@@ -1,6 +1,9 @@
 import {
+  isChannelScope,
   isOpsRole,
+  isSoaScope,
   isTeacherAccount,
+  staffRoles,
   type Account,
   type CatalogEntry,
   type DemoState,
@@ -12,24 +15,182 @@ export function scopeLabel(_catalog: CatalogEntry[], scope: string) {
   return scope;
 }
 
-export function tmStudentIds(data: DemoState, tmAccountId: string): Set<string> {
-  const managedTeacherIds = new Set(
-    data.teachers
-      .filter((teacher) => teacher.tmAccountId === tmAccountId)
-      .map((teacher) => teacher.id),
-  );
+export function soStudentIdsFromTeacherIds(
+  data: Pick<DemoState, "students" | "lessons" | "feedback">,
+  teacherIds: Set<string>,
+): Set<string> {
   const ids = new Set<string>();
-  if (!managedTeacherIds.size) return ids;
+  if (!teacherIds.size) return ids;
   for (const s of data.students) {
-    if (s.teacherId && managedTeacherIds.has(s.teacherId)) ids.add(s.id);
+    if (s.teacherId && teacherIds.has(s.teacherId)) ids.add(s.id);
   }
   for (const l of data.lessons) {
-    if (managedTeacherIds.has(l.teacherId)) ids.add(l.studentId);
+    if (teacherIds.has(l.teacherId)) ids.add(l.studentId);
   }
   for (const f of data.feedback) {
-    if (f.teacherId && managedTeacherIds.has(f.teacherId)) ids.add(f.studentId);
+    if (f.teacherId && teacherIds.has(f.teacherId)) ids.add(f.studentId);
   }
   return ids;
+}
+
+export function soStudentIds(data: DemoState, so: string): Set<string> {
+  const targetSo = so.trim();
+  if (!targetSo) return new Set();
+  const soTeacherIds = new Set(
+    data.teachers
+      .filter((teacher) => teacher.so === targetSo)
+      .map((teacher) => teacher.id),
+  );
+  return soStudentIdsFromTeacherIds(data, soTeacherIds);
+}
+
+export type AccountVisibility = {
+  studentIds: Set<string>;
+  teacherIds: Set<string>;
+  restrictLessonsByTeacher: boolean;
+  restrictFeedbackByTeacher: boolean;
+  isChannel: boolean;
+  isSoa: boolean;
+  allowedChannels: Set<string>;
+  targetSo: string;
+};
+
+export function resolveAccountVisibility(
+  data: DemoState,
+  account?: Pick<Account, "id" | "roleId" | "scope" | "team" | "group" | "channels" | "so"> | null,
+  teacherId?: string,
+): AccountVisibility {
+  if (teacherId) {
+    const teacherStudentIds = new Set(
+      data.lessons
+        .filter((lesson) => lesson.teacherId === teacherId)
+        .map((lesson) => lesson.studentId),
+    );
+    const studentIds = new Set(
+      data.students
+        .filter(
+          (student) =>
+            student.teacherId === teacherId || teacherStudentIds.has(student.id),
+        )
+        .map((student) => student.id),
+    );
+    return {
+      studentIds,
+      teacherIds: new Set([teacherId]),
+      restrictLessonsByTeacher: true,
+      restrictFeedbackByTeacher: true,
+      isChannel: false,
+      isSoa: false,
+      allowedChannels: new Set(),
+      targetSo: "",
+    };
+  }
+
+  const role = account
+    ? data.roles.find((item) => item.id === account.roleId)
+    : undefined;
+
+  if (!account || account.roleId === "admin" || account.roleId === "tm") {
+    return {
+      studentIds: new Set(data.students.map((student) => student.id)),
+      teacherIds: new Set(data.teachers.map((teacher) => teacher.id)),
+      restrictLessonsByTeacher: false,
+      restrictFeedbackByTeacher: false,
+      isChannel: false,
+      isSoa: false,
+      allowedChannels: new Set(),
+      targetSo: "",
+    };
+  }
+
+  if (isChannelScope(account, role)) {
+    const allowedChannels = new Set(
+      (account.channels ?? []).map((item) => item.trim()).filter(Boolean),
+    );
+    const studentIds = new Set(
+      data.students
+        .filter((student) => allowedChannels.has(student.channel))
+        .map((student) => student.id),
+    );
+    const teacherIds = new Set<string>();
+    for (const student of data.students) {
+      if (studentIds.has(student.id) && student.teacherId) {
+        teacherIds.add(student.teacherId);
+      }
+    }
+    for (const lesson of data.lessons) {
+      if (
+        studentIds.has(lesson.studentId) &&
+        lesson.teacherId &&
+        lesson.status !== "已取消"
+      ) {
+        teacherIds.add(lesson.teacherId);
+      }
+    }
+    return {
+      studentIds,
+      teacherIds,
+      restrictLessonsByTeacher: false,
+      restrictFeedbackByTeacher: false,
+      isChannel: true,
+      isSoa: false,
+      allowedChannels,
+      targetSo: "",
+    };
+  }
+
+  if (isSoaScope(account, role)) {
+    const targetSo = (account.so ?? "").trim();
+    const teacherIds = new Set(
+      targetSo
+        ? data.teachers
+            .filter((teacher) => teacher.so === targetSo)
+            .map((teacher) => teacher.id)
+        : [],
+    );
+    return {
+      studentIds: soStudentIdsFromTeacherIds(data, teacherIds),
+      teacherIds,
+      restrictLessonsByTeacher: true,
+      restrictFeedbackByTeacher: true,
+      isChannel: false,
+      isSoa: true,
+      allowedChannels: new Set(),
+      targetSo,
+    };
+  }
+
+  const effectiveScope = account.scope || role?.scope || "本组";
+  const studentIds = new Set(
+    data.students
+      .filter((student) =>
+        studentInScope(data, student, effectiveScope, account as Account),
+      )
+      .map((student) => student.id),
+  );
+  const teacherIds =
+    effectiveScope === "全部"
+      ? new Set(data.teachers.map((teacher) => teacher.id))
+      : effectiveScope === "本队" || effectiveScope === "本组"
+        ? new Set(
+            account.team?.trim()
+              ? data.teachers
+                  .filter((teacher) => teacher.team === account.team)
+                  .map((teacher) => teacher.id)
+              : [],
+          )
+        : new Set<string>();
+
+  return {
+    studentIds,
+    teacherIds,
+    restrictLessonsByTeacher: false,
+    restrictFeedbackByTeacher: false,
+    isChannel: false,
+    isSoa: false,
+    allowedChannels: new Set(),
+    targetSo: "",
+  };
 }
 
 export function teacherTeamMatchIssue(
@@ -64,17 +225,28 @@ export function studentInScope(
   scope: string,
   account?: Account,
 ) {
-  if (account?.roleId === "admin") return true;
-  if (account?.roleId === "tm") {
+  if (account?.roleId === "admin" || account?.roleId === "tm") return true;
+  const role = account
+    ? data.roles.find((item) => item.id === account.roleId)
+    : undefined;
+  if (scope === "本渠道" || isChannelScope(account, role)) {
+    const allowedChannels = new Set(
+      (account?.channels ?? []).map((item) => item.trim()).filter(Boolean),
+    );
+    return allowedChannels.has(student.channel);
+  }
+  if (scope === "本SO" || isSoaScope(account, role)) {
+    const targetSo = (account?.so ?? "").trim();
+    if (!targetSo) return false;
     if (
       student.teacherId &&
       data.teachers.some(
-        (t) => t.id === student.teacherId && t.tmAccountId === account.id,
+        (teacher) => teacher.id === student.teacherId && teacher.so === targetSo,
       )
     ) {
       return true;
     }
-    return student.id ? tmStudentIds(data, account.id).has(student.id) : false;
+    return student.id ? soStudentIds(data, targetSo).has(student.id) : false;
   }
   if (scope === "全部") return true;
   if (scope === "本组" || scope === "本队") {
@@ -110,24 +282,137 @@ export function assignSampleTeams(data: DemoState) {
     if (account.roleId === "tm") {
       delete account.team;
       delete account.group;
-      account.scope = "直属老师";
+      delete account.channels;
+      delete account.so;
+      account.scope = "全部";
       continue;
     }
-    account.scope = account.roleId === "admin" || account.scope === "全部" ? "全部" : account.scope === "本队" ? "本队" : "本组";
+    if (isChannelScope(account)) {
+      delete account.team;
+      delete account.group;
+      delete account.so;
+      account.scope = "本渠道";
+      continue;
+    }
+    if (isSoaScope(account)) {
+      delete account.team;
+      delete account.group;
+      delete account.channels;
+      account.scope = "本SO";
+      continue;
+    }
+    account.scope =
+      account.roleId === "admin" || account.scope === "全部"
+        ? "全部"
+        : account.scope === "本组"
+          ? "本组"
+          : "本队";
   }
   for (const role of data.roles) {
     if (role.id === "teacher") {
       role.scope = "本人";
       continue;
     }
-    if (role.id === "tm") {
-      role.scope = "直属老师";
+    if (role.id === "tm" || role.id === "admin") {
+      role.scope = "全部";
       continue;
     }
-    role.scope = role.id === "admin" ? "全部" : "本组";
+    if (role.id === "channel") {
+      role.scope = "本渠道";
+      continue;
+    }
+    if (role.id === "soa") {
+      role.scope = "本SO";
+      continue;
+    }
+    role.scope = "本队";
   }
   (data.importedBatches ??= []).push(batch);
   return true;
+}
+
+export function migrateRolesAndScopesV1(data: DemoState): boolean {
+  const batch = "roles-cs-tm-soa-channel-v1";
+  if (data.importedBatches?.includes(batch)) return false;
+  let changed = false;
+
+  for (const role of data.roles) {
+    if (role.id === "ops") {
+      if (role.name === "教务") {
+        role.name = "CS";
+        changed = true;
+      }
+      if (role.scope !== "本队") {
+        role.scope = "本队";
+        changed = true;
+      }
+    } else if (role.id === "ops_lead") {
+      if (role.name === "教务组长") {
+        role.name = "CS组长";
+        changed = true;
+      }
+      if (role.description === "教务统筹、学员服务与超额免扣特批") {
+        role.description = "CS 统筹、学员服务与超额免扣特批";
+        changed = true;
+      }
+      if (role.scope !== "本队") {
+        role.scope = "本队";
+        changed = true;
+      }
+    } else if (role.id === "tm") {
+      if (role.name === "老师管理（TM）" || role.name === "教师管理") {
+        role.name = "TM";
+        changed = true;
+      }
+      if (role.scope !== "全部") {
+        role.scope = "全部";
+        changed = true;
+      }
+    }
+  }
+
+  for (const builtIn of staffRoles()) {
+    if (!data.roles.some((r) => r.id === builtIn.id)) {
+      data.roles.push({
+        ...builtIn,
+        permissions: [...builtIn.permissions],
+      });
+      changed = true;
+    }
+  }
+
+  for (const account of data.accounts) {
+    if (isOpsRole(account.roleId) && account.scope === "本组") {
+      account.scope = "本队";
+      changed = true;
+    } else if (account.roleId === "tm") {
+      if (account.team || account.group || account.scope !== "全部") {
+        delete account.team;
+        delete account.group;
+        account.scope = "全部";
+        changed = true;
+      }
+    } else if (account.roleId === "channel") {
+      if (account.team || account.group || account.so || account.scope !== "本渠道") {
+        delete account.team;
+        delete account.group;
+        delete account.so;
+        account.scope = "本渠道";
+        changed = true;
+      }
+    } else if (account.roleId === "soa") {
+      if (account.team || account.group || account.channels || account.scope !== "本SO") {
+        delete account.team;
+        delete account.group;
+        delete account.channels;
+        account.scope = "本SO";
+        changed = true;
+      }
+    }
+  }
+
+  (data.importedBatches ??= []).push(batch);
+  return changed || true;
 }
 
 export function migrateTmTeacherAccountPermission(data: DemoState): boolean {

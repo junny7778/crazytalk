@@ -117,14 +117,14 @@ it("导入名册按名册队组隔离，Demo旧账号范围刷新后更新", () 
  data.importedBatches=["sample-teams-v1"];
  account.scope="project-all:pr0";
  expect(assignSampleTeams(data)).toBe(true);
- expect(account.scope).toBe("本组");
+ expect(account.scope).toBe("本队");
  expect(
    data.accounts
      .filter((a) => a.roleId === "ops" || a.roleId === "ops_lead")
-     .every((a) => a.team && a.group && a.scope === "本组"),
+     .every((a) => a.team && a.group && a.scope === "本队"),
  ).toBe(true);
  expect(data.accounts.find((a) => a.roleId === "tm")).toMatchObject({
-   scope: "直属老师",
+   scope: "全部",
  });
  expect(data.accounts.find((a) => a.roleId === "tm")?.team).toBeUndefined();
  expect(assignSampleTeams(data)).toBe(false);

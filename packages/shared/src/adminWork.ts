@@ -2,6 +2,7 @@ import { formatBeijingDateTime, operationsNow } from "./clock";
 import { leaveAffectsLesson } from "./availability";
 import { isPendingExternalCancelVerification } from "./lessonAttendance";
 import {
+  isExternalScope,
   isOpsRole,
   type Account,
   type AdminTodoItem,
@@ -248,14 +249,11 @@ function studentWithinOpsScope(
 
 function canHandleTmTeacher(
   identity: AdminViewIdentity,
-  account: Account | undefined,
-  teacher: Teacher | undefined,
+  _account: Account | undefined,
+  _teacher: Teacher | undefined,
 ): boolean {
   if (identity.roleId === "admin") return true;
-  if (identity.roleId === "tm") {
-    if (!account) return true;
-    return teacher?.tmAccountId === account.id;
-  }
+  if (identity.roleId === "tm") return true;
   return false;
 }
 
@@ -616,6 +614,15 @@ export function buildAdminTodos(
 ): AdminTodoItem[] {
   const indexes = getStateIndexes(state);
   const account = resolveAccount(state, identity);
+  const role = state.roles.find((r) => r.id === identity.roleId);
+  if (
+    isExternalScope(
+      account ?? { roleId: identity.roleId, scope: role?.scope ?? "" },
+      role,
+    )
+  ) {
+    return [];
+  }
   const myAccountId = effectiveAckAccountId(state, identity);
   const isAnyOpsOrAdmin =
     identity.roleId === "admin" || isOpsRole(identity.roleId);
@@ -909,11 +916,11 @@ export function buildAdminTodos(
     ];
     const ownerName =
       [
-        opsInfo.ownerName !== "待分配" ? `教务 ${opsInfo.ownerName}` : "",
+        opsInfo.ownerName !== "待分配" ? `CS ${opsInfo.ownerName}` : "",
         tmInfo.ownerName !== "待分配 TM" ? `TM ${tmInfo.ownerName}` : "",
       ]
         .filter(Boolean)
-        .join(" / ") || "教务与 TM";
+        .join(" / ") || "CS 与 TM";
     const resolved = Boolean(chk.resolvedAt) || chk.status !== "missed";
     const isTmAllowed = canHandleTmTeacher(identity, account, teacher);
     const inOpsScope = studentWithinOpsScope(state, identity, account, student);
@@ -1343,11 +1350,11 @@ export function buildAdminTodos(
     ];
     const ownerName =
       [
-        opsInfo.ownerName !== "待分配" ? `教务 ${opsInfo.ownerName}` : "",
+        opsInfo.ownerName !== "待分配" ? `CS ${opsInfo.ownerName}` : "",
         tmInfo.ownerName !== "待分配 TM" ? `TM ${tmInfo.ownerName}` : "",
       ]
         .filter(Boolean)
-        .join(" / ") || "教务与 TM";
+        .join(" / ") || "CS 与 TM";
     const inOpsScope = studentWithinOpsScope(state, identity, account, student);
     const inTmScope = canHandleTmTeacher(identity, account, teacher);
     const canView =
@@ -1539,6 +1546,15 @@ export function buildAdminNotifications(
 ): AdminNotificationItem[] {
   const indexes = getStateIndexes(state);
   const account = resolveAccount(state, identity);
+  const role = state.roles.find((r) => r.id === identity.roleId);
+  if (
+    isExternalScope(
+      account ?? { roleId: identity.roleId, scope: role?.scope ?? "" },
+      role,
+    )
+  ) {
+    return [];
+  }
   const myAccountId = effectiveAckAccountId(state, identity);
   const items: AdminNotificationItem[] = [];
 

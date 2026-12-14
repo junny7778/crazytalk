@@ -5,6 +5,14 @@ import {
   splitRosterName,
   serviceStatusForOrder,
   studentOrganization,
+  collectExportExtraVisitMonths,
+  currentVisitMonth,
+  formatVisitExportHeader,
+  formatVisitStarsText,
+  monthCycleKey,
+  parseMonthCycleKey,
+  LEGACY_ROSTER_MONTH_TO_YM,
+  YM_TO_LEGACY_ROSTER_MONTH,
   type Student,
   type DemoState,
   type StudentProfileInput,
@@ -89,6 +97,7 @@ export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
       { length: sheet.columnCount },
       (_, i) => sheet.getCell(1, i + 1).text,
     ).includes("套餐共用");
+  const extraVisitHeaderPattern = /^\d{4}年\d{1,2}月回访?$/;
   for (let i = 1; i <= sheet.columnCount; i++) {
     const header = clean(
       flat
@@ -103,6 +112,7 @@ export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
     );
     if (flat && ["学生中文名", "学生英文名"].includes(header)) positions.set(header, i);
     if (match) positions.set(match, i);
+    else if (extraVisitHeaderPattern.test(header)) positions.set(header, i);
   }
   if (!positions.has("队别") || !positions.has("套餐共用")) return null;
   const missing = rosterHeaders.filter((h) => !["剩余课时", "共享课包编号"].includes(h) && !positions.has(h));
@@ -193,8 +203,20 @@ export function rosterValues(
   const raw = s.roster?.fields ?? {};
   const sharedOrder = data.orders?.find(o => (o.openingGroup || o.studentIds.length > 1) && o.studentIds.includes(s.id));
   const org = studentOrganization(data.accounts, s.owner, s.roster, s.ownerAccountId);
+  const visitOverrides: Record<string, string> = {};
+  for (const [cycleKey, entry] of Object.entries(s.visitSummary ?? {})) {
+    const ym = parseMonthCycleKey(cycleKey);
+    if (!ym) continue;
+    const text = formatVisitStarsText(entry.stars, entry.tags);
+    const legacy = YM_TO_LEGACY_ROSTER_MONTH[ym];
+    if (legacy) visitOverrides[legacy] = text;
+    visitOverrides[formatVisitExportHeader(cycleKey)] = text;
+    const [y, m] = ym.split("-");
+    visitOverrides[`${y}年${Number(m)}月回访`] = text;
+  }
   return {
     ...raw,
+    ...visitOverrides,
     学生: raw["学生"] || s.name,
     手机号:
       s.phone ||
@@ -226,3 +248,111 @@ export function rosterValues(
     续费状态: s.renewalStatus,
   };
 }
+
+export type StudentVisitExportDetail = {
+  id: string;
+  studentId: string;
+  date: string;
+  recordedAt: string;
+  stage: string;
+  month: string;
+  tags: string[];
+  stars: number | null;
+  content: string;
+  operator: string;
+  screenshotCount: number;
+};
+
+export function buildStudentVisitExportSheets(
+  students: readonly Student[],
+  data: DemoState,
+  visitDetails: readonly StudentVisitExportDetail[],
+  baseMonth = currentVisitMonth(),
+): {
+  sheet1: { headers: string[]; rows: (string | number)[][] };
+  sheet2: { headers: string[]; rows: (string | number)[][] };
+} {
+  const extraMonths = collectExportExtraVisitMonths(students, baseMonth);
+  const extraVisitHeaders = extraMonths.map((ym) =>
+    formatVisitExportHeader(monthCycleKey(ym)),
+  );
+  const sheet1Headers = [
+    "学员ID",
+    "学生中文名",
+    "学生英文名",
+    ...rosterHeaders,
+    ...extraVisitHeaders,
+  ];
+  const sheet1Rows = students.map((s) => {
+    const values = rosterValues(s, data);
+    const baseRow = [
+      s.id,
+      s.chineseName,
+      s.englishName || "",
+      ...rosterHeaders.map((key) => values[key] ?? ""),
+    ];
+    const extraRow = extraVisitHeaders.map((header) => {
+      if (values[header] !== undefined) return values[header];
+      const monthMatch = /^(\d{4})年(\d{1,2})月回访$/.exec(header);
+      if (monthMatch) {
+        const ym = `${monthMatch[1]}-${String(Number(monthMatch[2])).padStart(2, "0")}`;
+        const legacyLabel = YM_TO_LEGACY_ROSTER_MONTH[ym];
+        if (legacyLabel && values[legacyLabel] !== undefined) return values[legacyLabel];
+        const plainHeader = `${monthMatch[1]}年${Number(monthMatch[2])}月`;
+        if (values[plainHeader] !== undefined) return values[plainHeader];
+      }
+      return "";
+    });
+    return [...baseRow, ...extraRow];
+  });
+
+  const studentById = new Map(students.map((s) => [s.id, s]));
+  const teacherNameById = new Map(data.teachers.map((t) => [t.id, t.name]));
+  const orderedDetails = [...visitDetails]
+    .filter((item) => studentById.has(item.studentId))
+    .sort(
+      (a, b) =>
+        b.date.localeCompare(a.date) ||
+        (b.recordedAt || "").localeCompare(a.recordedAt || "") ||
+        a.studentId.localeCompare(b.studentId),
+    );
+  const sheet2Headers = [
+    "学员ID",
+    "学员姓名",
+    "负责教务",
+    "上课老师",
+    "登记日期",
+    "回访月份",
+    "回访标签",
+    "星级",
+    "回访内容",
+    "经办人",
+    "截图数",
+  ];
+  const sheet2Rows = orderedDetails.map((item) => {
+    const learner = studentById.get(item.studentId)!;
+    const teacherName =
+      (learner.teacherId ? teacherNameById.get(learner.teacherId) : "") ||
+      learner.teacherName ||
+      "";
+    const resolvedMonth = item.month || item.date.slice(0, 7);
+    return [
+      learner.id,
+      learner.name,
+      learner.owner || "",
+      teacherName,
+      item.date,
+      resolvedMonth,
+      item.tags.join("、"),
+      item.stars ? `${item.stars}星` : "",
+      item.content,
+      item.operator || "",
+      item.screenshotCount,
+    ];
+  });
+  return {
+    sheet1: { headers: sheet1Headers, rows: sheet1Rows },
+    sheet2: { headers: sheet2Headers, rows: sheet2Rows },
+  };
+}
+export { LEGACY_ROSTER_MONTH_TO_YM };

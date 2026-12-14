@@ -1,12 +1,14 @@
 import { initializeTeacherNumbers } from "../../../packages/shared/src/teacherNumbers";
 import { initializeTeacherTags } from "../../../packages/shared/src/teacherTags";
 import { migrateStudentLevels } from "../../../packages/shared/src/studentSurvey";
+import { migrateStudentVisitSummaries } from "../../../packages/shared/src/studentVisits";
 import {
   migrateStudentOwners,
   migrateTeamCatalog,
   migrateProjectChannels,
   migrateTmTeacherAccountPermission,
   migratePayrollExportPermissions,
+  migrateRolesAndScopesV1,
 } from "../../../packages/shared/src/organization";
 import { markValidatedImmutableRecords } from "../../../packages/shared/src/domain";
 import { isDeepStrictEqual } from "node:util";
@@ -446,7 +448,9 @@ export async function readAuthoritativeSnapshot(): Promise<SnapshotView> {
             migrateStudentOwners(state) ||
             migrateTmTeacherAccountPermission(state) ||
             migratePayrollExportPermissions(state) ||
+            migrateRolesAndScopesV1(state) ||
             migrateStudentLevels(state) ||
+            migrateStudentVisitSummaries(state) ||
             syncTeacherDbAccountsInMemory(state, teacherDbAccounts)
           ) {
             needsMigration = true;
@@ -515,7 +519,9 @@ export async function readState(
   const ownersChanged = migrateStudentOwners(state);
   const tmPermChanged = migrateTmTeacherAccountPermission(state);
   const payrollExportPermChanged = migratePayrollExportPermissions(state);
+  const rolesScopesChanged = migrateRolesAndScopesV1(state);
   const levelsChanged = migrateStudentLevels(state);
+  const visitSummariesChanged = migrateStudentVisitSummaries(state);
   const teacherDbAccounts = await tx.account.findMany({
     where: { teacherId: { not: null } },
   });
@@ -531,7 +537,9 @@ export async function readState(
     ownersChanged ||
     tmPermChanged ||
     payrollExportPermChanged ||
+    rolesScopesChanged ||
     levelsChanged ||
+    visitSummariesChanged ||
     teacherAccountsSynced
   ) {
     await writeState(tx, state, before, positions);
@@ -705,12 +713,25 @@ export async function writeState(
             if (
               old.row.owner !== row.owner ||
               old.row.ownerAccountId !== row.ownerAccountId ||
+              old.row.teacherId !== row.teacherId ||
               old.row.project !== row.project ||
               old.row.channel !== row.channel
             ) {
               scopeAffecting = true;
             }
-          } else if (key === "teachers" && old.row.tmAccountId !== row.tmAccountId) {
+          } else if (
+            key === "teachers" &&
+            (old.row.tmAccountId !== row.tmAccountId ||
+              old.row.team !== row.team ||
+              old.row.so !== row.so)
+          ) {
+            scopeAffecting = true;
+          } else if (
+            key === "lessons" &&
+            (old.row.studentId !== row.studentId ||
+              old.row.teacherId !== row.teacherId ||
+              old.row.status !== row.status)
+          ) {
             scopeAffecting = true;
           }
         }
@@ -743,6 +764,9 @@ export async function writeState(
         scopeAffecting = true;
       }
       if (key === "teachers" && (prepended.length || appended.length || removedIds.length)) {
+        scopeAffecting = true;
+      }
+      if (key === "lessons" && (prepended.length || appended.length || removedIds.length)) {
         scopeAffecting = true;
       }
       collectionDiffs[key] = {

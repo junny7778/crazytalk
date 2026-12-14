@@ -519,9 +519,24 @@ it("independent final: real export includes stable student IDs and current roste
     (string | number)[][],
     { name: string; headers: string[]; rows: (string | number)[][] }[],
   ];
-  expect(headers).toHaveLength(47);
+  expect(headers).toHaveLength(49);
   expect(headers.slice(0, 3)).toEqual(["学员ID", "学生中文名", "学生英文名"]);
-  expect(extras).toBeUndefined();
+  expect(extras).toHaveLength(1);
+  expect(extras[0].name).toBe("回访明细");
+  expect(extras[0].headers).toEqual([
+    "学员ID",
+    "学员姓名",
+    "负责教务",
+    "上课老师",
+    "登记日期",
+    "回访月份",
+    "回访标签",
+    "星级",
+    "回访内容",
+    "经办人",
+    "截图数",
+  ]);
+  expect(extras[0].rows.some((r) => r[0] === s.id && r[7] === "4星")).toBe(true);
   const book = new Workbook();
   const sheet = book.addWorksheet(name);
   sheet.addRow(headers);

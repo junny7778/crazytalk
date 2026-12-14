@@ -421,7 +421,8 @@ describe("独立学员数字化验收", () => {
     const { Workbook } = await import("exceljs");
     const book = new Workbook();
     await book.xlsx.load(await exported!.arrayBuffer());
-    expect(book.worksheets).toHaveLength(1);
+    expect(book.worksheets).toHaveLength(2);
+    expect(book.worksheets[1].name).toBe("回访明细");
     const sheet = book.worksheets[0];
     expect(sheet.columnCount).toBe(49);
     expect(sheet.rowCount).toBe(2);

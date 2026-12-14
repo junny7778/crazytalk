@@ -1,7 +1,14 @@
 import { initializeTeacherNumbers } from "./teacherNumbers";
 import { initializeTeacherTags } from "./teacherTags";
-import { assignSampleTeams, migrateStudentOwners, migrateTeamCatalog, migrateProjectChannels } from "./organization";
+import {
+  assignSampleTeams,
+  migrateProjectChannels,
+  migrateRolesAndScopesV1,
+  migrateStudentOwners,
+  migrateTeamCatalog,
+} from "./organization";
 import { migrateFeedbackCatalog } from "./feedbackCatalog";
+import { migrateStudentVisitSummaries } from "./studentVisits";
 import { emptyStudentProfile } from "./model";
 import {
   type DemoState,
@@ -546,7 +553,7 @@ export function createSeed(): DemoState {
         name: "Rita",
         phone: "13800001234",
         roleId: "ops",
-        scope: "本组",
+        scope: "本队",
         enabled: true,
       },
       {
@@ -554,7 +561,7 @@ export function createSeed(): DemoState {
         name: "Roma",
         phone: "13900005678",
         roleId: "ops",
-        scope: "本组",
+        scope: "本队",
         enabled: true,
       },
       {
@@ -562,7 +569,7 @@ export function createSeed(): DemoState {
         name: "Tina",
         phone: "13700009012",
         roleId: "tm",
-        scope: "直属老师",
+        scope: "全部",
         enabled: true,
       },
       {
@@ -572,7 +579,7 @@ export function createSeed(): DemoState {
         roleId: "ops_lead",
         team: "A队",
         group: "二组",
-        scope: "本组",
+        scope: "本队",
         enabled: true,
       },
     ],
@@ -974,11 +981,13 @@ export function createSeed(): DemoState {
   }
   initializeTeacherTags(seed);
   assignSampleTeams(seed);
+  migrateRolesAndScopesV1(seed);
   migrateTeamCatalog(seed);
   migrateProjectChannels(seed);
   migrateStudentOwners(seed);
   for (const teacher of seed.teachers) teacher.materialIds = seed.catalog.filter(c => c.type === "教材").map(c => c.id);
   initializeTeacherNumbers(seed);
+  migrateStudentVisitSummaries(seed);
   return seed;
 }
 

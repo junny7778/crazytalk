@@ -47,6 +47,7 @@ const monday = (date: string) => addDays(date, -((dayOf(date) + 6) % 7));
 const active = (lesson: Lesson) => lesson.status !== "已取消";
 export default function Schedule() {
   const { data, act, can, preview } = useDemo();
+  const canStudentSchedule = can("schedule.view");
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const routeStudentId =
@@ -59,8 +60,10 @@ export default function Schedule() {
     params.get("teacher") ||
       (businessMode() ? data.teachers[0]?.id || "" : "t1"),
   );
-  const [panel, setPanel] = useState(
-    params.get("teacher") && !params.get("student") ? "teachers" : "pending",
+  const [panel, setPanel] = useState(() =>
+    !canStudentSchedule || (params.get("teacher") && !params.get("student"))
+      ? "teachers"
+      : "pending",
   );
   const [flow, setFlow] = useState<"overview" | "auto" | "custom" | "temp">("overview");
   const [workflowStage, setWorkflowStage] = useState<"setup" | "preview">(
@@ -115,12 +118,19 @@ export default function Schedule() {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
+    if (!canStudentSchedule) {
+      if (panel !== "teachers") {
+        resetWorkflow();
+        setPanel("teachers");
+      }
+      return;
+    }
     if (routeStudentId) {
       resetWorkflow();
       setStudent(routeStudentId);
       setPanel("pending");
     }
-  }, [routeStudentId]);
+  }, [routeStudentId, canStudentSchedule]);
   const hasDraft = workflowDirty || !!fixedPlan;
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
@@ -400,11 +410,18 @@ export default function Schedule() {
       />
       <Tabs
         value={panel}
-        onChange={changePanel}
-        items={[
-          { value: "pending", label: "按学员排课" },
-          { value: "teachers", label: "按老师排课" },
-        ]}
+        onChange={(nextPanel) => {
+          if (!canStudentSchedule && nextPanel === "pending") return;
+          changePanel(nextPanel);
+        }}
+        items={
+          canStudentSchedule
+            ? [
+                { value: "pending", label: "按学员排课" },
+                { value: "teachers", label: "按老师排课" },
+              ]
+            : [{ value: "teachers", label: "按老师排课" }]
+        }
       />
       <div className="schedule-workspace">
         <aside

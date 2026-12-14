@@ -5,14 +5,24 @@ export { BusinessProvider, type BusinessLoginProps } from "./businessReact";
 export { businessRequest, businessMode, businessHeaders, businessAccountId, waitForBusinessOperation } from "./businessClient";
 import { sharedBalanceGroup } from "./packageBalances";
 import { withScopedReservations } from "./scheduleCredits";
-import { studentInScope, scopeLabel, tmStudentIds } from "./organization";
+import {
+  resolveAccountVisibility,
+  studentInScope,
+  scopeLabel,
+} from "./organization";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
 import { buildAdminTodos, effectiveAckAccountId } from "./adminWork";
 import { useMemo, createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import { getStateIndexes, type StateIndexes } from "./stateIndexes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { demoRepository, DEMO_STORAGE_KEY } from "./repository";
-import { isOpsRole, type Command } from "./model";
+import {
+  isChannelScope,
+  isExternalScope,
+  isOpsRole,
+  isSoaScope,
+  type Command,
+} from "./model";
 const AccessContext = createContext({
   roleId: "admin",
   preview: false,
@@ -125,18 +135,17 @@ function useLocalDemo() {
     if (command.type === "checkin.resolve") {
       const record = (data.teacherCheckIns ?? []).find((item) => item.id === command.id);
       if (!record) throw new Error("找不到这条打卡提醒");
-      const teacher = data.teachers.find((item) => item.id === record.teacherId);
       const allowed =
         access.roleId === "admin" ||
+        access.roleId === "tm" ||
         isOpsRole(access.roleId) ||
-        (activeAccount ? record.alertRecipientIds.includes(activeAccount.id) : false) ||
-        (access.roleId === "tm" && (!activeAccount || teacher?.tmAccountId === activeAccount.id));
+        (activeAccount ? record.alertRecipientIds.includes(activeAccount.id) : false);
       if (!allowed) throw new Error("你没有处理这条未打卡提醒的权限");
       const operator =
         activeAccount?.name ||
         data.accounts.find((account) => account.enabled && account.roleId === access.roleId)?.name ||
         role?.name ||
-        "教务";
+        "CS";
       const result = demoRepository.execute({
         ...command,
         operator,
@@ -149,13 +158,12 @@ function useLocalDemo() {
       const lesson = data.lessons.find((item) => item.id === command.lessonId);
       if (!lesson) throw new Error("找不到这节课程");
       if (command.person === "老师") {
-        const teacher = data.teachers.find((item) => item.id === lesson.teacherId);
         const student = data.students.find((item) => item.id === lesson.studentId);
         const allowed =
           access.roleId === "admin" ||
-          (Boolean(student) && isOpsRole(access.roleId)) ||
-          (access.roleId === "tm" && (!activeAccount || teacher?.tmAccountId === activeAccount.id));
-        if (!allowed) throw new Error("仅老师直属 TM、教务或管理员可处理老师未到堂提醒");
+          access.roleId === "tm" ||
+          (Boolean(student) && isOpsRole(access.roleId));
+        if (!allowed) throw new Error("仅 TM、CS 或管理员可处理老师未到堂提醒");
       } else {
         const student = data.students.find((item) => item.id === lesson.studentId);
         const allowed =
@@ -167,7 +175,7 @@ function useLocalDemo() {
         activeAccount?.name ||
         data.accounts.find((account) => account.enabled && account.roleId === access.roleId)?.name ||
         role?.name ||
-        "教务";
+        "CS";
       const result = demoRepository.execute({
         ...command,
         operator,
@@ -180,20 +188,17 @@ function useLocalDemo() {
       const lesson = data.lessons.find((item) => item.id === command.lessonId);
       if (!lesson) throw new Error("找不到这节课程");
       const student = data.students.find((item) => item.id === lesson.studentId);
-      const teacher = data.teachers.find((item) => item.id === lesson.teacherId);
       const includesTeacher = lesson.networkAlertSides?.includes("老师") ?? false;
       const allowed =
         access.roleId === "admin" ||
         (Boolean(student) && isOpsRole(access.roleId)) ||
-        (includesTeacher &&
-          access.roleId === "tm" &&
-          (!activeAccount || teacher?.tmAccountId === activeAccount.id));
+        (includesTeacher && access.roleId === "tm");
       if (!allowed) throw new Error("你没有处理这条课中网络异常提醒的权限");
       const operator =
         activeAccount?.name ||
         data.accounts.find((account) => account.enabled && account.roleId === access.roleId)?.name ||
         role?.name ||
-        "教务";
+        "CS";
       const result = demoRepository.execute({
         ...command,
         operator,
@@ -225,7 +230,8 @@ function useLocalDemo() {
       if ("id" in command && command.type.startsWith("student.") && !ids.has(command.id)) throw new Error("学员不在当前数据范围内");
     }
     if (
-      activeAccount?.roleId === "tm" &&
+      activeAccount &&
+      isSoaScope(activeAccount, role) &&
       (command.type === "teacher.save" ||
         command.type === "teacher.account.create" ||
         command.type === "teacher.account.status" ||
@@ -241,15 +247,10 @@ function useLocalDemo() {
             : command.teacherId;
       const existing = data.teachers.find((t) => t.id === targetTeacherId);
       if (
-        existing?.tmAccountId !== activeAccount.id ||
-        (command.type === "teacher.save" &&
-          command.teacher.tmAccountId !== activeAccount.id)
+        existing?.so !== activeAccount.so ||
+        (command.type === "teacher.save" && command.teacher.so !== activeAccount.so)
       )
-        throw new Error(
-          command.type === "teacher.save"
-            ? "只能编辑本人负责的老师"
-            : "只能操作本人负责的老师",
-        );
+        throw new Error("只能操作所属 SO 的老师");
     }
     if (command.type === "order.join" && command.bindAccountId && !can("classin_account.link"))
       throw new Error("你没有关联 ClassIn 账号的权限");
@@ -302,49 +303,33 @@ function useLocalDemo() {
     queryClient.setQueryData(["demo"], demoRepository.read());
     return result;
   }
-  const isTm = activeAccount?.roleId === "tm";
-  const scope = isTm
-    ? "直属老师"
-    : (access.roleId === "admin" && (!access.accountId || activeAccount)) ||
-        activeAccount?.scope === "全部"
+  const effectiveAccount =
+    activeAccount ??
+    (!access.accountId && access.roleId !== "admin" && access.roleId !== "tm"
+      ? undefined
+      : null);
+  const scope =
+    access.roleId === "tm" ||
+    (access.roleId === "admin" && (!access.accountId || activeAccount)) ||
+    activeAccount?.scope === "全部"
       ? "全部"
-      : activeAccount?.scope === "本队"
-        ? "本队"
-        : "本组";
-  const tmVisibleStudents =
-    isTm && activeAccount ? tmStudentIds(data, activeAccount.id) : null;
-  const scopedStudents =
-    scope === "全部"
-      ? data.students
-      : tmVisibleStudents
-        ? data.students.filter((s) => tmVisibleStudents.has(s.id))
-        : data.students.filter((s) =>
-            studentInScope(data, s, scope, activeAccount),
-          );
-  const ids = new Set(scopedStudents.map((s) => s.id));
-  const scopedData =
-    scope === "全部"
-      ? data
-      : {
-          ...data,
-          students: scopedStudents,
-          orders:data.orders?.filter(o=>o.studentIds.some(id=>ids.has(id))).map(o=>({...o,memberCount:o.studentIds.length,studentIds:o.studentIds.filter(id=>ids.has(id))})),
-          classInAccounts:data.classInAccounts?.filter(a=>a.studentIds.some(id=>ids.has(id))).map(a=>({...a,studentIds:a.studentIds.filter(id=>ids.has(id))})),
-          lessons: data.lessons.filter((l) => ids.has(l.studentId)),
-          feedback: data.feedback.filter((f) => ids.has(f.studentId)),
-          credits: data.credits.filter((c) => ids.has(c.studentId)),
-          events: data.events.filter(
-            (e) => !e.studentId || ids.has(e.studentId),
-          ),
-          reports: data.reports.filter((r) => ids.has(r.studentId)),
-          tasks: data.tasks.filter((task) => ids.has(task.studentId)),
-          referrals: data.referrals.filter(
-            (referral) =>
-              ids.has(referral.studentId) &&
-              ids.has(referral.referrerStudentId),
-          ),
-        };
-  const managedTeacherIds=new Set(data.teachers.filter(t=>t.tmAccountId===activeAccount?.id).map(t=>t.id));
+      : isChannelScope(activeAccount, role)
+        ? "本渠道"
+        : isSoaScope(activeAccount, role)
+          ? "本SO"
+          : activeAccount?.scope === "本队"
+            ? "本队"
+            : activeAccount?.scope === "本组"
+              ? "本组"
+              : access.accountId
+                ? activeAccount?.scope || "本组"
+                : "全部";
+  const vis =
+    scope === "全部" && !effectiveAccount
+      ? null
+      : resolveAccountVisibility(data, activeAccount ?? null);
+  const ids = vis ? vis.studentIds : new Set(data.students.map((s) => s.id));
+  const teacherIds = vis ? vis.teacherIds : new Set(data.teachers.map((t) => t.id));
   const maskTeacherOffboarding = (teacher: typeof data.teachers[number]) => {
     if (!teacher.offboarding) return teacher;
     const notices = teacher.offboarding.studentNotices ?? [];
@@ -365,31 +350,116 @@ function useLocalDemo() {
       },
     };
   };
-  const visible =
-    activeAccount?.roleId === "tm"
-      ? {
-          ...scopedData,
-          teachers: (scope === "全部" ? data.teachers : scopedData.teachers)
-            .filter((t) => managedTeacherIds.has(t.id))
-            .map(maskTeacherOffboarding),
-          lessons: scopedData.lessons.filter((l) => managedTeacherIds.has(l.teacherId)),
-          feedback: scopedData.feedback.filter((f) => managedTeacherIds.has(f.teacherId)),
-          payroll: scopedData.payroll.filter((p) => managedTeacherIds.has(p.teacherId)),
-          leaves: scopedData.leaves.filter((l) => managedTeacherIds.has(l.teacherId)),
+  const visibleCatalog = (() => {
+    if (!vis) return data.catalog;
+    if (vis.isSoa) {
+      return data.catalog.filter(
+        (item) => item.type !== "SO" || item.name === vis.targetSo,
+      );
+    }
+    if (vis.isChannel) {
+      const visibleChannelIds = new Set(
+        data.catalog
+          .filter(
+            (item) =>
+              item.type === "渠道" && vis.allowedChannels.has(item.name),
+          )
+          .map((item) => item.id),
+      );
+      const visibleProjects = new Set(
+        data.students
+          .filter((s) => ids.has(s.id))
+          .map((s) => s.project)
+          .filter(Boolean),
+      );
+      return data.catalog.filter((item) => {
+        if (item.type === "渠道") return vis.allowedChannels.has(item.name);
+        if (item.type === "项目") {
+          return (
+            item.channelIds?.some((id) => visibleChannelIds.has(id)) ||
+            visibleProjects.has(item.name)
+          );
         }
-      : scope === "全部"
-        ? scopedData
-        : {
-            ...scopedData,
-            teachers: scopedData.teachers.map(maskTeacherOffboarding),
-          };
+        return true;
+      });
+    }
+    return data.catalog;
+  })();
+  const visible =
+    !vis
+      ? data
+      : {
+          ...data,
+          catalog: visibleCatalog,
+          students: data.students.filter((s) => ids.has(s.id)),
+          teachers: data.teachers
+            .filter((t) => teacherIds.has(t.id))
+            .map(maskTeacherOffboarding),
+          orders: data.orders
+            ?.filter((o) => o.studentIds.some((id) => ids.has(id)))
+            .map((o) => ({
+              ...o,
+              memberCount: o.studentIds.length,
+              studentIds: o.studentIds.filter((id) => ids.has(id)),
+            })),
+          classInAccounts: data.classInAccounts
+            ?.filter((a) => a.studentIds.some((id) => ids.has(id)))
+            .map((a) => ({
+              ...a,
+              studentIds: a.studentIds.filter((id) => ids.has(id)),
+            })),
+          lessons: data.lessons.filter(
+            (l) =>
+              ids.has(l.studentId) &&
+              (!vis.restrictLessonsByTeacher || teacherIds.has(l.teacherId)),
+          ),
+          feedback: data.feedback.filter(
+            (f) =>
+              ids.has(f.studentId) &&
+              (!vis.restrictFeedbackByTeacher ||
+                (Boolean(f.teacherId) && teacherIds.has(f.teacherId))),
+          ),
+          credits: data.credits.filter((c) => ids.has(c.studentId)),
+          events: data.events.filter((e) =>
+            vis.isSoa
+              ? Boolean(e.teacherId && teacherIds.has(e.teacherId))
+              : !e.studentId || ids.has(e.studentId),
+          ),
+          reports: data.reports.filter((r) => ids.has(r.studentId)),
+          tasks: data.tasks.filter((task) => ids.has(task.studentId)),
+          referrals: data.referrals.filter(
+            (referral) =>
+              ids.has(referral.studentId) &&
+              ids.has(referral.referrerStudentId),
+          ),
+          payroll: data.payroll.filter((p) => teacherIds.has(p.teacherId)),
+          halfMonthPayroll: data.halfMonthPayroll?.filter((p) =>
+            teacherIds.has(p.teacherId),
+          ),
+          leaves: data.leaves.filter((l) => teacherIds.has(l.teacherId)),
+          actions: data.actions.filter((a) => teacherIds.has(a.teacherId)),
+          teacherCheckIns: data.teacherCheckIns?.filter(
+            (c) =>
+              teacherIds.has(c.teacherId) ||
+              (activeAccount ? c.alertRecipientIds.includes(activeAccount.id) : false),
+          ),
+          studentFeedbacks: data.studentFeedbacks?.filter((item) =>
+            vis.isSoa ? teacherIds.has(item.teacherId) : ids.has(item.studentId),
+          ),
+        };
+  const hideExternalTodos = isExternalScope(
+    activeAccount ?? { roleId: access.roleId, scope: role?.scope ?? "" },
+    role,
+  );
   const visibleWithTodos = {
     ...visible,
-    adminTodos: buildAdminTodos(data, {
-      roleId: access.roleId,
-      accountId: activeAccount?.id || access.accountId || undefined,
-      can,
-    }),
+    adminTodos: hideExternalTodos
+      ? undefined
+      : buildAdminTodos(data, {
+          roleId: access.roleId,
+          accountId: activeAccount?.id || access.accountId || undefined,
+          can,
+        }),
   };
   return {
     teacherId: undefined,

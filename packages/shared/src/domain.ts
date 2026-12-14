@@ -83,7 +83,9 @@ import {
   studentOrderStatus,
   serviceStatusForOrder,
   canSubmitLessonReport,
+  isChannelScope,
   isOpsRole,
+  isSoaScope,
   isSystemRole,
   isTeacherAccount,
   teacherRole,
@@ -102,6 +104,12 @@ import {
 } from "./availability";
 export { overlapsLeave };
 import { nextStudentId } from "./studentIds";
+import {
+  VISIT_TAGS,
+  applyVisitEventToSummary,
+  isValidVisitMonth,
+  normalizeVisitTags,
+} from "./studentVisits";
 const id = () => globalThis.crypto.randomUUID();
 const teacherIdentity = (name: string) =>
   name
@@ -347,6 +355,8 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
 
   switch (command.type) {
     case "service.add":
+      base.students = cloneMatching(current.students, (s) => s.id === command.studentId);
+      return base;
     case "student.reminder.preview":
     case "student.courseReminder.preview":
     case "language.set":
@@ -2102,7 +2112,7 @@ export function transition(
     }
     case "service.add": {
       if (!command.content.trim()) throw new Error("请填写回访内容");
-      student(command.studentId);
+      const learner = student(command.studentId);
       if (command.stars !== undefined) {
         if (!Number.isInteger(command.stars) || command.stars < 1 || command.stars > 5)
           throw new Error("请评 1 至 5 星");
@@ -2115,19 +2125,41 @@ export function transition(
         ) {
           throw new Error("1、2、5 星回访请至少上传 1 张反馈截图");
         }
-        const stage = command.stage || "常规跟进";
+        const stage = command.stage?.trim() || "月度回访";
+        const visitMonth = command.month?.trim() || DEMO_TODAY.slice(0, 7);
+        if (!isValidVisitMonth(visitMonth)) {
+          throw new Error("请选择有效的回访月份");
+        }
+        if (
+          command.tags?.some(
+            (tag) => !(VISIT_TAGS as readonly string[]).includes(tag.trim()),
+          )
+        ) {
+          throw new Error("包含无效的回访标签");
+        }
+        const normalizedTags = normalizeVisitTags(command.tags);
+        const summaryLabel =
+          command.stage && !command.tags
+            ? stage
+            : `${visitMonth}${normalizedTags.length ? `（${normalizedTags.join("、")}）` : ""}`;
         event(
           "回访",
-          `${stage} · ${command.stars} 星 · ${command.content}`,
+          `${summaryLabel} · ${command.stars} 星 · ${command.content}`,
           command.studentId,
         );
         data.events[0].visit = {
           stars: command.stars,
           stage,
+          month: visitMonth,
+          ...(normalizedTags.length ? { tags: normalizedTags } : {}),
           text: command.content,
           evidence: screenshots[0]?.dataUrl || legacyEvidence,
           ...(screenshots.length ? { screenshots } : {}),
         };
+        learner.visitSummary = applyVisitEventToSummary(
+          learner.visitSummary,
+          data.events[0],
+        );
       } else {
         event(
           "回访",
@@ -3939,12 +3971,57 @@ export function transition(
       ) {
         throw new Error("老师端登录账号请在老师详情页管理");
       }
-      const isTmAccount = command.account.roleId === "tm";
-      if (isTmAccount) {
+      const targetRole = data.roles.find(
+        (role) => role.id === command.account.roleId,
+      );
+      if (command.account.roleId === "tm") {
         delete command.account.team;
         delete command.account.group;
-        command.account.scope = "直属老师";
+        delete command.account.channels;
+        delete command.account.so;
+        command.account.scope = "全部";
+      } else if (isChannelScope(command.account, targetRole)) {
+        delete command.account.team;
+        delete command.account.group;
+        delete command.account.so;
+        command.account.scope = "本渠道";
+        const normalizedChannels = [
+          ...new Set(
+            (command.account.channels ?? [])
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ];
+        if (!normalizedChannels.length)
+          throw new Error("请至少选择一个所属渠道");
+        for (const ch of normalizedChannels) {
+          const valid = data.catalog.some(
+            (c) =>
+              c.type === "渠道" &&
+              c.name === ch &&
+              (c.enabled || a?.channels?.includes(ch)),
+          );
+          if (!valid) throw new Error("请选择基础资料中启用的所属渠道");
+        }
+        command.account.channels = normalizedChannels;
+      } else if (isSoaScope(command.account, targetRole)) {
+        delete command.account.team;
+        delete command.account.group;
+        delete command.account.channels;
+        command.account.scope = "本SO";
+        const normalizedSo = (command.account.so ?? "").trim();
+        if (!normalizedSo) throw new Error("请选择所属 SO");
+        const validSo = data.catalog.some(
+          (c) =>
+            c.type === "SO" &&
+            c.name === normalizedSo &&
+            (c.enabled || a?.so === normalizedSo),
+        );
+        if (!validSo) throw new Error("请选择基础资料中启用的所属 SO");
+        command.account.so = normalizedSo;
       } else {
+        delete command.account.channels;
+        delete command.account.so;
         if (command.account.roleId === "admin" ? command.account.scope !== "全部" : !["全部", "本队", "本组"].includes(command.account.scope)) throw new Error("数据范围只能选择全部、本队或本组，管理员使用全部");
         if (!!command.account.team !== !!command.account.group?.trim()) throw new Error("队伍与队内组别需一起填写");
         if (["本队", "本组"].includes(command.account.scope) && !command.account.team) throw new Error("请先分配队伍与组别");
@@ -4042,8 +4119,22 @@ export function transition(
           for (const student of data.students)
             if (student.project === previous.name) student.project = incoming.name;
       }
-      if(previous && incoming.type === "渠道" && incoming.name !== previous.name)
-        for(const student of data.students) if(student.channel === previous.name) student.channel = incoming.name;
+      if (previous && incoming.type === "渠道" && incoming.name !== previous.name) {
+        for (const student of data.students)
+          if (student.channel === previous.name) student.channel = incoming.name;
+        for (const acc of data.accounts) {
+          if (acc.channels?.includes(previous.name)) {
+            acc.channels = acc.channels.map((c) =>
+              c === previous.name ? incoming.name : c,
+            );
+          }
+        }
+      }
+      if (previous && incoming.type === "SO" && incoming.name !== previous.name) {
+        for (const acc of data.accounts) {
+          if (acc.so === previous.name) acc.so = incoming.name;
+        }
+      }
       if (incoming.type === "项目" && incoming.monthlyLessons && incoming.monthlyLessons !== previous?.monthlyLessons) {
         incoming.targetHistory = [...(previous?.targetHistory || []),
           { at: recordedAt, lessons: incoming.monthlyLessons, operator: command.operator || "教务" }];

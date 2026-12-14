@@ -40,8 +40,19 @@ export const scheduleIntentSchema = z
 export type ScheduleIntent = z.infer<typeof scheduleIntentSchema>;
 const legacySurveyAnswers = z.object({age:z.number().int().min(1).max(120),level:z.enum(["L0","L1","L2","L3","L4","待评估"]),personality:z.string(),interests:z.string(),experience:z.string(),material:z.string(),times:z.string(),needs:z.string()});
 export const studentSurveyAnswers = z.union([matchingSurveyAnswers, legacySurveyAnswers]);
+export const studentVisitSummaryEntrySchema = z.object({
+  stars: z.number().int().min(1).max(5),
+  tags: z.array(z.string()).optional(),
+  date: z.string(),
+  eventId: z.string(),
+  count: z.number().int().positive().default(1),
+  operator: z.string().default(""),
+  recordedAt: z.string().optional(),
+});
+export type StudentVisitSummaryEntry = z.infer<typeof studentVisitSummaryEntrySchema>;
 export const studentSchema = z.object({
   roster:z.object({key:z.string(),row:z.number().int().positive(),fields:z.record(z.string())}).optional(),
+  visitSummary: z.record(studentVisitSummaryEntrySchema).optional(),
   id: z.string(),
   surveySecret:z.string().optional(), surveyToken:z.string().optional(),surveySubmittedAt:z.string().optional(), surveyPreviousSubmittedAt:z.string().optional(), surveyOriginal:studentSurveyAnswers.optional(), interests:z.string().optional(),
   name: z.string(),
@@ -136,6 +147,7 @@ export const studentProfileSchema = studentSchema
     lastLesson: true,
     teacherChanges: true,
     serviceStopResults: true,
+    visitSummary: true,
   })
   .extend({
     openingBalance: z.number().finite().nonnegative("剩余课时不能为负数").optional(),
@@ -661,7 +673,9 @@ export const eventSchema = z.object({
   visit: z
     .object({
       stars: z.number().int().min(1).max(5),
-      stage: z.string(),
+      stage: z.string().default("月度回访"),
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+      tags: z.array(z.string()).optional(),
       text: z.string(),
       evidence: z.string().default(""),
       screenshots: feedbackScreenshotsSchema.optional(),
@@ -932,6 +946,8 @@ export const accountSchema = z.object({
   teacherId: z.string().optional(),
   group: z.string().optional(),
   team: z.string().optional(),
+  channels: z.array(z.string()).optional(),
+  so: z.string().optional(),
   scope: z.string(),
   enabled: z.boolean(),
   classInAccount: z.string().optional(),
@@ -1206,6 +1222,8 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       satisfaction?: string;
       stars?: number;
       stage?: string;
+      month?: string;
+      tags?: string[];
       evidence?: string;
       screenshots?: FeedbackScreenshot[];
     }
@@ -1563,7 +1581,7 @@ export const permissionGroups = [
   },
   {
     name: "排班管理",
-    keys: ["schedule.view", "schedule.create", "schedule.export"],
+    keys: ["schedule.view", "schedule.teacher.view", "schedule.create", "schedule.export"],
   },
   {
     name: "上课记录",
@@ -1639,6 +1657,35 @@ export function isOpsRole(roleId: string): boolean {
   return roleId === "ops" || roleId === "ops_lead";
 }
 
+export function isChannelScope(
+  account?: Pick<Account, "roleId" | "scope"> | null,
+  role?: Pick<Role, "scope"> | null,
+): boolean {
+  return (
+    account?.roleId === "channel" ||
+    account?.scope === "本渠道" ||
+    role?.scope === "本渠道"
+  );
+}
+
+export function isSoaScope(
+  account?: Pick<Account, "roleId" | "scope"> | null,
+  role?: Pick<Role, "scope"> | null,
+): boolean {
+  return (
+    account?.roleId === "soa" ||
+    account?.scope === "本SO" ||
+    role?.scope === "本SO"
+  );
+}
+
+export function isExternalScope(
+  account?: Pick<Account, "roleId" | "scope"> | null,
+  role?: Pick<Role, "scope"> | null,
+): boolean {
+  return isChannelScope(account, role) || isSoaScope(account, role);
+}
+
 export function staffRoles(): Role[] {
   const opsPermissions = [
     "dashboard.overview",
@@ -1664,21 +1711,21 @@ export function staffRoles(): Role[] {
   return [
     {
       id: "ops",
-      name: "教务",
+      name: "CS",
       description: "学员服务、排班与课后确认",
       permissions: opsPermissions,
-      scope: "本组",
+      scope: "本队",
     },
     {
       id: "ops_lead",
-      name: "教务组长",
-      description: "教务统筹、学员服务与超额免扣特批",
+      name: "CS组长",
+      description: "CS 统筹、学员服务与超额免扣特批",
       permissions: [...opsPermissions, "lesson.waive_extra"],
-      scope: "本组",
+      scope: "本队",
     },
     {
       id: "tm",
-      name: "老师管理（TM）",
+      name: "TM",
       description: "老师资料、教学质量与责任判定",
       permissions: [
         "dashboard.overview",
@@ -1699,7 +1746,28 @@ export function staffRoles(): Role[] {
         "payroll.export",
         "field.pay_amount",
       ],
-      scope: "本组",
+      scope: "全部",
+    },
+    {
+      id: "channel",
+      name: "渠道方",
+      description: "查看所属渠道学员与老师信息（只读）",
+      permissions: ["student.view", "teacher.view"],
+      scope: "本渠道",
+    },
+    {
+      id: "soa",
+      name: "SOA",
+      description: "查看所属办公室老师、按老师排课、上课记录、反馈与薪资（只读）",
+      permissions: [
+        "teacher.view",
+        "schedule.teacher.view",
+        "lesson.view",
+        "feedback.view",
+        "payroll.view",
+        "field.pay_amount",
+      ],
+      scope: "本SO",
     },
   ];
 }
@@ -1710,6 +1778,8 @@ export function isSystemRole(id: string): boolean {
     id === "ops" ||
     id === "ops_lead" ||
     id === "tm" ||
+    id === "channel" ||
+    id === "soa" ||
     id === "teacher"
   );
 }
@@ -1745,6 +1815,7 @@ export const permissionLabels: Record<string, string> = {
   "student.import": "导入学员",
   "student.export": "导出学员",
   "schedule.view": "查看排班",
+  "schedule.teacher.view": "查看按老师排课",
   "schedule.create": "排课",
   "schedule.export": "导出课表",
   "lesson.view": "查看上课记录",

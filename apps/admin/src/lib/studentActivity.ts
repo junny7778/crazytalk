@@ -1,5 +1,6 @@
 import { creditTypeLabel } from "./creditLabels";
 import {
+  visitEventTags,
   visitScreenshots,
   type DemoState,
   type FeedbackScreenshot,
@@ -18,6 +19,8 @@ export type StudentActivity = {
   person: string;
   status?: string;
   visitStage?: string;
+  visitMonth?: string;
+  visitTags?: string[];
   visitStars?: number;
   screenshots?: FeedbackScreenshot[];
   target:
@@ -203,6 +206,7 @@ export function studentActivities(
     const screenshots =
       event.type === "回访" ? visitScreenshots(event.visit) : [];
     const visit = event.type === "回访" ? event.visit : undefined;
+    const visitTags = event.type === "回访" ? visitEventTags(event) : [];
     items.push({
       id: `event-${event.id}`,
       date: event.date,
@@ -212,6 +216,10 @@ export function studentActivities(
       content: visit?.text || event.content,
       person: event.operator,
       ...(visit?.stage ? { visitStage: visit.stage } : {}),
+      ...(event.type === "回访"
+        ? { visitMonth: visit?.month || event.date.slice(0, 7) }
+        : {}),
+      ...(visitTags.length ? { visitTags } : {}),
       ...(visit?.stars !== undefined ? { visitStars: visit.stars } : {}),
       ...(screenshots.length ? { screenshots } : {}),
       target:

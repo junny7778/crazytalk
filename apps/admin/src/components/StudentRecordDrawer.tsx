@@ -1,7 +1,7 @@
 import { creditTypeLabel } from "../lib/creditLabels";
 import { useEffect, useState, type ReactNode } from "react";
 import { useDemo } from "@crazytalk/shared/react";
-import { visitScreenshots, type Student } from "@crazytalk/shared";
+import { visitEventTags, visitScreenshots, type Student } from "@crazytalk/shared";
 import { Badge, Button, Drawer, EmptyState, Modal } from "@crazytalk/ui";
 import type { StudentRecordTarget } from "../lib/studentActivity";
 import { useStudentEvents } from "../lib/useStudentEvents";
@@ -269,14 +269,19 @@ export default function StudentRecordDrawer({
           <RecordFields
             values={
               item.visit
-                ? [
-                    ["日期", item.date],
-                    ["回访节点", item.visit.stage],
-                    ["星级评价", `${item.visit.stars} 星`],
-                    ["回访内容", item.visit.text],
-                    ["经办人", item.operator],
-                    ["登记时间", recordTime(item.recordedAt)],
-                  ]
+                ? (() => {
+                    const tags = visitEventTags(item);
+                    const month = item.visit.month || item.date.slice(0, 7);
+                    return [
+                      ["登记日期", item.date],
+                      ["回访月份", month],
+                      ["回访标签", tags.length ? tags.join("、") : "无"],
+                      ["星级评价", `${item.visit.stars} 星`],
+                      ["回访内容", item.visit.text],
+                      ["经办人", item.operator],
+                      ["登记时间", recordTime(item.recordedAt)],
+                    ];
+                  })()
                 : [
                     ["日期", item.date],
                     ["内容", item.content],

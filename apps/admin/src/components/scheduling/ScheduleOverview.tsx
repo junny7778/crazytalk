@@ -74,7 +74,9 @@ export function ScheduleOverview({
             </div>
           </div>
           {student ? (
-            <Link to={`/students/${student.id}`}>查看学员档案</Link>
+            can("student.view") ? (
+              <Link to={`/students/${student.id}`}>查看学员档案</Link>
+            ) : null
           ) : (
             <Button variant="ghost" size="sm" onClick={onTeacherProfile}>
               查看老师资料

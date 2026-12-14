@@ -230,9 +230,9 @@ describe("角色列表与详情", () => {
     const router = mount("/settings?tab=roles");
     expect(await screen.findByRole("table")).toBeTruthy();
     expect(screen.queryByRole("checkbox")).toBeNull();
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "教务 系统角色" })); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "CS 系统角色" })); });
     expect(router.state.location.search).toContain("role=ops");
-    expect(await screen.findByRole("heading", { name: "教务" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "CS" })).toBeTruthy();
     expect(
       screen
         .getAllByRole("checkbox")
@@ -276,7 +276,7 @@ describe("角色列表与详情", () => {
     { const target = await screen.findByRole("button", { name: "编辑权限" }); await testAct(async () => { fireEvent.click(target); }); }
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "返回角色列表" })); });
     expect(await screen.findByRole("table")).toBeTruthy();
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "教务 系统角色" })); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "CS 系统角色" })); });
     expect(screen.queryByRole("textbox", { name: "角色名称" })).toBeNull();
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "编辑权限" })); });
     await testAct(async () => { fireEvent.change(screen.getByRole("textbox", { name: "说明" }), {
@@ -400,8 +400,11 @@ describe("角色详情权限与删除约束", () => {
     ).toBe(false);
   });
   it.each([
-    ["ops", "教务"],
-    ["tm", "老师管理（TM）"],
+    ["ops", "CS"],
+    ["ops_lead", "CS组长"],
+    ["tm", "TM"],
+    ["channel", "渠道方"],
+    ["soa", "SOA"],
   ])("内置角色 %s 可保存权限变更，不能删除", async (id, name) => {
     mount(`/settings?tab=roles&role=${id}`);
     await screen.findByRole("heading", { name });
@@ -1026,7 +1029,7 @@ it("普通账号可选择全部本队本组，管理员使用全部", async () =
  fireEvent.click(await screen.findByRole("button", {name:"新建账号"}));
  const form=within(screen.getByRole("dialog", {name:"新建团队账号"}));
  await openSelect(form.getByRole("combobox", {name:"数据范围"}));
- expect(screen.getAllByRole("option").map(o=>o.textContent)).toEqual(["全部", "本组", "本队"]);
+ expect(screen.getAllByRole("option").map(o=>o.textContent)).toEqual(["全部", "本队", "本组"]);
  await selectOption(screen.getByRole("option", {name:"本队"}));
  await openSelect(form.getByRole("combobox", {name:"角色"}));
  await selectOption(screen.getByRole("option", {name:"超级管理员"}));
@@ -1034,8 +1037,8 @@ it("普通账号可选择全部本队本组，管理员使用全部", async () =
  expect(screen.getAllByRole("option").map(o=>o.textContent)).toEqual(["全部"]);
  await selectOption(screen.getByRole("option", {name:"全部"}));
  await openSelect(form.getByRole("combobox", {name:"角色"}));
- await selectOption(screen.getByRole("option", {name:"教务"}));
- expect(form.getByRole("combobox", {name:"数据范围"}).textContent).toBe("本组");
+ await selectOption(screen.getByRole("option", {name:"CS"}));
+ expect(form.getByRole("combobox", {name:"数据范围"}).textContent).toBe("本队");
 });
 
 it("老师标签库仅提供启停操作，并保留标签说明", async () => {

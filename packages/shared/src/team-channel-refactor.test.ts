@@ -155,21 +155,21 @@ describe("架构重构核心规则：同队共享禁止跨队 + TM直属隔离",
     ).not.toThrow();
   });
 
-  it("TM 账号不区分队组，scope 固定直属老师且仅可见直属老师关联学员与反馈", () => {
+  it("TM 账号不区分队组，scope 固定全部且可查看全部老师及其关联学员与反馈", () => {
     let state = createSeed();
     const tm = state.accounts.find((a) => a.id === "u4" && a.roleId === "tm")!;
 
-    // 保存 TM 时即使传入旧队组，也会清空且 scope 收敛为直属老师
+    // 保存 TM 时即使传入旧队组，也会清空且 scope 收敛为全部
     state = transition(state, {
       type: "account.save",
       account: { ...tm, team: "A队", group: "二组", scope: "本组" },
     }).data;
     const savedTm = state.accounts.find((a) => a.id === tm.id)!;
-    expect(savedTm.scope).toBe("直属老师");
+    expect(savedTm.scope).toBe("全部");
     expect(savedTm.team).toBeUndefined();
     expect(savedTm.group).toBeUndefined();
 
-    // 仅 t2 归属 TM Tina
+    // 仅 t2 归属 TM Tina，但 TM 仍可查看全部老师、学员与反馈
     for (const t of state.teachers) {
       t.tmAccountId = t.id === "t2" ? tm.id : "other-tm";
     }
@@ -178,14 +178,14 @@ describe("架构重构核心规则：同队共享禁止跨队 + TM直属隔离",
       roleId: "tm",
       name: tm.name,
     });
-    expect(scoped.teachers.map((t) => t.id)).toEqual(["t2"]);
-
-    const expectedStudentIds = new Set([
-      ...state.students.filter((s) => s.teacherId === "t2").map((s) => s.id),
-      ...state.lessons.filter((l) => l.teacherId === "t2").map((l) => l.studentId),
-      ...state.feedback.filter((f) => f.teacherId === "t2").map((f) => f.studentId),
-    ]);
-    expect(new Set(scoped.students.map((s) => s.id))).toEqual(expectedStudentIds);
-    expect(scoped.feedback.every((f) => f.teacherId === "t2" && expectedStudentIds.has(f.studentId))).toBe(true);
+    expect(scoped.teachers.map((t) => t.id)).toEqual(
+      state.teachers.map((t) => t.id),
+    );
+    expect(scoped.students.map((s) => s.id)).toEqual(
+      state.students.map((s) => s.id),
+    );
+    expect(scoped.feedback.map((f) => f.id)).toEqual(
+      state.feedback.map((f) => f.id),
+    );
   });
 });

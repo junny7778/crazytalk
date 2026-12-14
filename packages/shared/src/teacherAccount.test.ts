@@ -173,7 +173,7 @@ describe("老师端登录账号领域与权限边界", () => {
     );
   });
 
-  it("权限隔离：TM 只能管理本人负责的老师；团队账号与角色管理不能误操作老师账号/角色", () => {
+  it("权限隔离：TM 可管理全部老师账号；团队账号与角色管理不能误操作老师账号/角色", () => {
     const state = createSeed();
     const tm = state.accounts.find((a) => a.roleId === "tm")!;
     const ops = state.accounts.find((a) => a.roleId === "ops")!;
@@ -202,9 +202,9 @@ describe("老师端登录账号领域与权限边界", () => {
       assertCommandAccess(state, tmIdentity, {
         type: "teacher.account.create",
         teacherId: state.teachers[1].id,
-        login: "tm.denied",
+        login: "tm.collab",
       }),
-    ).toThrow("本人负责的老师");
+    ).not.toThrow();
 
     expect(() =>
       assertCommandAccess(state, opsIdentity, {

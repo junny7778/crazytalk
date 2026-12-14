@@ -56,3 +56,4 @@ export * from "./classInNetwork";
 export { schedulingBookingIssue, teacherSchedulingAccountIssue } from "./schedulingAccounts";
 export * from "./adminWork";
 export * from "./studentRisk";
+export * from "./studentVisits";

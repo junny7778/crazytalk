@@ -1,9 +1,29 @@
-import {rosterValues,rosterHeaders} from "../lib/customerRoster";
+import {
+  rosterValues,
+  rosterHeaders,
+  buildStudentVisitExportSheets,
+  type StudentVisitExportDetail,
+} from "../lib/customerRoster";
 import { OrganizationFilters } from "../components/OrganizationFilters";
-import {studentOrganization, organizationView} from "@crazytalk/shared";
+import {
+  studentOrganization,
+  organizationView,
+  currentVisitMonth,
+  recentVisitMonths,
+  monthCycleKey,
+  parseMonthCycleKey,
+  formatVisitCycleLabel,
+  formatVisitStarsText,
+  resolveStudentCycleVisit,
+  matchesVisitFilter,
+  VISIT_TAGS,
+  visitEventTags,
+  isValidVisitMonth,
+  visitScreenshots,
+} from "@crazytalk/shared";
 import ListPagination from "../components/ListPagination";
 import DataTransferButton from "../components/DataTransferButton";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   useReactTable,
@@ -13,7 +33,7 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { useDemo, useStateIndexes } from "@crazytalk/shared/react";
+import { businessMode, businessRequest, useDemo, useStateIndexes } from "@crazytalk/shared/react";
 import {
   type Student,
   type Lesson,
@@ -27,16 +47,20 @@ import {
 } from "@crazytalk/shared";
 import {
   Select,
+  DatePicker,
   Badge,
   Button,
   Panel,
   PageHeader,
   SearchInput,
   EmptyState,
+  Tooltip,
   useToast,
 } from "@crazytalk/ui";
-import { Plus, ArrowUpDown, SlidersHorizontal } from "lucide-react";
+import { Plus, ArrowUpDown, SlidersHorizontal, Filter, ChevronDown } from "lucide-react";
 import { StudentLessonDrawer } from "../components/StudentLessonDrawer";
+import StudentRecordDrawer from "../components/StudentRecordDrawer";
+import type { StudentRecordTarget } from "../lib/studentActivity";
 import StudentImport from "../components/StudentImport";
 import {
   StudentQuickView,
@@ -89,6 +113,41 @@ const studentColumnOrder = [
   "renewalStatus",
 ];
 const orderStatuses = ["正常", "停课", "结课", "退款"];
+const visitFilterValueOptions = [
+  { value: "unvisited", label: "未回访" },
+  { value: "5", label: "5星" },
+  { value: "4", label: "4星" },
+  { value: "3", label: "3星" },
+  { value: "2", label: "2星" },
+  { value: "1", label: "1星" },
+] as const;
+const visitViewBaseColumns = new Set([
+  "select",
+  "name",
+  "owner",
+  "orderStatus",
+  "teacherName",
+  "balance",
+  "actions",
+]);
+function visitColumnId(cycleKey: string) {
+  return `visit:${cycleKey}`;
+}
+function visitBadgeTone(stars: number): "success" | "neutral" | "danger" {
+  if (stars === 5) return "success";
+  if (stars <= 2) return "danger";
+  return "neutral";
+}
+function summarizeVisitFilterValues(values: string[], tags: string[]) {
+  const orderedValues = visitFilterValueOptions
+    .filter((item) => values.includes(item.value))
+    .map((item) => item.label);
+  const orderedTags = VISIT_TAGS.filter((tag) => tags.includes(tag));
+  const combined = [...orderedValues, ...orderedTags];
+  if (!combined.length) return "全部结果";
+  if (combined.length <= 2) return combined.join("、");
+  return `${combined.slice(0, 2).join("、")}等${combined.length}项`;
+}
 function studentSurveyStatus(s: Student): "已完成" | "待填写" | "未发放" {
   if (s.surveySubmittedAt) return "已完成";
   if (s.surveyToken) return "待填写";
@@ -124,7 +183,14 @@ export default function Students() {
   }, [view, setParams]);
   const requestedPage = Math.max(1, Number(params.get("page")) || 1);
   const [quick, setQuick] = useState<string | null>(null);
-  const [visitId, setVisitId] = useState<string | null>(null);
+  const [visitTarget, setVisitTarget] = useState<{
+    studentId: string;
+    month?: string;
+  } | null>(null);
+  const [visitRecordModal, setVisitRecordModal] = useState<{
+    studentId: string;
+    target: StudentRecordTarget;
+  } | null>(null);
   const [cancelTarget, setCancelTarget] = useState<{
     studentId: string;
     lessonId?: string;
@@ -138,6 +204,82 @@ export default function Students() {
     const timer = window.setInterval(() => setNowMs(schedulingNow()), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+  const activeBaseMonth = currentVisitMonth(DEMO_TODAY);
+  const currentYear = activeBaseMonth.slice(0, 4);
+  const recentMonths = useMemo(
+    () => recentVisitMonths(activeBaseMonth, 3),
+    [activeBaseMonth],
+  );
+  const recentMonthKeys = useMemo(
+    () => recentMonths.map((ym) => monthCycleKey(ym)),
+    [recentMonths],
+  );
+  const visitCycle = params.get("visitCycle") || "";
+  const visitValuesRaw = params.get("visitValues") || "";
+  const visitTagsRaw = params.get("visitTags") || "";
+  const visitValues = useMemo(
+    () =>
+      visitValuesRaw
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) =>
+          visitFilterValueOptions.some((option) => option.value === item),
+        ),
+    [visitValuesRaw],
+  );
+  const visitTags = useMemo(
+    () =>
+      visitTagsRaw
+        .split(",")
+        .map((item) => item.trim())
+        .filter((item) => (VISIT_TAGS as readonly string[]).includes(item)),
+    [visitTagsRaw],
+  );
+  const visitCycleIsKnownSelectOption =
+    visitCycle === "" || recentMonthKeys.includes(visitCycle);
+  const [customMonthMode, setCustomMonthMode] = useState(false);
+  const customMonthValue =
+    parseMonthCycleKey(visitCycle) ??
+    (customMonthMode ? activeBaseMonth : "");
+  const showCustomMonthPicker =
+    customMonthMode || (Boolean(visitCycle) && !visitCycleIsKnownSelectOption);
+  const visitCycleSelectValue = showCustomMonthPicker ? "__custom__" : visitCycle;
+
+  const [visitResultOpen, setVisitResultOpen] = useState(false);
+  const [headerFilterCycle, setHeaderFilterCycle] = useState<string | null>(null);
+  const visitResultRef = useRef<HTMLDivElement>(null);
+  const headerFilterRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    function onPointerDown(event: PointerEvent) {
+      if (
+        visitResultOpen &&
+        event.target instanceof Node &&
+        !visitResultRef.current?.contains(event.target)
+      ) {
+        setVisitResultOpen(false);
+      }
+      if (
+        headerFilterCycle &&
+        event.target instanceof Node &&
+        !headerFilterRef.current?.contains(event.target)
+      ) {
+        setHeaderFilterCycle(null);
+      }
+    }
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setVisitResultOpen(false);
+        setHeaderFilterCycle(null);
+      }
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [visitResultOpen, headerFilterCycle]);
+
   const cancellable = useMemo(() => {
     const grouped = new Map<string, Lesson[]>();
     const students = new Map(data.students.map(s => [s.id, s]));
@@ -151,11 +293,17 @@ export default function Students() {
       lessons.sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
     return grouped;
   }, [data.students, data.lessons, nowMs]);
-  const visitStudent = data.students.find(s => s.id === visitId);
+  const visitStudent = visitTarget
+    ? data.students.find((s) => s.id === visitTarget.studentId)
+    : undefined;
+  const visitRecordStudent = visitRecordModal
+    ? data.students.find((s) => s.id === visitRecordModal.studentId)
+    : undefined;
   const [newOpen, setNew] = useState(false);
   const [importOpen, setImport] = useState(false);
   const [sort, setSort] = useState<SortingState>([]);
   const [columnsOpen, setColumnsOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<"standard" | "visits">("standard");
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [columnVisibility, setColumnVisibility] = useState<
     Record<string, boolean>
@@ -171,6 +319,7 @@ export default function Students() {
       ["surveyStatus", true],
       ["owner", true],
       ["level", false],
+      ...recentMonthKeys.map((cycleKey) => [visitColumnId(cycleKey), true]),
     ]),
   );
   const [creditStudentId, setCreditStudentId] = useState<string | null>(null);
@@ -181,6 +330,39 @@ export default function Students() {
       if (key !== "page") next.delete("page");
       return next;
     });
+  const updateVisitFilter = (
+    nextCycle: string,
+    nextValues: string[],
+    nextTags: string[] = visitTags,
+  ) => {
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (nextCycle) next.set("visitCycle", nextCycle);
+      else next.delete("visitCycle");
+      if (nextCycle && nextValues.length) next.set("visitValues", nextValues.join(","));
+      else next.delete("visitValues");
+      if (nextCycle && nextTags.length) next.set("visitTags", nextTags.join(","));
+      else next.delete("visitTags");
+      next.delete("page");
+      return next;
+    });
+  };
+  const toggleVisitFilterValue = (cycleKey: string, val: string) => {
+    const activeBase = visitCycle === cycleKey ? visitValues : [];
+    const activeTags = visitCycle === cycleKey ? visitTags : [];
+    const nextValues = activeBase.includes(val)
+      ? activeBase.filter((item) => item !== val)
+      : [...activeBase, val];
+    updateVisitFilter(cycleKey, nextValues, activeTags);
+  };
+  const toggleVisitFilterTag = (cycleKey: string, tag: string) => {
+    const activeBase = visitCycle === cycleKey ? visitValues : [];
+    const activeTags = visitCycle === cycleKey ? visitTags : [];
+    const nextTags = activeTags.includes(tag)
+      ? activeTags.filter((item) => item !== tag)
+      : [...activeTags, tag];
+    updateVisitFilter(cycleKey, activeBase, nextTags);
+  };
   const summaries = useMemo(
     () =>
       new Map(
@@ -283,6 +465,7 @@ export default function Students() {
           (!params.get("teacher") || teacherFor(s) === params.get("teacher")) &&
           (!params.get("surveyStatus") || studentSurveyStatus(s) === params.get("surveyStatus")) &&
           matchesBalanceRange(s.balance, params.get("balanceRange") || "") &&
+          matchesVisitFilter(s, visitCycle, visitValues, visitTags) &&
           (!riskFilter ||
             (riskFilter === "red"
               ? Boolean(riskSummaries.get(s.id)?.frequentAbsence)
@@ -315,6 +498,34 @@ export default function Students() {
       { replace: true },
     );
   }, [params, data.students, setParams]);
+  const tempFilteredMonthCycle =
+    visitCycle &&
+    parseMonthCycleKey(visitCycle) &&
+    !recentMonthKeys.includes(visitCycle)
+      ? visitCycle
+      : "";
+  const visitCycleDefs = useMemo(() => {
+    const list: { cycleKey: string; label: string; isTemp?: boolean }[] = [
+      ...(tempFilteredMonthCycle
+        ? [
+            {
+              cycleKey: tempFilteredMonthCycle,
+              label: formatVisitCycleLabel(tempFilteredMonthCycle, currentYear),
+              isTemp: true,
+            },
+          ]
+        : []),
+      ...recentMonthKeys.map((cycleKey) => ({
+        cycleKey,
+        label: formatVisitCycleLabel(cycleKey, currentYear),
+      })),
+    ];
+    return list;
+  }, [recentMonthKeys, tempFilteredMonthCycle, currentYear]);
+  const visitColumnIds = useMemo(
+    () => visitCycleDefs.map((item) => visitColumnId(item.cycleKey)),
+    [visitCycleDefs],
+  );
   const columns = useMemo<ColumnDef<Student>[]>(() => {
     const fields = [...studentFieldGroups.flatMap((group) => group.fields), {key: "id" as const, label: "学员 ID"}];
     const orderedFields = studentColumnOrder.flatMap((key) =>
@@ -478,6 +689,178 @@ export default function Students() {
           return value || <span className="muted">未填写</span>;
         },
       },
+      ...visitCycleDefs.map(
+        ({ cycleKey, label }): ColumnDef<Student> => {
+          const ym = parseMonthCycleKey(cycleKey) || activeBaseMonth;
+          return {
+            id: visitColumnId(cycleKey),
+            header: label,
+            enableSorting: true,
+            sortUndefined: "last",
+            accessorFn: (s) => {
+              const resolved = resolveStudentCycleVisit(s, cycleKey);
+              return resolved.kind === "system" || resolved.kind === "legacy_star"
+                ? resolved.stars
+                : undefined;
+            },
+            cell: ({ row }) => {
+              const student = row.original;
+              const resolved = resolveStudentCycleVisit(student, cycleKey);
+              if (resolved.kind === "system") {
+                const display = formatVisitStarsText(resolved.stars, resolved.tags);
+                return (
+                  <Tooltip
+                    title={`${label}回访${resolved.count > 1 ? ` · 共 ${resolved.count} 次` : ""}`}
+                    align="center"
+                    closeOnClick
+                    content={
+                      <div className="visit-tooltip-stack">
+                        <div className="visit-tooltip-row">
+                          <span className="visit-tooltip-label">回访星级</span>
+                          <span className="visit-tooltip-value">{resolved.stars}星</span>
+                        </div>
+                        {resolved.tags.length > 0 && (
+                          <div className="visit-tooltip-row">
+                            <span className="visit-tooltip-label">回访标签</span>
+                            <span className="visit-tooltip-value">
+                              {resolved.tags.join("、")}
+                            </span>
+                          </div>
+                        )}
+                        <div className="visit-tooltip-row">
+                          <span className="visit-tooltip-label">登记日期</span>
+                          <span className="visit-tooltip-value">{resolved.date}</span>
+                        </div>
+                        {resolved.operator && (
+                          <div className="visit-tooltip-row">
+                            <span className="visit-tooltip-label">经办人</span>
+                            <span className="visit-tooltip-value">
+                              {resolved.operator}
+                            </span>
+                          </div>
+                        )}
+                        <div className="visit-tooltip-hint">点击查看回访详情</div>
+                      </div>
+                    }
+                  >
+                    <button
+                      type="button"
+                      className="visit-cell-btn"
+                      aria-label={`${student.name} ${label} ${display}`}
+                      onClick={() =>
+                        setVisitRecordModal({
+                          studentId: student.id,
+                          target: { kind: "event", id: resolved.eventId },
+                        })
+                      }
+                    >
+                      <Badge tone={visitBadgeTone(resolved.stars)}>{display}</Badge>
+                    </button>
+                  </Tooltip>
+                );
+              }
+              if (resolved.kind === "legacy_star") {
+                const display = formatVisitStarsText(resolved.stars, resolved.tags);
+                return (
+                  <Tooltip
+                    title={`${label}回访（历史导入）`}
+                    align="center"
+                    closeOnClick={canVisit}
+                    content={
+                      <div className="visit-tooltip-stack">
+                        <div className="visit-tooltip-row">
+                          <span className="visit-tooltip-label">原始记录</span>
+                          <span className="visit-tooltip-value">{resolved.raw}</span>
+                        </div>
+                        {canVisit && (
+                          <div className="visit-tooltip-hint">点击补充系统回访</div>
+                        )}
+                      </div>
+                    }
+                  >
+                    {canVisit ? (
+                      <button
+                        type="button"
+                        className="visit-cell-btn"
+                        aria-label={`${student.name} ${label} ${display}`}
+                        onClick={() =>
+                          setVisitTarget({
+                            studentId: student.id,
+                            month: ym,
+                          })
+                        }
+                      >
+                        <Badge tone={visitBadgeTone(resolved.stars)}>{display}</Badge>
+                      </button>
+                    ) : (
+                      <span>
+                        <Badge tone={visitBadgeTone(resolved.stars)}>{display}</Badge>
+                      </span>
+                    )}
+                  </Tooltip>
+                );
+              }
+              if (resolved.kind === "legacy_text") {
+                return (
+                  <Tooltip
+                    title={`${label}回访（历史导入）`}
+                    align="center"
+                    closeOnClick={canVisit}
+                    content={
+                      <div className="visit-tooltip-stack">
+                        <div className="visit-tooltip-row">
+                          <span className="visit-tooltip-label">原始记录</span>
+                          <span className="visit-tooltip-value">{resolved.raw}</span>
+                        </div>
+                        {canVisit && (
+                          <div className="visit-tooltip-hint">点击补充系统回访</div>
+                        )}
+                      </div>
+                    }
+                  >
+                    {canVisit ? (
+                      <button
+                        type="button"
+                        className="visit-cell-empty"
+                        aria-label={`${student.name} ${label} ${resolved.raw}`}
+                        onClick={() =>
+                          setVisitTarget({
+                            studentId: student.id,
+                            month: ym,
+                          })
+                        }
+                      >
+                        <span className="muted visit-legacy-text">{resolved.raw}</span>
+                      </button>
+                    ) : (
+                      <span className="muted visit-legacy-text">{resolved.raw}</span>
+                    )}
+                  </Tooltip>
+                );
+              }
+              return canVisit ? (
+                <Tooltip content={`点击记录${label}回访`} align="center" closeOnClick>
+                  <button
+                    type="button"
+                    className="visit-cell-empty"
+                    aria-label={`记录 ${student.name} ${label}回访`}
+                    onClick={() =>
+                      setVisitTarget({
+                        studentId: student.id,
+                        month: ym,
+                      })
+                    }
+                  >
+                    <span className="muted">—</span>
+                  </button>
+                </Tooltip>
+              ) : (
+                <span className="muted">—</span>
+              );
+            },
+          };
+        },
+      ),
       {
         id: "actions",
         header: "操作",
@@ -508,18 +891,36 @@ export default function Students() {
                 取消课
               </Button>
             </span>}
-            {canVisit && <Button size="xs" variant="ghost" onClick={() => setVisitId(student.id)}>添加回访</Button>}
+            {canVisit && <Button size="xs" variant="ghost" onClick={() => setVisitTarget({ studentId: student.id })}>添加回访</Button>}
           </div>;
         },
       },
     ];
-  }, [data, selected, page, canCancel, canVisit, cancellable, riskSummaries]);
+  }, [data, selected, page, canCancel, canVisit, cancellable, riskSummaries, visitCycleDefs]);
+  const effectiveColumnVisibility = useMemo(() => {
+    const next: Record<string, boolean> =
+      viewMode === "visits"
+        ? Object.fromEntries([
+            ...Object.keys(columnVisibility).map((k) => [
+              k,
+              visitViewBaseColumns.has(k) || visitColumnIds.includes(k),
+            ]),
+            ...visitColumnIds.map((id) => [id, true]),
+          ])
+        : {
+            ...columnVisibility,
+          };
+    if (visitCycle) {
+      next[visitColumnId(visitCycle)] = true;
+    }
+    return next;
+  }, [viewMode, columnVisibility, visitColumnIds, visitCycle]);
   const table = useReactTable({
     defaultColumn: { enableSorting: false },
     data: filtered,
     columns,
     manualPagination: true,
-    state: { sorting: sort, columnVisibility, columnOrder: ["select","sourceSequence","name","id","team","group","owner","surveyStatus","balance",...["orderStatus","teacherName","拉群日期（充值）","起始教材","scheduleText","totalUnits","套餐共用"]] },
+    state: { sorting: sort, columnVisibility: effectiveColumnVisibility, columnOrder: ["select","sourceSequence","name","id","team","group","owner","surveyStatus","balance",...["orderStatus","teacherName","拉群日期（充值）","起始教材","scheduleText","totalUnits","套餐共用"]] },
     onSortingChange: setSort,
     onColumnVisibilityChange: setColumnVisibility,
     getCoreRowModel: getCoreRowModel(),
@@ -532,11 +933,44 @@ export default function Students() {
     if (exporting || !students.length) return;
     setExporting(true);
     try {
-      await downloadTable("学生信息表", ["学员ID", "学生中文名", "学生英文名", ...rosterHeaders], students.map(s => {
-        const values = rosterValues(s, data);
-        return [s.id, s.chineseName, s.englishName || "", ...rosterHeaders.map(key => values[key] ?? "")];
-      }));
-      toast(`已导出 ${students.length} 位学员的资料`);
+      let visitDetails: StudentVisitExportDetail[];
+      if (businessMode()) {
+        const res = (await businessRequest("/students/visits/export", "POST", {
+          studentIds: students.map((s) => s.id),
+        })) as { items: StudentVisitExportDetail[] };
+        visitDetails = res.items ?? [];
+      } else {
+        const idSet = new Set(students.map((s) => s.id));
+        visitDetails = data.events
+          .filter((ev) => ev.type === "回访" && idSet.has(ev.studentId))
+          .map((ev) => ({
+            id: ev.id,
+            studentId: ev.studentId,
+            date: ev.date,
+            recordedAt: ev.recordedAt || "",
+            stage: ev.visit?.stage || "",
+            month: ev.visit?.month || ev.date.slice(0, 7),
+            tags: visitEventTags(ev),
+            stars: ev.visit?.stars ?? null,
+            content: ev.visit?.text || ev.content,
+            operator: ev.operator || "",
+            screenshotCount: visitScreenshots(ev.visit).length,
+          }));
+      }
+      const { sheet1, sheet2 } = buildStudentVisitExportSheets(
+        students,
+        data,
+        visitDetails,
+        activeBaseMonth,
+      );
+      await downloadTable("学生信息表", sheet1.headers, sheet1.rows, [
+        {
+          name: "回访明细",
+          headers: sheet2.headers,
+          rows: sheet2.rows,
+        },
+      ]);
+      toast(`已导出 ${students.length} 位学员的资料与回访明细`);
     } catch {
       toast("导出未完成，请重试", { tone: "error" });
     } finally {
@@ -576,6 +1010,33 @@ export default function Students() {
         }
       />
       <Panel className="students-list-panel">
+        <div className="students-view-bar">
+          <div className="students-view-switch" role="group" aria-label="列表视图切换">
+            <button
+              type="button"
+              className={`students-view-tab${viewMode === "standard" ? " is-active" : ""}`}
+              aria-pressed={viewMode === "standard"}
+              onClick={() => setViewMode("standard")}
+            >
+              标准视图
+            </button>
+            <button
+              type="button"
+              className={`students-view-tab${viewMode === "visits" ? " is-active" : ""}`}
+              aria-pressed={viewMode === "visits"}
+              onClick={() => setViewMode("visits")}
+            >
+              回访视图
+            </button>
+          </div>
+          <div className="students-view-meta">
+            <span className="muted">共 {filtered.length} 位学员</span>
+            <Button size="sm" onClick={() => setColumnsOpen(!columnsOpen)}>
+              <SlidersHorizontal size={14} />
+              显示列
+            </Button>
+          </div>
+        </div>
         <div className="toolbar">
           <SearchInput
             value={q}
@@ -723,12 +1184,124 @@ export default function Students() {
             <option value="red">高危红标（缺席频繁）</option>
             <option value="yellow">预警黄标（请假频繁）</option>
           </Select>
-          <div className="toolbar-spacer" />
-          <span className="muted">共 {filtered.length} 位学员</span>
-          <Button size="sm" onClick={() => setColumnsOpen(!columnsOpen)}>
-            <SlidersHorizontal size={14} />
-            显示列
-          </Button>
+          <Select
+            aria-label="回访月份筛选"
+            value={visitCycleSelectValue}
+            onValueChange={(nextValue) => {
+              if (nextValue === "__custom__") {
+                setCustomMonthMode(true);
+                const targetMonth = parseMonthCycleKey(visitCycle) || activeBaseMonth;
+                updateVisitFilter(monthCycleKey(targetMonth), visitValues, visitTags);
+                return;
+              }
+              setCustomMonthMode(false);
+              updateVisitFilter(
+                nextValue,
+                nextValue ? visitValues : [],
+                nextValue ? visitTags : [],
+              );
+            }}
+          >
+            <option value="">全部回访月份</option>
+            {[...recentMonthKeys].reverse().map((cycleKey, idx) => {
+              const label = formatVisitCycleLabel(cycleKey, currentYear);
+              const prefix = idx === 0 ? "本月" : idx === 1 ? "上月" : "前月";
+              return (
+                <option key={cycleKey} value={cycleKey}>
+                  {prefix}（{label}）
+                </option>
+              );
+            })}
+            <option value="__custom__">指定月份…</option>
+          </Select>
+          {showCustomMonthPicker && (
+            <div className="visit-month-picker">
+              <DatePicker
+                placeholder="选择回访月份"
+                mode="month"
+                value={customMonthValue}
+                onValueChange={(nextMonth) => {
+                  if (nextMonth && isValidVisitMonth(nextMonth)) {
+                    updateVisitFilter(monthCycleKey(nextMonth), visitValues, visitTags);
+                  }
+                }}
+              />
+            </div>
+          )}
+          {Boolean(visitCycle) && (
+            <div className="visit-result-dropdown" ref={visitResultRef}>
+              <Button
+                size="sm"
+                aria-label="回访结果筛选"
+                aria-expanded={visitResultOpen}
+                onClick={() => setVisitResultOpen((prev) => !prev)}
+              >
+                {summarizeVisitFilterValues(visitValues, visitTags)}
+                <ChevronDown size={14} aria-hidden="true" />
+              </Button>
+              {visitResultOpen && (
+                <div className="visit-filter-popover" role="dialog" aria-label="选择回访结果">
+                  <div className="visit-filter-presets">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => updateVisitFilter(visitCycle, ["unvisited"], [])}
+                    >
+                      未回访
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => updateVisitFilter(visitCycle, ["5", "4", "3", "2", "1"], visitTags)}
+                    >
+                      已回访
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => updateVisitFilter(visitCycle, ["1", "2"], visitTags)}
+                    >
+                      低分(1–2星)
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => updateVisitFilter(visitCycle, [], [])}
+                    >
+                      清空
+                    </Button>
+                  </div>
+                  <div className="visit-filter-options">
+                    {visitFilterValueOptions.map((option) => (
+                      <label className="select-row" key={option.value}>
+                        <input
+                          type="checkbox"
+                          checked={visitValues.includes(option.value)}
+                          onChange={() => toggleVisitFilterValue(visitCycle, option.value)}
+                        />
+                        {option.label}
+                      </label>
+                    ))}
+                  </div>
+                  <div className="visit-filter-tags">
+                    <span className="visit-filter-section-label">回访标签</span>
+                    <div className="visit-filter-options">
+                      {VISIT_TAGS.map((tag) => (
+                        <label className="select-row" key={tag}>
+                          <input
+                            type="checkbox"
+                            checked={visitTags.includes(tag)}
+                            onChange={() => toggleVisitFilterTag(visitCycle, tag)}
+                          />
+                          {tag}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
         {view !== "all" && !orderStatuses.includes(view) && (
           <p className="student-detail-note">
@@ -739,20 +1312,74 @@ export default function Students() {
           </p>
         )}
         {columnsOpen && (
-          <div className="inset row wrap" style={{ marginBottom: 16 }}>
-            {table
-              .getAllLeafColumns()
-              .filter((c) => !["select", "actions"].includes(c.id))
-              .map((c) => (
-                <label className="select-row" key={c.id}>
-                  <input
-                    type="checkbox"
-                    checked={c.getIsVisible()}
-                    onChange={c.getToggleVisibilityHandler()}
-                  />
-                  {String(c.columnDef.header)}
-                </label>
-              ))}
+          <div className="inset stack students-columns-panel" style={{ marginBottom: 16 }}>
+            <div className="row wrap">
+              {table
+                .getAllLeafColumns()
+                .filter(
+                  (c) =>
+                    !["select", "actions"].includes(c.id) &&
+                    !c.id.startsWith("visit:"),
+                )
+                .map((c) => (
+                  <label className="select-row" key={c.id}>
+                    <input
+                      type="checkbox"
+                      checked={c.getIsVisible()}
+                      onChange={c.getToggleVisibilityHandler()}
+                    />
+                    {String(c.columnDef.header)}
+                  </label>
+                ))}
+            </div>
+            <div className="students-columns-visits">
+              <div className="row wrap between">
+                <strong className="students-columns-subtitle">月度回访字段</strong>
+                <div className="row wrap">
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      setColumnVisibility((old) => ({
+                        ...old,
+                        ...Object.fromEntries(
+                          recentMonthKeys.map((k) => [visitColumnId(k), true]),
+                        ),
+                      }))
+                    }
+                  >
+                    默认近3月
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      setColumnVisibility((old) => ({
+                        ...old,
+                        ...Object.fromEntries(visitColumnIds.map((id) => [id, false])),
+                      }))
+                    }
+                  >
+                    隐藏回访
+                  </Button>
+                </div>
+              </div>
+              <div className="row wrap">
+                {table
+                  .getAllLeafColumns()
+                  .filter((c) => c.id.startsWith("visit:"))
+                  .map((c) => (
+                    <label className="select-row" key={c.id}>
+                      <input
+                        type="checkbox"
+                        checked={c.getIsVisible()}
+                        onChange={c.getToggleVisibilityHandler()}
+                      />
+                      {String(c.columnDef.header)}
+                    </label>
+                  ))}
+              </div>
+            </div>
           </div>
         )}
         {rows.length ? (
@@ -761,35 +1388,164 @@ export default function Students() {
               <thead>
                 {table.getHeaderGroups().map((h) => (
                   <tr key={h.id}>
-                    {h.headers.map((c) => (
-                      <th key={c.id}>
-                        {c.column.getCanSort() ? (
-                          <button
-                            className="table-sort"
-                            onClick={c.column.getToggleSortingHandler()}
-                          >
-                            {flexRender(
-                              c.column.columnDef.header,
-                              c.getContext(),
+                    {h.headers.map((c) => {
+                      const isVisitCol = c.column.id.startsWith("visit:");
+                      const cycleKey = isVisitCol ? c.column.id.slice(6) : "";
+                      const isFilteredCycle =
+                        isVisitCol && visitCycle === cycleKey;
+                      const hasActiveHeaderFilter =
+                        isFilteredCycle && (visitValues.length > 0 || visitTags.length > 0);
+                      const headerLabel = String(c.column.columnDef.header);
+                      return (
+                        <th
+                          key={c.id}
+                          className={
+                            isVisitCol
+                              ? `visit-col${isFilteredCycle ? " visit-col-filtered" : ""}`
+                              : undefined
+                          }
+                        >
+                          <div className={isVisitCol ? "visit-th-inner" : undefined}>
+                            {c.column.getCanSort() ? (
+                              <button
+                                className="table-sort"
+                                onClick={c.column.getToggleSortingHandler()}
+                              >
+                                {flexRender(
+                                  c.column.columnDef.header,
+                                  c.getContext(),
+                                )}
+                                <ArrowUpDown size={12} />
+                              </button>
+                            ) : (
+                              flexRender(
+                                c.column.columnDef.header,
+                                c.getContext(),
+                              )
                             )}
-                            <ArrowUpDown size={12} />
-                          </button>
-                        ) : (
-                          flexRender(c.column.columnDef.header, c.getContext())
-                        )}
-                      </th>
-                    ))}
+                            {isVisitCol && (
+                              <button
+                                type="button"
+                                className={`visit-th-filter-btn${hasActiveHeaderFilter ? " is-active" : ""}`}
+                                aria-label={`筛选${headerLabel}回访`}
+                                aria-expanded={headerFilterCycle === cycleKey}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setHeaderFilterCycle((curr) =>
+                                    curr === cycleKey ? null : cycleKey,
+                                  );
+                                }}
+                              >
+                                <Filter size={12} aria-hidden="true" />
+                              </button>
+                            )}
+                          </div>
+                          {isVisitCol && headerFilterCycle === cycleKey && (
+                            <div
+                              ref={headerFilterRef}
+                              className="visit-filter-popover visit-header-popover"
+                              role="dialog"
+                              aria-label={`${headerLabel}回访筛选`}
+                            >
+                              <div className="visit-filter-presets">
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setSort([{ id: c.column.id, desc: false }]);
+                                    setHeaderFilterCycle(null);
+                                  }}
+                                >
+                                  星级升序
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    setSort([{ id: c.column.id, desc: true }]);
+                                    setHeaderFilterCycle(null);
+                                  }}
+                                >
+                                  星级降序
+                                </Button>
+                              </div>
+                              <div className="visit-filter-options">
+                                {visitFilterValueOptions.map((option) => (
+                                  <label className="select-row" key={option.value}>
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        visitCycle === cycleKey &&
+                                        visitValues.includes(option.value)
+                                      }
+                                      onChange={() =>
+                                        toggleVisitFilterValue(cycleKey, option.value)
+                                      }
+                                    />
+                                    {option.label}
+                                  </label>
+                                ))}
+                              </div>
+                              <div className="visit-filter-tags">
+                                <span className="visit-filter-section-label">回访标签</span>
+                                <div className="visit-filter-options">
+                                  {VISIT_TAGS.map((tag) => (
+                                    <label className="select-row" key={tag}>
+                                      <input
+                                        type="checkbox"
+                                        checked={
+                                          visitCycle === cycleKey &&
+                                          visitTags.includes(tag)
+                                        }
+                                        onChange={() =>
+                                          toggleVisitFilterTag(cycleKey, tag)
+                                        }
+                                      />
+                                      {tag}
+                                    </label>
+                                  ))}
+                                </div>
+                              </div>
+                              {isFilteredCycle && (
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  onClick={() => {
+                                    updateVisitFilter("", [], []);
+                                    setHeaderFilterCycle(null);
+                                  }}
+                                >
+                                  清除筛选
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                        </th>
+                      );
+                    })}
                   </tr>
                 ))}
               </thead>
               <tbody>
                 {pageRows.map((r) => (
                   <tr key={r.id}>
-                    {r.getVisibleCells().map((c) => (
-                      <td key={c.id}>
-                        {flexRender(c.column.columnDef.cell, c.getContext())}
-                      </td>
-                    ))}
+                    {r.getVisibleCells().map((c) => {
+                      const isVisitCol = c.column.id.startsWith("visit:");
+                      const isFilteredCycle =
+                        isVisitCol && visitCycle === c.column.id.slice(6);
+                      return (
+                        <td
+                          key={c.id}
+                          className={
+                            isVisitCol
+                              ? `visit-col${isFilteredCycle ? " visit-col-filtered" : ""}`
+                              : undefined
+                          }
+                        >
+                          {flexRender(c.column.columnDef.cell, c.getContext())}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -831,7 +1587,30 @@ export default function Students() {
           </div>
         )}
       </Panel>
-      {canVisit && visitStudent && <StudentActionModal key={visitStudent.id} student={visitStudent} action="visit" onClose={() => setVisitId(null)} />}
+      {canVisit && visitStudent && (
+        <StudentActionModal
+          key={`${visitStudent.id}:${visitTarget?.month || ""}`}
+          student={visitStudent}
+          action="visit"
+          initialVisitMonth={visitTarget?.month}
+          onClose={() => setVisitTarget(null)}
+        />
+      )}
+      {visitRecordStudent && visitRecordModal && (
+        <StudentRecordDrawer
+          student={visitRecordStudent}
+          target={visitRecordModal.target}
+          onClose={() => setVisitRecordModal(null)}
+          onOpenFeedback={() => setVisitRecordModal(null)}
+          onOpenLesson={() => setVisitRecordModal(null)}
+          onOpen={(nextTarget) =>
+            setVisitRecordModal({
+              studentId: visitRecordStudent.id,
+              target: nextTarget,
+            })
+          }
+        />
+      )}
       {canCancel && cancelTarget && (
         <StudentLessonDrawer
           lessonId={cancelTarget.lessonId ?? null}

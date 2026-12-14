@@ -492,7 +492,7 @@ describe("通知与全局待办事项核心规则（第一期）", () => {
     expect(doneManual.result).toBe("值班代回访完成");
   });
 
-  it("老师未到堂统一通知直属TM与学员负责教务并支持双方处理；非直属TM不可操作", () => {
+  it("老师未到堂通知仍优先推送直属TM与学员负责教务；全体TM均可协同待办与处理", () => {
     const state = createSeed();
     const opsA = state.accounts.find((a) => a.id === "u2")!; // Rita
     const opsB = state.accounts.find((a) => a.id === "u3")!; // Roma
@@ -532,10 +532,16 @@ describe("通知与全局待办事项核心规则（第一期）", () => {
       note: "已联系老师准备上课",
     };
 
-    // 非直属 TM 无权处理
+    // 通知仍只推送给直属 TM（不推给非直属 TM），但任意 TM 均可协同查看待办与处理
+    const otherTmNotifs = buildAdminNotifications(cur, {
+      roleId: otherTm.roleId,
+      accountId: otherTm.id,
+      can: (p) => canBusiness(cur, { accountId: otherTm.id, roleId: otherTm.roleId, name: otherTm.name }, p),
+    });
+    expect(otherTmNotifs.some((n) => n.id === `attendance:${lesson.id}:老师`)).toBe(false);
     expect(() =>
       assertCommandAccess(cur, { accountId: otherTm.id, roleId: otherTm.roleId, name: otherTm.name }, resolveTeacherCmd),
-    ).toThrow(/TM/);
+    ).not.toThrow();
 
     // 直属 TM 与学员教务均可收到「老师开课未进教室」通知，另一组无关联教务不收通知
     const tmNotifs = buildAdminNotifications(cur, {

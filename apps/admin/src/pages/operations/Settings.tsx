@@ -39,7 +39,9 @@ import {
   feedbackCategoryPath,
   feedbackCategoryDeletionError,
   scopeLabel,
+  isChannelScope,
   isOpsRole,
+  isSoaScope,
   isSystemRole,
   isTeacherAccount,
   permissionGroups,
@@ -257,7 +259,7 @@ export default function Settings() {
           name: "新角色",
           description: "",
           permissions: [],
-          scope: "本组",
+          scope: "本队",
         };
     openRole(copy.id);
     setDraftRole(copy);
@@ -267,6 +269,10 @@ export default function Settings() {
     let keys = checked
       ? [...new Set([...role.permissions, key])]
       : role.permissions.filter((p) => p !== key);
+    if (key === "schedule.teacher.view") {
+      setDraftRole({ ...role, permissions: keys });
+      return;
+    }
     const module = key.split(".")[0];
     if (
       checked &&
@@ -274,8 +280,17 @@ export default function Settings() {
       permissionGroups.flatMap((g) => g.keys).includes(`${module}.view`)
     )
       keys = [...new Set([...keys, `${module}.view`])];
-    if (!checked && key.endsWith(".view"))
-      keys = keys.filter((p) => !p.startsWith(module + "."));
+    if (!checked && key.endsWith(".view")) {
+      keys =
+        key === "schedule.view"
+          ? keys.filter(
+              (p) =>
+                p !== "schedule.view" &&
+                p !== "schedule.create" &&
+                p !== "schedule.export",
+            )
+          : keys.filter((p) => !p.startsWith(module + "."));
+    }
     setDraftRole({ ...role, permissions: keys });
   }
   const categoryDeleteError = categoryToDelete
@@ -483,7 +498,7 @@ export default function Settings() {
                       name: "",
                       phone: "",
                       roleId: "ops",
-                      scope: "本组",
+                      scope: "本队",
                       enabled: true,
                     });
                   }}
@@ -521,61 +536,74 @@ export default function Settings() {
                           !isTeacherAccount(a) &&
                           `${a.name} ${a.phone}`.includes(query),
                       )
-                      .map((a) => (
-                        <tr key={a.id}>
-                          <td>
-                            <strong>{a.name}</strong>
-                          </td>
-                          <td>
-                            {maskLoginIdentifier(a.phone)}
-                          </td>
-                          <td>
-                            {data.roles.find((r) => r.id === a.roleId)?.name}
-                          </td><td>
-                              {a.roleId === "tm"
-                                ? "直属老师及关联学员"
-                                : a.scope === "全部"
-                                  ? "全部数据"
-                                  : scopeLabel(data.catalog, a.scope)}
-                          </td><td>{a.roleId === "tm" ? "—" : (a.team || "—")}</td><td>{a.roleId === "tm" ? "—" : (a.group || "—")}</td>
-                          <td>
-                            {["ops", "tm"].includes(a.roleId) ? a.classInUid ? (
-                              a.classInAccount || a.classInUid
-                            ) : (
-                              <div className="row">
-                                <span className="muted">未关联</span>
-                                <Button size="xs" variant="ghost" disabled={!a.enabled} onClick={() => setClassInTargetId(a.id)}>关联</Button>
-                              </div>
-                            ) : "—"}
-                          </td>
-                          <td>
-                            {
-                              data.students.filter((s) => s.owner === a.name)
-                                .length
-                            }{" "}
-                            位
-                          </td>
-                          <td>
-                            <Badge tone={a.enabled ? "success" : "neutral"}>
-                              {a.enabled ? "启用" : "已停用"}
-                            </Badge>
-                          </td>
-                          <td>
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              disabled={businessMode() ? a.id === accountId : a.id === "u1"}
-                              onClick={() => {
-                                setAccount({ ...a });
-                                setHandover("");
-                              }}
-                            >
-                              编辑
-                            </Button>
-                            <Button size="xs" variant="ghost" onClick={() => setPasswordTarget(a)}>重置密码</Button>
-                          </td>
-                        </tr>
-                      ))}
+                      .map((a) => {
+                        const accRole = data.roles.find(
+                          (r) => r.id === a.roleId,
+                        );
+                        const isChannelAcc = isChannelScope(a, accRole);
+                        const isSoaAcc = isSoaScope(a, accRole);
+                        const noTeamGroup =
+                          a.roleId === "tm" || isChannelAcc || isSoaAcc;
+                        return (
+                          <tr key={a.id}>
+                            <td>
+                              <strong>{a.name}</strong>
+                            </td>
+                            <td>
+                              {maskLoginIdentifier(a.phone)}
+                            </td>
+                            <td>
+                              {accRole?.name}
+                            </td><td>
+                                {a.roleId === "tm"
+                                  ? "全部老师"
+                                  : isChannelAcc
+                                    ? `本渠道（${(a.channels ?? []).join("、") || "待分配"}）`
+                                    : isSoaAcc
+                                      ? `本SO（${a.so || "待分配"}）`
+                                      : a.scope === "全部"
+                                        ? "全部数据"
+                                        : scopeLabel(data.catalog, a.scope)}
+                            </td><td>{noTeamGroup ? "—" : (a.team || "—")}</td><td>{noTeamGroup ? "—" : (a.group || "—")}</td>
+                            <td>
+                              {isOpsRole(a.roleId) || a.roleId === "tm" ? a.classInUid ? (
+                                a.classInAccount || a.classInUid
+                              ) : (
+                                <div className="row">
+                                  <span className="muted">未关联</span>
+                                  <Button size="xs" variant="ghost" disabled={!a.enabled} onClick={() => setClassInTargetId(a.id)}>关联</Button>
+                                </div>
+                              ) : "—"}
+                            </td>
+                            <td>
+                              {
+                                data.students.filter((s) => s.owner === a.name)
+                                  .length
+                              }{" "}
+                              位
+                            </td>
+                            <td>
+                              <Badge tone={a.enabled ? "success" : "neutral"}>
+                                {a.enabled ? "启用" : "已停用"}
+                              </Badge>
+                            </td>
+                            <td>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                disabled={businessMode() ? a.id === accountId : a.id === "u1"}
+                                onClick={() => {
+                                  setAccount({ ...a });
+                                  setHandover("");
+                                }}
+                              >
+                                编辑
+                              </Button>
+                              <Button size="xs" variant="ghost" onClick={() => setPasswordTarget(a)}>重置密码</Button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
@@ -1338,6 +1366,16 @@ export default function Settings() {
                 (!savedAccount && !!passwordError(initialPassword, confirmPassword)) ||
                 !account?.name.trim() ||
                 !account.phone.trim() ||
+                (isChannelScope(
+                  account,
+                  data.roles.find((r) => r.id === account.roleId),
+                ) &&
+                  !(account.channels?.length)) ||
+                (isSoaScope(
+                  account,
+                  data.roles.find((r) => r.id === account.roleId),
+                ) &&
+                  !account.so?.trim()) ||
                 (!account.enabled &&
                   (data.students.some((s) => s.ownerAccountId === account.id) ||
                     data.feedback.some(
@@ -1392,15 +1430,51 @@ export default function Settings() {
             <Field label="角色">
               <Select
                 value={account.roleId}
-                onValueChange={(value) =>
-                  setAccount({
-                    ...account,
-                    roleId: value,
-                    ...(value === "tm"
-                      ? { team: undefined, group: undefined, scope: "直属老师" }
-                      : { scope: value === "admin" ? "全部" : "本组" }),
-                  })
-                }
+                onValueChange={(value) => {
+                  const nextRole = data.roles.find((r) => r.id === value);
+                  if (value === "tm") {
+                    setAccount({
+                      ...account,
+                      roleId: value,
+                      team: undefined,
+                      group: undefined,
+                      channels: undefined,
+                      so: undefined,
+                      scope: "全部",
+                    });
+                  } else if (isChannelScope({ roleId: value, scope: "" }, nextRole)) {
+                    setAccount({
+                      ...account,
+                      roleId: value,
+                      team: undefined,
+                      group: undefined,
+                      so: undefined,
+                      scope: "本渠道",
+                      channels: account.channels ?? [],
+                    });
+                  } else if (isSoaScope({ roleId: value, scope: "" }, nextRole)) {
+                    setAccount({
+                      ...account,
+                      roleId: value,
+                      team: undefined,
+                      group: undefined,
+                      channels: undefined,
+                      scope: "本SO",
+                      so: account.so ?? "",
+                    });
+                  } else {
+                    setAccount({
+                      ...account,
+                      roleId: value,
+                      channels: undefined,
+                      so: undefined,
+                      scope:
+                        value === "admin" || nextRole?.scope === "全部"
+                          ? "全部"
+                          : "本队",
+                    });
+                  }
+                }}
               >
                 {data.roles
                   .filter((r) => r.id !== "teacher")
@@ -1413,8 +1487,80 @@ export default function Settings() {
             </Field>
             {account.roleId === "tm" ? (
               <div className="notice">
-                TM 按直属管辖老师划分，不区分业务队/组，默认仅查看直属老师及其关联学员与反馈。
+                TM 不区分队伍和组别，可查看全部老师及其关联业务；消息提醒仍优先推送给老师档案中指定的负责 TM。
               </div>
+            ) : isChannelScope(
+                account,
+                data.roles.find((r) => r.id === account.roleId),
+              ) ? (
+              <>
+                <Field label="所属渠道（可多选）" required>
+                  <div className="settings-partner-options">
+                    {data.catalog
+                      .filter(
+                        (c) =>
+                          c.type === "渠道" &&
+                          (c.enabled || (account.channels ?? []).includes(c.name)),
+                      )
+                      .map((c) => {
+                        const checked = (account.channels ?? []).includes(c.name);
+                        return (
+                          <label key={c.id} className="select-row">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={!c.enabled && !checked}
+                              onChange={(e) => {
+                                const current = account.channels ?? [];
+                                const nextChannels = e.target.checked
+                                  ? [...new Set([...current, c.name])]
+                                  : current.filter((item) => item !== c.name);
+                                setAccount({
+                                  ...account,
+                                  channels: nextChannels,
+                                });
+                              }}
+                            />
+                            {c.name}
+                            {!c.enabled && "（已停用）"}
+                          </label>
+                        );
+                      })}
+                  </div>
+                </Field>
+                <div className="notice">
+                  渠道方账号仅查看所选渠道下的学员与关联老师信息（默认只读）。
+                </div>
+              </>
+            ) : isSoaScope(
+                account,
+                data.roles.find((r) => r.id === account.roleId),
+              ) ? (
+              <>
+                <Field label="所属 SO" required>
+                  <Select
+                    aria-label="所属 SO"
+                    value={account.so || ""}
+                    onValueChange={(so) => setAccount({ ...account, so })}
+                  >
+                    <option value="">请选择所属 SO</option>
+                    {data.catalog
+                      .filter(
+                        (c) =>
+                          c.type === "SO" && (c.enabled || c.name === account.so),
+                      )
+                      .map((c) => (
+                        <option key={c.id} value={c.name} disabled={!c.enabled}>
+                          {c.name}
+                          {!c.enabled && "（已停用）"}
+                        </option>
+                      ))}
+                  </Select>
+                </Field>
+                <div className="notice">
+                  SOA 账号仅查看所属 SO 名下老师的资料、按老师排课、上课记录、反馈与薪资（默认只读）。
+                </div>
+              </>
             ) : (
               <>
                 <Field label="所属队伍" hint={!hasAvailableTeams ? "暂无可选队伍，请先在基础资料的「队伍与组别」中新增或启用。" : undefined}><Select disabled={!hasAvailableTeams} value={account.team || ""} onValueChange={team => setAccount({...account, team, group:""})}>
@@ -1431,7 +1577,7 @@ export default function Settings() {
                       setAccount({ ...account, scope: value })
                     }
                   >
-                    {(account.roleId === "admin" ? ["全部"] : ["全部", "本组", "本队"]).map(s =>
+                    {(account.roleId === "admin" ? ["全部"] : ["全部", "本队", "本组"]).map(s =>
                       <option key={s} value={s}>{s}</option>)}
                   </Select>
                 </Field>

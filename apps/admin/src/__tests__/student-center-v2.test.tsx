@@ -93,6 +93,9 @@ describe("学员中心确认方案", () => {
       "渠道",
       "项目",
       "买单日期",
+      "8月",
+      "9月",
+      "10月",
       "操作",
     ]);
     expect(
@@ -111,9 +114,12 @@ describe("学员中心确认方案", () => {
         .map((cell) => cell.textContent?.trim())
         .filter(Boolean),
     ).toEqual([
-      ...headers.slice(0, -1),
+      ...headers.slice(0, -4),
       "周上课频次",
       "是否续课",
+      "8月",
+      "9月",
+      "10月",
       "操作",
     ]);
   });
@@ -260,7 +266,7 @@ describe("学员列表快捷操作", () => {
     expect(form.getByText("学员姓名：Jayden")).toBeTruthy();
     await testAct(async () => { fireEvent.click(form.getByRole("combobox", {name: /星级评价/})); });
     await testAct(async () => { fireEvent.click(screen.getByRole("option", {name: "4 星"})); });
-    await testAct(async () => { fireEvent.change(form.getByRole("textbox"), {target: {value: "家长反馈课程进度合适"}}); });
+    await testAct(async () => { fireEvent.change(form.getByRole("textbox", {name: /回访内容/}), {target: {value: "家长反馈课程进度合适"}}); });
     await testAct(async () => { fireEvent.click(form.getByRole("button", {name: "确认保存"})); });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     const state = demoRepository.read();

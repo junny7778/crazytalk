@@ -1,6 +1,7 @@
 import {
   buildAdminNotifications,
   formatBeijingDateTime,
+  isExternalScope,
   isTeacherAccount,
   operationsNow,
 } from "@crazytalk/shared";
@@ -65,12 +66,16 @@ const Teachers = lazy(() => import("./pages/operations/Teachers"));
 const Payroll = lazy(() => import("./pages/operations/HalfMonthPayroll"));
 const SettingsPage = lazy(() => import("./pages/operations/Settings"));
 const TeacherApp = lazy(() => import("../../teacher/src/App"));
-const nav: {
+type NavItem = {
   path: string;
   label: string;
   icon: typeof LayoutDashboard;
   permission?: string;
-}[] = [
+  permissions?: string[];
+  hideForExternal?: boolean;
+};
+
+const nav: NavItem[] = [
   {
     path: "/",
     label: "数据看板",
@@ -93,7 +98,7 @@ const nav: {
     path: "/schedule",
     label: "排课管理",
     icon: CalendarDays,
-    permission: "schedule.view",
+    permissions: ["schedule.view", "schedule.teacher.view"],
   },
   {
     path: "/lessons",
@@ -105,6 +110,7 @@ const nav: {
     path: "/todos",
     label: "待办事项",
     icon: ListTodo,
+    hideForExternal: true,
   },
   {
     path: "/feedback",
@@ -114,6 +120,18 @@ const nav: {
   },
   { path: "/payroll", label: "薪资", icon: Wallet, permission: "payroll.view" },
 ];
+
+function isNavAllowed(
+  item: NavItem,
+  hasPerm: (permission: string) => boolean,
+  isExternal: boolean,
+): boolean {
+  if (item.hideForExternal && isExternal) return false;
+  if (item.permissions?.length) {
+    return item.permissions.some(hasPerm);
+  }
+  return !item.permission || hasPerm(item.permission);
+}
 function Loading() {
   return (
     <div className="stack">
@@ -251,7 +269,14 @@ export default function App() {
     "classin.view",
     "audit.view",
   ].some(can);
-  const first = nav.find((n) => !n.permission || can(n.permission))?.path || "/todos";
+  const currentAccount = data.accounts.find((a) => a.id === accountId);
+  const currentRole = data.roles.find((r) => r.id === roleId);
+  const externalRole = isExternalScope(
+    currentAccount ?? { roleId, scope: currentRole?.scope ?? "" },
+    currentRole,
+  );
+  const first =
+    nav.find((n) => isNavAllowed(n, can, externalRole))?.path || "/";
   const searchKeyword = search.trim().toLowerCase();
   const searchStudent =
     searchKeyword && can("student.view")
@@ -305,7 +330,7 @@ export default function App() {
           </NavLink>
           <nav>
             {nav
-              .filter((n) => !n.permission || can(n.permission))
+              .filter((n) => isNavAllowed(n, can, externalRole))
               .map((n) => (
                 <NavLink
                   key={n.path}
@@ -402,7 +427,7 @@ export default function App() {
             </>
           )}
           <div className="topbar-actions">
-            {!isSettings && (
+            {!isSettings && !externalRole && (
               <button
                 className="icon-button topbar-icon notification-button"
                 aria-label="通知"
@@ -453,9 +478,18 @@ export default function App() {
                       onClick={() => {
                         setRole(r.id);
                         setUserMenu(false);
+                        const targetExternal = isExternalScope(
+                          { roleId: r.id, scope: r.scope },
+                          r,
+                        );
                         navigate(
-                          nav.find((n) => !n.permission || r.permissions.includes(n.permission))
-                            ?.path || "/",
+                          nav.find((n) =>
+                            isNavAllowed(
+                              n,
+                              (perm) => r.id === "admin" || r.permissions.includes(perm),
+                              targetExternal,
+                            ),
+                          )?.path || "/",
                         );
                       }}
                     >
@@ -466,7 +500,9 @@ export default function App() {
                   <small>切换团队账号</small>
                   {data.accounts.filter(a => a.enabled && !isTeacherAccount(a)).map(a => <button key={a.id} onClick={() => {
                     setRole(a.roleId, false, a.id); setUserMenu(false);
-                    navigate(nav.find(n => !n.permission || data.roles.find(r => r.id === a.roleId)?.permissions.includes(n.permission))?.path || "/");
+                    const targetRole = data.roles.find(r => r.id === a.roleId);
+                    const targetExternal = isExternalScope(a, targetRole);
+                    navigate(nav.find(n => isNavAllowed(n, perm => a.roleId === "admin" || Boolean(targetRole?.permissions.includes(perm)), targetExternal))?.path || "/");
                   }}>{a.name} · {a.scope}</button>)}
                   <hr />
                   <button
@@ -524,7 +560,19 @@ export default function App() {
                   )
                 }
               />
-              <Route path="/todos" element={<Todos />} />
+              <Route
+                path="/todos"
+                element={
+                  externalRole ? (
+                    <EmptyState
+                      title="这个页面不在你的工作权限内"
+                      description="可以返回你有权限的页面，或请管理员调整角色。"
+                    />
+                  ) : (
+                    <Todos />
+                  )
+                }
+              />
               <Route
                 path="/students"
                 element={guard("student.view", <Students />)}
@@ -535,7 +583,13 @@ export default function App() {
               />
               <Route
                 path="/schedule"
-                element={guard("schedule.view", <Schedule />)}
+                element={
+                  can("schedule.view") || can("schedule.teacher.view") ? (
+                    <Schedule />
+                  ) : (
+                    guard("schedule.view", <Schedule />)
+                  )
+                }
               />
               <Route
                 path="/lessons"

@@ -247,7 +247,11 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
     });
     expect(form.getByText("最多添加 3 张截图")).toBeTruthy();
 
-    // 6. 选 5 星并填写内容保存
+    // 6. 勾选回访标签「首周」、选 5 星并填写内容保存
+    const tagGroup = form.getByRole("group", { name: "回访标签" });
+    await testAct(async () => {
+      fireEvent.click(within(tagGroup).getByRole("checkbox", { name: "首周" }));
+    });
     await testAct(async () => {
       fireEvent.click(form.getByRole("combobox", { name: /星级评价/ }));
     });
@@ -264,13 +268,14 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
       expect(screen.queryByRole("dialog", { name: "记录回访" })).toBeNull(),
     );
 
-    // 7. 服务记录列表中可直接看到这 3 张截图、标题行展示节点与星级标签、正文为纯净文本
+    // 7. 服务记录列表中可直接看到这 3 张截图、标题行展示月份与标签及星级、正文为纯净文本
     expect(screen.getByRole("button", { name: "查看截图 粘贴截图.png" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "查看截图 拖拽图.png" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "查看截图 选择图.jpg" })).toBeTruthy();
 
     const visitArticle = screen.getByText("三张截图回访测试", { exact: true }).closest("article")!;
-    expect(within(visitArticle).getByText("首三节")).toBeTruthy();
+    expect(within(visitArticle).getByText("2026-10")).toBeTruthy();
+    expect(within(visitArticle).getByText("首周")).toBeTruthy();
     expect(within(visitArticle).getByText("5 星")).toBeTruthy();
     await testAct(async () => {
       fireEvent.click(within(visitArticle).getByRole("button", { name: "查看详情" }));

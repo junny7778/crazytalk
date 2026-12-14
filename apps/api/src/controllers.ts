@@ -77,9 +77,11 @@ import {
   canBusiness,
   type BusinessIdentity,
 } from "../../../packages/shared/src/access";
-import { studentInScope, tmStudentIds } from "../../../packages/shared/src/organization";
+import { resolveAccountVisibility, studentInScope } from "../../../packages/shared/src/organization";
+import { isSoaScope } from "../../../packages/shared/src/model";
 import { transition } from "../../../packages/shared/src/domain";
-import { configureBusinessClock, isTeacherAccount, type DemoState } from "../../../packages/shared/src/model";
+import { configureBusinessClock, isTeacherAccount, visitScreenshots, type DemoState } from "../../../packages/shared/src/model";
+import { visitEventTags } from "../../../packages/shared/src/studentVisits";
 import {
   CLASSIN_NETWORK_ABNORMAL_THRESHOLD,
   calcThreeTierPercentages,
@@ -176,26 +178,21 @@ function visibleEventsForIdentity(
     return state.events.filter((e) => e.teacherId === identity.teacherId);
   }
   if (account.roleId === "tm") {
-    const managedTeacherIds = new Set(
-      state.teachers
-        .filter((t) => t.tmAccountId === account.id)
-        .map((t) => t.id),
-    );
-    const visibleStudentIds = tmStudentIds(state, account.id);
+    return canAudit
+      ? state.events
+      : state.events.filter((e) => Boolean(e.teacherId || e.studentId));
+  }
+  const role = state.roles.find((r) => r.id === account.roleId);
+  if (isSoaScope(account, role)) {
+    const { teacherIds } = resolveAccountVisibility(state, account);
     return state.events.filter(
-      (e) =>
-        (e.teacherId && managedTeacherIds.has(e.teacherId)) ||
-        (e.studentId && visibleStudentIds.has(e.studentId)),
+      (e) => Boolean(e.teacherId && teacherIds.has(e.teacherId)),
     );
   }
   if (account.scope === "全部") {
     return canAudit ? state.events : state.events.filter((e) => !!e.studentId);
   }
-  const studentIds = new Set(
-    state.students
-      .filter((s) => studentInScope(state, s, account.scope, account))
-      .map((s) => s.id),
-  );
+  const { studentIds } = resolveAccountVisibility(state, account);
   return state.events.filter((item) =>
     item.studentId ? studentIds.has(item.studentId) : canAudit,
   );
@@ -564,8 +561,6 @@ export class BusinessController {
         throw new ForbiddenException("无管理老师端账号权限");
       const teacher = before.teachers.find((item) => item.id === teacherId);
       if (!teacher) throw new BadRequestException("老师不存在");
-      if (identity.roleId === "tm" && teacher.tmAccountId !== identity.accountId)
-        throw new ForbiddenException("只能操作本人负责的老师");
       if (teacher.status === "已离职")
         throw new BadRequestException("老师已离职，无法重置密码");
       const dbAccount = await tx.account.findFirst({ where: { teacherId } });
@@ -768,6 +763,67 @@ export class BusinessController {
       total: filtered.length,
       items: filtered.slice(skip, skip + pageSize),
     };
+  }
+  @Post("students/visits/export") async exportStudentVisits(
+    @Req() req: IncomingMessage,
+    @Body() input: unknown,
+  ) {
+    const identity = await requireIdentity(req, true);
+    const parsed = z
+      .object({
+        studentIds: z.array(z.string().min(1)).max(20000),
+      })
+      .safeParse(input);
+    if (!parsed.success) {
+      throw new BadRequestException("请提供有效的学员列表");
+    }
+    const snapshot = await readAuthoritativeSnapshot();
+    const state = snapshot.state;
+    if (
+      identity.teacherId ||
+      !canBusiness(state, identity, "student.export") ||
+      !canBusiness(state, identity, "student.view")
+    ) {
+      throw new ForbiddenException("没有导出学员回访明细的权限");
+    }
+    const seen = new Set<string>();
+    const items: {
+      id: string;
+      studentId: string;
+      date: string;
+      recordedAt: string;
+      stage: string;
+      month: string;
+      tags: string[];
+      stars: number | null;
+      content: string;
+      operator: string;
+      screenshotCount: number;
+    }[] = [];
+    for (const sid of parsed.data.studentIds) {
+      if (seen.has(sid)) continue;
+      seen.add(sid);
+      if (!canViewStudent(state, identity, sid)) continue;
+      const events = getSnapshotEventsByStudent(snapshot, sid);
+      for (const ev of events) {
+        if (ev.type !== "回访") continue;
+        const stage = ev.visit?.stage || "";
+        items.push({
+          id: ev.id,
+          studentId: ev.studentId,
+          date: ev.date,
+          recordedAt: ev.recordedAt || "",
+          stage,
+          month: ev.visit?.month || ev.date.slice(0, 7),
+          tags: visitEventTags(ev),
+          stars: ev.visit?.stars ?? null,
+          content: ev.visit?.text || ev.content,
+          operator: ev.operator || "",
+          screenshotCount: visitScreenshots(ev.visit).length,
+        });
+      }
+    }
+    return { items };
   }
   @Get("lessons/:id/network-reports") async lessonNetworkReports(
     @Req() req: IncomingMessage,

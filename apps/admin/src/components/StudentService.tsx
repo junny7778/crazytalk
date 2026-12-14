@@ -157,9 +157,17 @@ export default function StudentService({
                           {item.title}
                         </Badge>
                       )}
-                    {item.type === "回访" && item.visitStage && (
-                      <Badge tone="neutral">{item.visitStage}</Badge>
+                    {item.type === "回访" && (item.visitMonth || item.visitStage) && (
+                      <Badge tone="neutral">
+                        {item.visitMonth || item.visitStage}
+                      </Badge>
                     )}
+                    {item.type === "回访" &&
+                      item.visitTags?.map((tag) => (
+                        <Badge key={tag} tone="info">
+                          {tag}
+                        </Badge>
+                      ))}
                     {item.type === "回访" && item.visitStars !== undefined && (
                       <Badge
                         tone={

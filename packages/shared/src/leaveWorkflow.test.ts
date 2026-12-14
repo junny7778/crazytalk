@@ -516,7 +516,7 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
     expect(afterEmptyWindow.tasks).toHaveLength(0);
   });
 
-  it("Permission boundaries: TM scoped to own teachers, Ops denied leave.review", () => {
+  it("Permission boundaries: TM can collaborate across teachers, Ops denied leave.review", () => {
     const data = createSeed();
     const tmAccount = data.accounts.find((a) => a.id === "u4")!;
     const opsAccount = data.accounts.find((a) => a.id === "u2")!;
@@ -569,7 +569,7 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
         id: "perm-lv-other",
         approve: true,
       }),
-    ).toThrow("本人负责的老师");
+    ).not.toThrow();
 
     expect(() =>
       assertCommandAccess(data, tmIdentity, {
@@ -577,10 +577,10 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
         teacherId: unassignedTeacher.id,
         start: "2026-12-02",
         end: "2026-12-02",
-        reason: "跨范围登记",
+        reason: "协同登记",
         cancelLessons: false,
       }),
-    ).toThrow("本人负责的老师");
+    ).not.toThrow();
 
     expect(() =>
       assertCommandAccess(data, opsIdentity, {

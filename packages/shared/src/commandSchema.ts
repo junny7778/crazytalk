@@ -231,6 +231,8 @@ export const commandSchema = z.discriminatedUnion("type", [
     satisfaction: text.optional(),
     stars: number.int().min(1).max(5).optional(),
     stage: text.optional(),
+    month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "请选择有效月份").optional(),
+    tags: z.array(text).max(8).optional(),
     evidence: text.optional(),
     screenshots: feedbackScreenshotsSchema.optional(),
   }),

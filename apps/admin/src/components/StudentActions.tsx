@@ -22,6 +22,9 @@ import {
   schedulingNow,
   availabilitySummary,
   isAvailable,
+  currentVisitMonth,
+  VISIT_TAGS,
+  type VisitTag,
 } from "@crazytalk/shared";
 import {
   Select,
@@ -58,12 +61,14 @@ export function StudentActionModal({
   onClose,
   initialLessonId,
   initialFeedbackId,
+  initialVisitMonth,
 }: {
   student: Student;
   action: StudentAction | null;
   onClose: () => void;
   initialLessonId?: string;
   initialFeedbackId?: string;
+  initialVisitMonth?: string;
   onFeedback?: (feedbackId?: string) => void;
 }) {
   const { data, act, can } = useDemo();
@@ -84,7 +89,8 @@ export function StudentActionModal({
   const sharedMembers = linkedAccount?.studentIds.filter(id => id !== student.id) ?? [];
   const isCredit = action === "credit" || action === "compensate";
   const [stars, setStars] = useState(0);
-  const [visitStage, setVisitStage] = useState("首三节");
+  const [visitMonth, setVisitMonth] = useState(initialVisitMonth || currentVisitMonth());
+  const [visitTags, setVisitTags] = useState<VisitTag[]>([]);
   const [visitScreenshots, setVisitScreenshots] = useState<FeedbackScreenshot[]>([]);
   const [visitUploading, setVisitUploading] = useState(false);
   const [visitScreenshotError, setVisitScreenshotError] = useState("");
@@ -136,7 +142,9 @@ export function StudentActionModal({
     setVisitScreenshots([]);
     setVisitUploading(false);
     setVisitScreenshotError("");
-    setVisitStage("首三节");
+    const resolvedVisitMonth = initialVisitMonth || currentVisitMonth();
+    setVisitMonth(resolvedVisitMonth);
+    setVisitTags([]);
     setUnits(action === "compensate" ? 1 : 72);
     setAmount("");
     setOccurredAt("");
@@ -174,7 +182,8 @@ export function StudentActionModal({
     setTeacher(nextTeacher);
     initialValues.current = JSON.stringify({
       stars: 0,
-      visitStage: "首三节",
+      visitMonth: resolvedVisitMonth,
+      visitTags: [],
       visitScreenshots: [],
       units: action === "compensate" ? 1 : 72,
       kind: nextKind,
@@ -189,7 +198,7 @@ export function StudentActionModal({
       ack: false,
     });
     setConfirmDiscard(false);
-  }, [action, student.id, initialLessonId, initialFeedbackId]);
+  }, [action, student.id, initialLessonId, initialFeedbackId, initialVisitMonth]);
   useEffect(() => {
     setAck(false);
   }, [teacherId, date, time, lessonId]);
@@ -239,7 +248,8 @@ export function StudentActionModal({
       visitUploading ||
       JSON.stringify({
         stars,
-        visitStage,
+        visitMonth,
+        visitTags,
         visitScreenshots,
         units,
         kind,
@@ -342,7 +352,8 @@ export function StudentActionModal({
             studentId: student.id,
             content: note,
             stars,
-            stage: visitStage,
+            month: visitMonth,
+            ...(visitTags.length ? { tags: visitTags } : {}),
             ...(visitScreenshots.length
               ? {
                   evidence: visitScreenshots[0].dataUrl,
@@ -731,12 +742,15 @@ export function StudentActionModal({
         {action === "visit" && (
           <>
             <div className="form-grid">
-              <Field label="回访节点">
-                <Select value={visitStage} onValueChange={setVisitStage}>
-                  {["首三节", "首月", "月度跟进", "换师后三节", "续费跟进"].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </Select>
+              <Field label="回访月份" required>
+                <DatePicker
+                  placeholder="选择回访月份"
+                  mode="month"
+                  value={visitMonth}
+                  onValueChange={(nextValue) =>
+                    setVisitMonth(nextValue || currentVisitMonth())
+                  }
+                />
               </Field>
               <Field
                 label="星级评价"
@@ -753,6 +767,35 @@ export function StudentActionModal({
                 </Select>
               </Field>
             </div>
+            <Field label="回访标签" hint="按需勾选本次回访对应的节点标签（可多选）">
+              <div className="visit-tag-grid" role="group" aria-label="回访标签">
+                {VISIT_TAGS.map((tag) => {
+                  const checked = visitTags.includes(tag);
+                  return (
+                    <label
+                      key={tag}
+                      className={`select-row visit-tag-option${checked ? " is-checked" : ""}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setVisitTags((prev) =>
+                            prev.includes(tag)
+                              ? prev.filter((item) => item !== tag)
+                              : VISIT_TAGS.filter(
+                                  (candidate) =>
+                                    candidate === tag || prev.includes(candidate),
+                                ),
+                          )
+                        }
+                      />
+                      {tag}
+                    </label>
+                  );
+                })}
+              </div>
+            </Field>
             <Field
               label="反馈截图"
               required={visitScreenshotRequired}

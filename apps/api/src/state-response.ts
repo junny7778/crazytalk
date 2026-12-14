@@ -7,8 +7,8 @@ import {
   type BusinessIdentity,
 } from "../../../packages/shared/src/access";
 import { buildAdminTodos } from "../../../packages/shared/src/adminWork";
-import { studentInScope } from "../../../packages/shared/src/organization";
-import type { DemoState } from "../../../packages/shared/src/model";
+import { resolveAccountVisibility } from "../../../packages/shared/src/organization";
+import { isExternalScope, type DemoState } from "../../../packages/shared/src/model";
 import {
   mergeCollectionDeltas,
   type CollectionDelta,
@@ -70,6 +70,8 @@ export function computeScopeHash(
     scope: account?.scope ?? "",
     team: account?.team ?? "",
     group: account?.group ?? "",
+    channels: [...(account?.channels ?? [])].sort(),
+    so: account?.so ?? "",
     enabled: account?.enabled ?? false,
     permissions: role?.permissions ?? [],
   });
@@ -218,9 +220,13 @@ export function tryBuildScopedDelta(
   const mergedSettingsPatch: Record<string, unknown> = {};
   const byKey = new Map<StateCollectionKey, CollectionDelta[]>();
 
+  const isExternal =
+    Boolean(identity.teacherId) ||
+    isExternalScope(account, state.roles.find((r) => r.id === identity.roleId));
+
   for (const entry of entries) {
     for (const [k, v] of Object.entries(entry.settingsPatch)) {
-      if (identity.teacherId && ["notificationAcks", "adminTodos"].includes(k)) {
+      if (isExternal && ["notificationAcks", "adminTodos"].includes(k)) {
         continue;
       }
       if (
@@ -268,53 +274,72 @@ export function tryBuildScopedDelta(
     }
   } else {
     const teacherId = identity.teacherId;
-    const teacherStudentIds = teacherId
-      ? new Set(
-          state.lessons
-            .filter((l) => l.teacherId === teacherId)
-            .map((l) => l.studentId),
-        )
-      : undefined;
-    const studentIds = new Set(
-      state.students
-        .filter((s) =>
-          teacherId
-            ? s.teacherId === teacherId || teacherStudentIds!.has(s.id)
-            : studentInScope(state, s, account.scope, account),
-        )
-        .map((s) => s.id),
-    );
-    const teacherIds = new Set(
-      state.teachers
-        .filter((t) =>
-          teacherId
-            ? t.id === teacherId
-            : identity.roleId !== "tm" || t.tmAccountId === account.id,
-        )
-        .map((t) => t.id),
-    );
+    const vis = resolveAccountVisibility(state, account, teacherId);
+    const { studentIds, teacherIds } = vis;
     const lessonIds = new Set(
       state.lessons
-        .filter((l) => studentIds.has(l.studentId) && teacherIds.has(l.teacherId))
+        .filter(
+          (l) =>
+            studentIds.has(l.studentId) &&
+            (!vis.restrictLessonsByTeacher || teacherIds.has(l.teacherId)),
+        )
         .map((l) => l.id),
     );
+    const visibleChannelIds = vis.isChannel
+      ? new Set(
+          state.catalog
+            .filter(
+              (c) => c.type === "渠道" && vis.allowedChannels.has(c.name),
+            )
+            .map((c) => c.id),
+        )
+      : null;
+    const visibleChannelProjects = vis.isChannel
+      ? new Set(
+          state.students
+            .filter((s) => studentIds.has(s.id))
+            .map((s) => s.project)
+            .filter(Boolean),
+        )
+      : null;
     const canAudit = canBusiness(state, identity, "audit.view");
     const canViewLeaveReason =
       Boolean(teacherId) ||
       canBusiness(state, identity, "teacher.view") ||
-      canBusiness(state, identity, "schedule.view");
+      canBusiness(state, identity, "schedule.view") ||
+      canBusiness(state, identity, "schedule.teacher.view");
 
     const filterRow = (ck: StateCollectionKey, raw: unknown): unknown | null => {
       const row = raw as Record<string, unknown>;
       switch (ck) {
+        case "catalog": {
+          const type = String(row.type ?? "");
+          const name = String(row.name ?? "");
+          if (vis.isSoa) {
+            return type !== "SO" || name === vis.targetSo ? raw : null;
+          }
+          if (vis.isChannel) {
+            if (type === "渠道") return vis.allowedChannels.has(name) ? raw : null;
+            if (type === "项目") {
+              const chIds = Array.isArray(row.channelIds)
+                ? (row.channelIds as string[])
+                : [];
+              return chIds.some((id) => visibleChannelIds!.has(id)) ||
+                visibleChannelProjects!.has(name)
+                ? raw
+                : null;
+            }
+          }
+          return raw;
+        }
         case "feedback": {
           if (
             !studentIds.has(String(row.studentId)) ||
             (teacherId &&
               (Boolean(row.autoArchived) ||
                 (row.status !== "已完成" && row.tmResult !== "处理成功"))) ||
-            (!teacherIds.has(String(row.teacherId)) &&
-              !(!teacherId && identity.roleId !== "tm" && !row.teacherId))
+            (vis.restrictFeedbackByTeacher &&
+              (!row.teacherId || !teacherIds.has(String(row.teacherId))))
           ) {
             return null;
           }
@@ -337,9 +362,11 @@ export function tryBuildScopedDelta(
           return (
             teacherId
               ? row.teacherId === teacherId
-              : row.studentId
-                ? studentIds.has(String(row.studentId))
-                : canAudit
+              : vis.isSoa
+                ? Boolean(row.teacherId && teacherIds.has(String(row.teacherId)))
+                : row.studentId
+                  ? studentIds.has(String(row.studentId))
+                  : canAudit
           )
             ? raw
             : null;
@@ -383,7 +410,11 @@ export function tryBuildScopedDelta(
         }
         case "studentFeedbacks":
           return (
-            teacherId ? row.teacherId === teacherId : studentIds.has(String(row.studentId))
+            teacherId
+              ? row.teacherId === teacherId
+              : vis.isSoa
+                ? teacherIds.has(String(row.teacherId))
+                : studentIds.has(String(row.studentId))
           )
             ? raw
             : null;
@@ -417,7 +448,7 @@ export function tryBuildScopedDelta(
     }
   }
 
-  if (!identity.teacherId) {
+  if (!isExternal) {
     const todoAffectingKeys: StateCollectionKey[] = [
       "tasks",
       "teacherCheckIns",

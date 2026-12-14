@@ -12,6 +12,7 @@ import {
   migrateProjectChannels,
   migrateTmTeacherAccountPermission,
   migratePayrollExportPermissions,
+  migrateRolesAndScopesV1,
 } from "./organization";
 import { finalizeDemoLessonHistory } from "./rosterActivity";
 import { withDemoSchedulingSamples } from "./demoSchedulingSamples";
@@ -36,6 +37,7 @@ import { migrateDemoLessonConflicts, transition } from "./domain";
 import { migrateStudentIds, resolveStudentCommand, resolveStudentId } from "./studentIds";
 import { countFeedbackWords } from "./studentFeedback";
 import { migrateStudentLevels } from "./studentSurvey";
+import { migrateStudentVisitSummaries } from "./studentVisits";
 const storageKey = "crazytalk-demo-standard-v1";
 export const STUDENT_ID_BACKUP_KEY = `${storageKey}:before-student-id-v2`;
 const storedFeedbackPresenceSchema = z.object({
@@ -166,6 +168,7 @@ function read(): DemoState {
           upgraded ||= teamsUpdated;
           upgraded = migrateTmTeacherAccountPermission(memory) || upgraded;
           upgraded = migratePayrollExportPermissions(memory) || upgraded;
+          upgraded = migrateRolesAndScopesV1(memory) || upgraded;
           const teacherTeamsUpdated = migrateTeacherTeams(memory);
           upgraded ||= teacherTeamsUpdated;
           const conflictsCleaned = migrateDemoLessonConflicts(memory);
@@ -177,6 +180,7 @@ function read(): DemoState {
           upgraded = migrateProjectChannels(memory) || upgraded;
           upgraded = migrateStudentOwners(memory) || upgraded;
           upgraded = migrateStudentLevels(memory) || upgraded;
+          upgraded = migrateStudentVisitSummaries(memory) || upgraded;
           const noticeRecoveryKey = `${storageKey}:nancy-sync-notice-2026-11-05`;
           const noticeRestored = !localStorage.getItem(noticeRecoveryKey) && restoreLessonSyncNotice(memory);
           upgraded ||= noticeRestored;
@@ -524,6 +528,9 @@ export const demoRepository = {
       changed = true;
     }
     if (migratePayrollExportPermissions(current)) {
+      changed = true;
+    }
+    if (migrateRolesAndScopesV1(current)) {
       changed = true;
     }
     if (changed) save(current);

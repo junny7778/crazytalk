@@ -122,4 +122,29 @@ describe("Tooltip", () => {
     fireEvent.mouseLeave(tooltip);
     await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
   });
+
+  it("closeOnClick 为 true 时，点击触发元素立即关闭气泡并正常触发内部点击事件", async () => {
+    const onBtnClick = vi.fn();
+    render(
+      <Tooltip
+        title="9月回访"
+        content="点击查看回访详情"
+        closeOnClick
+        openDelay={0}
+        closeDelay={100}
+      >
+        <button type="button" onClick={onBtnClick}>
+          4星（首周）
+        </button>
+      </Tooltip>,
+    );
+
+    const btn = screen.getByRole("button", { name: "4星（首周）" });
+    fireEvent.mouseEnter(btn);
+    expect(await screen.findByRole("tooltip")).toBeTruthy();
+
+    fireEvent.click(btn);
+    expect(onBtnClick).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
 });

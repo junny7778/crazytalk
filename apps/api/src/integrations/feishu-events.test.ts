@@ -305,7 +305,10 @@ describe("detectFeishuNotificationEvents 全量 1~8 + 9-A + 9-B 事件识别", (
         "refund_stop",
       ]),
     );
-    expect(types.has("availability_conflict")).toBe(false);
+    expect(Array.from<string>(types)).not.toContain("availability_conflict");
+
+    const syncEvent = detected.find((e) => e.eventType === "sync_issue")!;
+    expect(syncEvent.recipientAccountIds).toEqual([]);
 
     // 验证 leave_review 卡片文案已使用精简时长与原因保留
     const leaveReviewEvent = detected.find((e) => e.eventType === "leave_review")!;
@@ -339,7 +342,54 @@ describe("detectFeishuNotificationEvents 全量 1~8 + 9-A + 9-B 事件识别", (
     expect(detected[0]!.eventType).toBe("refund_stop");
     expect(detected[0]!.sourceKey).toContain("refund-sync-fail:");
     expect(detected[0]!.recipientAccountIds).toContain("u2");
-    expect(detected[0]!.recipientAccountIds).toContain("u1");
+    expect(detected[0]!.recipientAccountIds).not.toContain("u1");
+  });
+
+  it("管理员账号 (roleId === admin) 不接收任何系统业务飞书私聊", () => {
+    const before = createSeed();
+    const after = structuredClone(before);
+    const adminAcc = after.accounts.find((a) => a.id === "u1" && a.roleId === "admin")!;
+    const student = after.students[0]!;
+    student.ownerAccountId = adminAcc.id;
+    student.owner = adminAcc.name;
+    const teacher = after.teachers[0]!;
+    teacher.tmAccountId = adminAcc.id;
+    const lesson = after.lessons[0]!;
+    lesson.studentId = student.id;
+    lesson.teacherId = teacher.id;
+    lesson.sync = "未同步";
+    lesson.attendanceMessages = { ...lesson.attendanceMessages, 老师: "2026-11-01T19:05:00+08:00" };
+
+    after.teacherCheckIns.push({
+      id: `chk:${teacher.id}:2026-11-01`,
+      teacherId: teacher.id,
+      date: "2026-11-01",
+      firstLessonId: lesson.id,
+      firstLessonStart: lesson.time,
+      firstLessonEnd: "19:25",
+      status: "missed",
+      alertSentAt: "2026-11-01T18:30:00+08:00",
+      alertRecipientIds: [adminAcc.id, "u2"],
+    });
+    after.leaves.push({
+      id: "lv-admin-guard",
+      teacherId: teacher.id,
+      start: "2026-11-02T00:00",
+      end: "2026-11-02T23:59",
+      reason: "测试不推管理员",
+      status: "待审批",
+      submittedAt: "2026-11-01T12:00:00+08:00",
+      mode: "time_range",
+      affectedLessonIds: [],
+    });
+    student.status = "退费";
+    student.serviceStopResults = [{ step: "未来课程", status: "待处理", detail: "测试异常" }];
+
+    const detected = detectFeishuNotificationEvents(before, after, Date.parse("2026-11-01T19:10:00+08:00"));
+    expect(detected.length).toBeGreaterThanOrEqual(4);
+    for (const evt of detected) {
+      expect(evt.recipientAccountIds).not.toContain(adminAcc.id);
+    }
   });
 
   it("识别 24h 内/外老师请假等级、课中网络异常（含 TM/仅学员）、以及学员频繁取消/缺席预警飞书路由", () => {

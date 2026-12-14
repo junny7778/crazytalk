@@ -66,6 +66,9 @@ export function LessonTimeline({
     if (lesson.status === "待确认") {
       return <span className="th5-tag warn">{t("pendingBadge")}</span>;
     }
+    if (lesson.leaveFlag) {
+      return <span className="th5-tag warn">{t("teacherLeaveBadge")}</span>;
+    }
     return <span className="th5-tag info">{t("upcoming")}</span>;
   }
 

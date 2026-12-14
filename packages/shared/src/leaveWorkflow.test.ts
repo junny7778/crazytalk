@@ -425,6 +425,9 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
       operator: "Tina",
     }).data;
 
+    expect(approved.teacherMessages[0]?.body).toContain("2026-11-02 18:00 至 2026-11-02 19:00");
+    expect(approved.teacherMessages[0]?.body).not.toContain("2026-11-02T18:00");
+
     expect(
       isAvailable(approved, teacher.id, "2026-11-02", "18:30", 25, student.id),
     ).toContain("老师这段时间请假");

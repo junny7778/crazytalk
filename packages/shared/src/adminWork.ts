@@ -43,6 +43,8 @@ export type AdminNotificationItem = {
     | "availability_conflict"
     | "student_frequent_cancel"
     | "student_frequent_absence"
+    | "cancel_verify"
+    | "refund_stop"
     | "sync_issue"
     | "feedback";
   categoryLabel: string;
@@ -2011,6 +2013,173 @@ export function buildAdminNotifications(
     });
   }
 
+  // 3.6 Lesson cancel verification tasks (targeted to student owner / ops_lead / admin)
+  for (const t of state.tasks ?? []) {
+    if (t.sourceType !== "lesson" || t.status !== "待处理") continue;
+
+    const student = indexes.studentsById.get(t.studentId);
+    let targeted = false;
+    if (identity.roleId === "admin") {
+      targeted = true;
+    } else if (identity.roleId === "ops_lead") {
+      targeted =
+        !account ||
+        !student ||
+        studentInScope(state, student, account.scope, account);
+    } else if (identity.roleId === "ops") {
+      if (!account) {
+        targeted = true;
+      } else {
+        const hasExplicitOwner = Boolean(
+          t.ownerAccountId ||
+            student?.ownerAccountId ||
+            (t.owner?.trim() && t.owner.trim() !== "待分配") ||
+            (student?.owner?.trim() && student.owner.trim() !== "待分配"),
+        );
+        targeted = hasExplicitOwner
+          ? isStudentOwnerMatch(student, account, t.owner, t.ownerAccountId)
+          : !student || studentInScope(state, student, account.scope, account);
+      }
+    }
+    if (!targeted) continue;
+
+    const lessonId = t.lessonIds?.[0] || t.sourceId;
+    const lesson = lessonId ? indexes.lessonsById.get(lessonId) : undefined;
+    const resolvedTeacherId = resolveTaskTeacherId(t, indexes, state.leaves);
+    const teacher = resolvedTeacherId
+      ? indexes.teachersById.get(resolvedTeacherId)
+      : lesson
+        ? indexes.teachersById.get(lesson.teacherId)
+        : undefined;
+    const id = `task:${t.id}`;
+    const ackState = resolveNotificationAcks(state, id, myAccountId);
+    const actions: AdminNotificationAction[] = [
+      {
+        label: "去核实课时",
+        path: "/todos?kind=cancel_verify",
+        variant: "primary",
+      },
+    ];
+    if (identity.can("lesson.view") && (lesson || t.lessonIds?.length)) {
+      actions.push({
+        label: "查看上课记录",
+        path: buildAffectedLessonsPath(
+          t.studentId,
+          lesson ? [lesson.id] : t.lessonIds,
+        ),
+        variant: "ghost",
+      });
+    }
+
+    items.push({
+      id,
+      kind: "cancel_verify",
+      categoryLabel: "取消课核实",
+      tone: "warning",
+      title: t.title || "核实取消课程课时",
+      body: `${t.owner} · ${t.note}`,
+      studentName: student?.name,
+      teacherName: teacher?.name,
+      detailLine: lesson
+        ? `${lesson.date} ${lesson.time} · 请核实是否扣课`
+        : "请核实取消课程是否扣课",
+      timestamp: t.createdAt,
+      sortAt: sortTimestamp(t.createdAt),
+      hasTodo: true,
+      todoId: `todo:task:${t.id}`,
+      ...ackState,
+      actions,
+    });
+  }
+
+  // 3.7 Refund service-stop notifications (targeted to student owner / ops_lead / admin, no todo created)
+  for (const student of state.students ?? []) {
+    if (student.status !== "退费") continue;
+
+    let latestRefundEvent: DemoState["events"][number] | undefined;
+    let latestRefundAt = -1;
+    for (const ev of state.events ?? []) {
+      if (ev.studentId !== student.id || ev.type !== "退费") continue;
+      const ts = sortTimestamp(ev.recordedAt || ev.date);
+      if (!latestRefundEvent || ts >= latestRefundAt) {
+        latestRefundEvent = ev;
+        latestRefundAt = ts;
+      }
+    }
+
+    const stopResults = student.serviceStopResults?.length
+      ? student.serviceStopResults
+      : (latestRefundEvent?.serviceStopResults ?? []);
+    if (!stopResults.length && !latestRefundEvent) continue;
+
+    let targeted = false;
+    if (identity.roleId === "admin") {
+      targeted = true;
+    } else if (identity.roleId === "ops_lead") {
+      targeted =
+        !account || studentInScope(state, student, account.scope, account);
+    } else if (identity.roleId === "ops") {
+      if (!account) {
+        targeted = true;
+      } else {
+        const hasExplicitOwner = Boolean(
+          student.ownerAccountId ||
+            (student.owner?.trim() && student.owner.trim() !== "待分配"),
+        );
+        targeted = hasExplicitOwner
+          ? isStudentOwnerMatch(student, account)
+          : studentInScope(state, student, account.scope, account);
+      }
+    }
+    if (!targeted) continue;
+
+    const pendingSteps = stopResults.filter((r) => r.status === "待处理");
+    const hasPendingStop = pendingSteps.length > 0;
+    const eventKey = latestRefundEvent?.id || "current";
+    const id = hasPendingStop
+      ? `refund:${student.id}:${eventKey}:pending`
+      : `refund:${student.id}:${eventKey}`;
+    const ackState = resolveNotificationAcks(state, id, myAccountId);
+    const timestamp =
+      latestRefundEvent?.recordedAt ||
+      (latestRefundEvent?.date
+        ? `${latestRefundEvent.date}T09:00:00+08:00`
+        : undefined);
+    const detailLine = hasPendingStop
+      ? pendingSteps.map((r) => `${r.step}（${r.detail}）`).join("；")
+      : stopResults.find((r) => r.step === "未来课程")?.detail ||
+        latestRefundEvent?.content ||
+        "已登记退费并停用未来教学服务";
+    const actions: AdminNotificationAction[] = [];
+    if (identity.can("student.view")) {
+      actions.push({
+        label: "查看学员档案",
+        path: `/students/${encodeURIComponent(student.id)}`,
+        variant: "primary",
+      });
+    }
+
+    items.push({
+      id,
+      kind: "refund_stop",
+      categoryLabel: "退费停用",
+      ...(hasPendingStop
+        ? { urgent: true, tone: "danger" as const }
+        : { tone: "warning" as const }),
+      title: hasPendingStop
+        ? `学员退费停用待处理：${student.name}`
+        : `学员退费停用：${student.name}`,
+      body: latestRefundEvent?.content || detailLine,
+      studentName: student.name,
+      detailLine,
+      timestamp,
+      sortAt: sortTimestamp(timestamp || "") || (hasPendingStop ? now : 1),
+      hasTodo: false,
+      ...ackState,
+      actions,
+    });
+  }
+
   // 4. Sync issues summary (only when user has classin.view permission)
   if (identity.can("classin.view")) {
     const syncIssueLessons = state.lessons.filter((l) =>
@@ -2045,6 +2214,27 @@ export function buildAdminNotifications(
               (a, b) => sortTimestamp(b.at) - sortTimestamp(a.at),
             )[0]
           : undefined;
+      const unackedSyncLessons = syncIssueLessons.filter(
+        (l) => !state.notificationAcks?.[`sync:${l.id}`]?.[0],
+      );
+      const pickSource = unackedSyncLessons.length
+        ? unackedSyncLessons
+        : syncIssueLessons;
+      const lessonClockTs = (lesson: Lesson): string =>
+        lesson.date && lesson.time ? `${lesson.date}T${lesson.time}:00+08:00` : "";
+      const latestLesson = [...pickSource].sort((a, b) => {
+        const diff =
+          sortTimestamp(lessonClockTs(b)) - sortTimestamp(lessonClockTs(a));
+        return diff || b.id.localeCompare(a.id);
+      })[0];
+      const latestLessonTs = latestLesson ? lessonClockTs(latestLesson) : "";
+      const latestAckAt = acks[acks.length - 1]?.at || "";
+      const latestStudent = latestLesson
+        ? indexes.studentsById.get(latestLesson.studentId)
+        : undefined;
+      const latestBrief = latestLesson
+        ? `最新：${latestStudent?.name || latestLesson.studentId} ${latestLesson.date.slice(5)} ${latestLesson.time}`
+        : "";
       const id =
         ackIds.length === 1
           ? ackIds[0]
@@ -2054,17 +2244,23 @@ export function buildAdminNotifications(
               .join(",")}`;
       const detailLine =
         unackedSyncCount > 0 && unackedSyncCount < syncIssueLessons.length
-          ? `有 ${syncIssueLessons.length} 节课存在同步问题（${unackedSyncCount} 节待知晓）`
-          : `有 ${syncIssueLessons.length} 节课存在同步问题`;
+          ? `有 ${syncIssueLessons.length} 节课存在同步问题（${unackedSyncCount} 节待知晓）${latestBrief ? ` · ${latestBrief}` : ""}`
+          : `有 ${syncIssueLessons.length} 节课存在同步问题${latestBrief ? ` · ${latestBrief}` : ""}`;
+      const sortAt =
+        unackedSyncCount > 0
+          ? Math.max(sortTimestamp(latestLessonTs), now)
+          : Math.max(sortTimestamp(latestAckAt), sortTimestamp(latestLessonTs), 1);
       items.push({
         id,
         ackIds,
         kind: "sync_issue",
         categoryLabel: "同步异常",
+        ...(unackedSyncCount > 0 ? { tone: "danger" as const } : {}),
         title: "课程同步需要处理",
         body: `有 ${syncIssueLessons.length} 节课存在同步问题，请前往同步管理查看。`,
         detailLine,
-        sortAt: 0,
+        timestamp: latestLessonTs || undefined,
+        sortAt,
         hasTodo: false,
         acks,
         myAck,

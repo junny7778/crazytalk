@@ -275,7 +275,7 @@ export function StudentActionModal({
     停课: "办理停课",
     在读: "办理复课",
     结课: "办理结课",
-    退费: "退款后停用服务",
+    退费: "退费后停用服务",
     edit: "编辑学员资料",
     referral: "登记转介绍关系",
   };

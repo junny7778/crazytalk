@@ -686,6 +686,18 @@ describe("通知「我已知晓」与全局「待办事项」页面", () => {
     expect(await screen.findByRole("heading", { name: "待办事项" })).toBeTruthy();
     expect(screen.queryByText(/退款停用：/)).toBeNull();
 
+    // 通知抽屉中应同步展示「取消课核实」与「退费停用」通知卡片
+    const notifBell = screen.getByRole("button", { name: "通知" });
+    await testAct(async () => {
+      fireEvent.click(notifBell);
+    });
+    const drawer = await screen.findByRole("dialog", { name: "通知" });
+    expect(within(drawer).getByText("取消课核实")).toBeTruthy();
+    expect(within(drawer).getByText("退费停用")).toBeTruthy();
+    await testAct(async () => {
+      fireEvent.click(within(drawer).getByRole("button", { name: /关闭/ }));
+    });
+
     // 1. 类型多选：从「全部类型」点选「取消课核实」-> 仅展示取消课核实；再勾「其他跟进」-> 同时展示两类；点「全部类型」或全取消勾选回退全量
     const kindTrigger = screen.getByLabelText("待办类型筛选");
     await testAct(async () => {

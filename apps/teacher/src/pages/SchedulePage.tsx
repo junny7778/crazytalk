@@ -21,6 +21,10 @@ export function SchedulePage() {
   }, [selectedDate]);
 
   const dayLessons = lessons.filter((l) => l.date === selectedDate);
+  const activeDayLessonsCount = dayLessons.filter(
+    (l) => l.status !== "已取消",
+  ).length;
+  const cancelledDayLessonsCount = dayLessons.length - activeDayLessonsCount;
 
   const dateHeadline = (dateStr: string) =>
     language === "zh"
@@ -86,8 +90,11 @@ export function SchedulePage() {
             <div className="th5-grow">
               <strong>{dateHeadline(selectedDate)}</strong>
               <p className="th5-sub">
-                {dayLessons.length}
+                {activeDayLessonsCount}
                 {t("lessonsCountSuffix")}
+                {cancelledDayLessonsCount > 0
+                  ? `${t("cancelledCountNotePre")}${cancelledDayLessonsCount}${t("cancelledCountNotePost")}`
+                  : ""}
               </p>
             </div>
             <ChevronRight size={16} />

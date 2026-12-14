@@ -860,7 +860,10 @@ export default function App() {
                     ) : (
                       item.acks.length > 0 && (
                         <small className="muted">
-                          已知晓：{item.acks.map((a) => a.name).join("、")}
+                          {item.kind === "sync_issue" && !item.ackedByMe
+                            ? "此前已知晓："
+                            : "已知晓："}
+                          {item.acks.map((a) => a.name).join("、")}
                           {item.acks[item.acks.length - 1]?.at
                             ? ` · ${formatBeijingDateTime(item.acks[item.acks.length - 1].at).slice(5, 16)}`
                             : ""}

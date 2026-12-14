@@ -33,7 +33,11 @@ import StudentCredits from "../components/StudentCredits";
 import StudentRecordDrawer from "../components/StudentRecordDrawer";
 import StudentFeedbackDrawer from "../components/StudentFeedbackDrawer";
 import FeedbackEditor from "./operations/FeedbackEditor";
-import { studentOverviewFieldGroups, studentFieldValue } from "../lib/studentFields";
+import {
+  formatOrderStatusDisplay,
+  studentFieldValue,
+  studentOverviewFieldGroups,
+} from "../lib/studentFields";
 import type {
   StudentActivity,
   StudentRecordTarget,
@@ -340,7 +344,7 @@ export default function StudentDetail() {
             <Badge
               tone={student.orderStatus === "正常" ? "success" : "neutral"}
             >
-              {student.orderStatus || "订单状态未填写"}
+              {formatOrderStatusDisplay(student.orderStatus) || "订单状态未填写"}
             </Badge>
             {risk.frequentAbsence && (
               <Badge tone="danger">
@@ -413,7 +417,7 @@ export default function StudentDetail() {
                           className="student-refund-action"
                           onClick={() => openAction("退费")}
                         >
-                          退款后停用服务
+                          退费后停用服务
                         </Button>
                       </div>
                     )}
@@ -430,26 +434,58 @@ export default function StudentDetail() {
           )}
         </div>
       </header>
-      {stopped && (
-        <div className="student-service-status" role="status">
-          <strong>当前{student.orderStatus || student.status}</strong>
-          <p>
-            {statusRecord
-              ? `${statusRecord.date} · ${statusRecord.content}`
-              : "暂无办理说明"}
-          </p>
-          <div className="row wrap between">
-            <small>
-              历史课程、反馈和课时记录仍可查看。重新上课请先办理复课。
-            </small>
-            {can("student.reschedule") && (
-              <Button variant="primary" onClick={() => openAction("在读")}>
-                办理复课
-              </Button>
+      {stopped && (() => {
+        const stopResults = student.serviceStopResults?.length
+          ? student.serviceStopResults
+          : statusRecord?.type === "退费"
+            ? (statusRecord.serviceStopResults ?? [])
+            : [];
+        return (
+          <div className="student-service-status" role="status">
+            <strong>
+              当前{formatOrderStatusDisplay(student.orderStatus || student.status)}
+            </strong>
+            <p>
+              {statusRecord
+                ? `${statusRecord.date} · ${statusRecord.content}`
+                : "暂无办理说明"}
+            </p>
+            {stopResults.length > 0 && (
+              <ul className="student-stop-results">
+                {stopResults.map((item) => (
+                  <li key={item.step}>
+                    <div className="student-stop-result-head">
+                      <span>{item.step}</span>
+                      <Badge
+                        tone={
+                          item.status === "已完成"
+                            ? "success"
+                            : item.status === "待处理"
+                              ? "danger"
+                              : "warning"
+                        }
+                      >
+                        {item.status}
+                      </Badge>
+                    </div>
+                    <small>{item.detail}</small>
+                  </li>
+                ))}
+              </ul>
             )}
+            <div className="row wrap between">
+              <small>
+                历史课程、反馈和课时记录仍可查看。重新上课请先办理复课。
+              </small>
+              {can("student.reschedule") && (
+                <Button variant="primary" onClick={() => openAction("在读")}>
+                  办理复课
+                </Button>
+              )}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       <div className="student-detail-stats">
         <StatCard
           label={shared.length ? "账号共享剩余课时" : "剩余课时"}

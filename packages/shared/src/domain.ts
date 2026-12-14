@@ -4294,6 +4294,10 @@ export function transition(
       leave.reviewedByRoleId = actorAccount?.roleId;
       if (reviewNote) leave.reviewNote = reviewNote;
 
+      const formatLeaveClock = (value: string) =>
+        value.includes("T") ? value.replace("T", " ").slice(0, 16) : value;
+      const startClock = formatLeaveClock(leave.start);
+      const endClock = formatLeaveClock(leave.end);
       if (command.approve) {
         if (command.waiveCancelPenalty) {
           leave.waiveCancelPenalty = true;
@@ -4320,14 +4324,14 @@ export function transition(
           isLessonsMode ? "审批通过老师取消课" : "审批通过老师请假",
           isLessonsMode
             ? `通过取消 ${impacted.length} 节课程申请，涉及 ${new Set(impacted.map((i) => i.studentId)).size} 位学员`
-            : `${leave.start} 至 ${leave.end} 请假通过，涉及 ${impacted.length} 节已排课`,
+            : `${startClock} 至 ${endClock} 请假通过，涉及 ${impacted.length} 节已排课`,
           "",
           t.id,
         );
       } else {
         event(
           isLessonsMode ? "驳回老师取消课" : "驳回老师请假",
-          `${leave.start} 至 ${leave.end}${reviewNote ? `：${reviewNote}` : ""}`,
+          `${startClock} 至 ${endClock}${reviewNote ? `：${reviewNote}` : ""}`,
           "",
           t.id,
         );
@@ -4342,7 +4346,7 @@ export function transition(
           : isLessonsMode
             ? "取消课审批未通过 / Cancellation Rejected"
             : "请假审批未通过 / Leave Rejected",
-        `${leave.start} 至 ${leave.end} 的${isLessonsMode ? "取消课" : "请假"}申请已${command.approve ? "通过" : "驳回"}${reviewNote ? `（${reviewNote}）` : ""}`,
+        `${startClock} 至 ${endClock} 的${isLessonsMode ? "取消课" : "请假"}申请已${command.approve ? "通过" : "驳回"}${reviewNote ? `（${reviewNote}）` : ""}`,
         "/me/attendance",
       );
       message = command.approve ? "申请已审批通过" : "申请已驳回";
@@ -4358,9 +4362,11 @@ export function transition(
       }
       leave.status = "已撤回";
       leave.withdrawnAt = recordedAt;
+      const formatWithdrawClock = (value: string) =>
+        value.includes("T") ? value.replace("T", " ").slice(0, 16) : value;
       event(
         "撤回请假申请",
-        `${leave.start} 至 ${leave.end}（${leave.reason}）`,
+        `${formatWithdrawClock(leave.start)} 至 ${formatWithdrawClock(leave.end)}（${leave.reason}）`,
         "",
         leave.teacherId,
       );

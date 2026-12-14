@@ -464,10 +464,57 @@ describe("老师端 V2 核心业务闭环", () => {
       status: "已发放",
     }).data;
     expect(afterPaidPay.teacherMessages).toHaveLength(0);
-    expect(
-      afterPaidPay.halfMonthPayroll?.find(
-        (item) => item.teacherId === payTeacher.id && item.period === "2026-10-2",
-      )?.status,
-    ).toBe("已发放");
+    expect(afterPaidPay.halfMonthPayroll?.find(
+      (item) => item.teacherId === payTeacher.id && item.period === "2026-10-2",
+    )?.status).toBe("已发放");
+  });
+
+  it("同日新增更早课程时就地更新上班打卡提醒而不重复生成，首课结束后文案准确显示已结束", () => {
+    const state = createSeed();
+    const teacher = state.teachers[0];
+    const student = state.students[0];
+    const date = "2026-11-02";
+    state.teacherCheckIns = [];
+    state.teacherMessages = [];
+    state.lessons = [
+      {
+        ...state.lessons[0],
+        id: "l-late",
+        teacherId: teacher.id,
+        studentId: student.id,
+        date,
+        time: "19:00",
+        duration: 25,
+        status: "未开始",
+      },
+    ];
+
+    const t1835 = Date.parse(`${date}T18:35:00+08:00`);
+    const firstAlerted = scanMissingCheckInAlerts(state, t1835);
+    const sameDayAlerts1 = firstAlerted.teacherMessages.filter((m) =>
+      m.relatedId?.startsWith(`checkin-alert:${teacher.id}:${date}:`),
+    );
+    expect(sameDayAlerts1).toHaveLength(1);
+    expect(sameDayAlerts1[0]!.body).toContain("即将开始");
+
+    // 同一天新增更早的一节已结束课 l-earlier -> 应就地覆盖更新且提示「已结束」
+    const nextState = structuredClone(firstAlerted);
+    nextState.lessons.push({
+      ...state.lessons[0],
+      id: "l-earlier",
+      teacherId: teacher.id,
+      studentId: student.id,
+      date,
+      time: "17:00",
+      duration: 25,
+      status: "未开始",
+    });
+    const secondAlerted = scanMissingCheckInAlerts(nextState, t1835);
+    const sameDayAlerts2 = secondAlerted.teacherMessages.filter((m) =>
+      m.relatedId?.startsWith(`checkin-alert:${teacher.id}:${date}:`),
+    );
+    expect(sameDayAlerts2).toHaveLength(1);
+    expect(sameDayAlerts2[0]!.relatedId).toBe(`checkin-alert:${teacher.id}:${date}:l-earlier`);
+    expect(sameDayAlerts2[0]!.body).toContain("17:00-17:25 已结束");
   });
 });

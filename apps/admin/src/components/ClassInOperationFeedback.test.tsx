@@ -62,3 +62,31 @@ it("G6: 仅展示当前课节或学员级同步告警，不串显同一学员其
   expect(screen.getByText("学员账号换绑待继续")).toBeTruthy();
   expect(screen.queryByText("12-08 课节已同步")).toBeNull();
 });
+
+it("点击继续服务变更返回与失败卡片相同错误时不重复渲染两行告警", async () => {
+  const lifecycleOp = {
+    id: "op-refund-1",
+    type: "student.lifecycle",
+    studentIds: ["student"],
+    status: "failed" as const,
+    retryable: true,
+    message: "1 节未来课程取消未完成，请核实",
+  };
+  vi.mocked(businessRequest).mockImplementation(async (_path, method) =>
+    method === "POST" ? { operationId: lifecycleOp.id } : [lifecycleOp],
+  );
+  vi.mocked(waitForBusinessOperation).mockRejectedValue(
+    new Error("1 节未来课程取消未完成，请核实"),
+  );
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "继续服务变更" }));
+  await waitFor(() =>
+    expect(businessRequest).toHaveBeenCalledWith(
+      "/commands/op-refund-1/continue",
+      "POST",
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.getAllByText("1 节未来课程取消未完成，请核实")).toHaveLength(1),
+  );
+});

@@ -82,10 +82,18 @@ export const studentOverviewFieldGroups = studentFieldGroups.filter((group) =>
   ["学生基本信息", "订单与续课", "教学安排"].includes(group.title),
 );
 
+export function formatOrderStatusDisplay(status?: string): string {
+  if (!status) return "";
+  return status === "退款" ? "退费" : status;
+}
+
 export function studentFieldValue(
   student: Student,
   key: StudentField["key"],
 ): string | number | null {
+  if (key === "orderStatus") {
+    return formatOrderStatusDisplay(student.orderStatus) || null;
+  }
   if (key === "age")
     return (
       student.age === null ? (student.ageGroup || student.ageText) || null : `${student.age} 岁`

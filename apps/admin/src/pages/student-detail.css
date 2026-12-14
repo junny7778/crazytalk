@@ -348,6 +348,31 @@
 .student-service-status small {
   color: var(--ct-gray-500);
 }
+.student-stop-results {
+  list-style: none;
+  margin: 12px 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+}
+.student-stop-results li {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--ct-gray-50);
+  border: 1px solid var(--ct-gray-200);
+  display: grid;
+  gap: 4px;
+}
+.student-stop-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ct-gray-700);
+}
 
 .student-name-status {
   display: flex;

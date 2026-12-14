@@ -281,20 +281,43 @@ export function scanMissingCheckInAlerts(
       }
 
       const relatedId = `checkin-alert:${teacher.id}:${today}:${firstLesson.id}`;
-      if (!messages.some((item) => item.relatedId === relatedId)) {
+      const dailyPrefix = `checkin-alert:${teacher.id}:${today}:`;
+      const startMs = lessonStartMs(firstLesson.date, firstLesson.time);
+      const reminderBody =
+        status.phase === "missed"
+          ? `今日首节课 ${firstLesson.time}-${firstLessonEnd} 已结束，尚未检测到上班打卡，请联系教务或 TM 说明情况。`
+          : nowMs >= startMs
+            ? `今日首节课 ${firstLesson.time}-${firstLessonEnd} 已开课，尚未检测到上班打卡，请尽快完成打卡。`
+            : `今日首节课 ${firstLesson.time}-${firstLessonEnd} 即将开始，尚未检测到上班打卡，请尽快完成打卡。`;
+      const existingIdx = messages.findIndex(
+        (item) =>
+          item.relatedId === relatedId ||
+          item.relatedId?.startsWith(dailyPrefix),
+      );
+      if (existingIdx < 0) {
         ensureMessagesCopy();
         const msg: TeacherMessage = {
           id: `msg:${relatedId}`,
           teacherId: teacher.id,
           category: "system",
           title: "上班打卡提醒 / Clock-in Reminder",
-          body: `今日首节课 ${firstLesson.time}-${firstLessonEnd} 即将开始，尚未检测到上班打卡，请尽快完成打卡。`,
+          body: reminderBody,
           createdAt: new Date(nowMs).toISOString(),
           targetPath: "/",
           relatedId,
           createdBy: "系统提醒",
         };
         messages.unshift(msg);
+      } else if (messages[existingIdx]!.relatedId !== relatedId) {
+        ensureMessagesCopy();
+        const prev = messages[existingIdx]!;
+        const { readAt: _ignoredReadAt, ...rest } = prev;
+        messages[existingIdx] = {
+          ...rest,
+          body: reminderBody,
+          createdAt: new Date(nowMs).toISOString(),
+          relatedId,
+        };
       }
     }
   }

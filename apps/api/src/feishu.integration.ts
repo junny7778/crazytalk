@@ -447,6 +447,15 @@ async function main() {
       { headers: { cookie: csHeaders.cookie }, redirect: "manual" },
     );
 
+    // 为管理员绑定一个虚拟飞书 open_id，用于验证系统业务事件绝不会向管理员个人推送私聊
+    await prisma.feishuBinding.create({
+      data: {
+        accountId: adminAccount.id,
+        openId: "ou_admin_no_dm_01",
+        feishuName: "管理员测试不收私聊",
+      },
+    });
+
     // 3. 业务事件触发真实推送：老师请假 -> TM 审批通知 -> 审批通过 -> CS 通知；9-A 取消课核实；9-B 退费停用
     deliveredMessages.length = 0;
 
@@ -624,6 +633,12 @@ async function main() {
       assert.equal(text.includes("<at"), false);
       assert.equal(text.includes("@"), false);
     }
+    // 确认管理员个人账号不会收到任何系统业务私聊
+    assert.equal(
+      deliveredMessages.some((m) => m.receiveId === "ou_admin_no_dm_01"),
+      false,
+      "admin account should never receive system Feishu DMs",
+    );
 
     // 4. 管理员群列表与推送日志接口权限验证
     const chatsAdmin = await fetch(`${baseUrl}/api/integrations/feishu/chats`, {

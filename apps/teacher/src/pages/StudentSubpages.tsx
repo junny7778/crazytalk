@@ -54,6 +54,9 @@ function getLessonStatusMeta(
   if (lesson.status === "待确认") {
     return { key: "pendingBadge", cls: "warn" };
   }
+  if (lesson.leaveFlag) {
+    return { key: "teacherLeaveBadge", cls: "warn" };
+  }
   return { key: "upcoming", cls: "info" };
 }
 

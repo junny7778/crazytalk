@@ -1873,4 +1873,84 @@ describe("通知与全局待办事项核心规则（第一期）", () => {
     expect(teacherFbIds).toContain(complaintFbId);
     expect(teacherFbIds).not.toContain(archivedFb.id);
   });
+
+  it("取消课核实与退费停用会在管理端通知抽屉显示，且 sync_issue 浮出最新未确认记录", () => {
+    const state = createSeed();
+    const admin = state.accounts.find((a) => a.roleId === "admin")!;
+    const opsA = state.accounts.find((a) => a.id === "u2")!;
+    const tm = state.accounts.find((a) => a.id === "u4")!;
+    const student = state.students.find((s) => s.ownerAccountId === opsA.id && s.status === "在读")!;
+    const lesson = state.lessons.find((l) => l.studentId === student.id && l.status === "未开始")!;
+
+    const opsIdentity = {
+      roleId: opsA.roleId,
+      accountId: opsA.id,
+      can: (p: string) => canBusiness(state, { accountId: opsA.id, roleId: opsA.roleId, name: opsA.name }, p),
+    };
+    const tmIdentity = {
+      roleId: tm.roleId,
+      accountId: tm.id,
+      can: (p: string) => canBusiness(state, { accountId: tm.id, roleId: tm.roleId, name: tm.name }, p),
+    };
+    const adminIdentity = {
+      roleId: admin.roleId,
+      accountId: admin.id,
+      can: () => true,
+    };
+
+    // 1. 取消课核实 (不传 kind -> sourceType: "lesson")
+    let cur = transition(state, {
+      type: "lesson.cancel",
+      id: lesson.id,
+      responsibility: "学员",
+      reason: "测试取消课核实通知",
+      operator: opsA.name,
+      operatorAccountId: opsA.id,
+    }).data;
+
+    // 2. 学员退费停用 (status: "退费")
+    cur = transition(cur, {
+      type: "student.lifecycle",
+      studentId: student.id,
+      status: "退费",
+      reason: "测试退费通知",
+      operator: opsA.name,
+      operatorAccountId: opsA.id,
+    }).data;
+
+    // 静态 seed 中的 s6 (周安娜, 无退费事件也无 serviceStopResults) 不应混入退费通知
+    const opsNotifs = buildAdminNotifications(cur, opsIdentity);
+    expect(opsNotifs.some((n) => n.id.startsWith("refund:s6:"))).toBe(false);
+
+    const cancelNotif = opsNotifs.find((n) => n.kind === "cancel_verify" && n.studentName === student.name);
+    expect(cancelNotif).toBeTruthy();
+    expect(cancelNotif?.hasTodo).toBe(true);
+    expect(buildAdminNotifications(cur, tmIdentity).some((n) => n.kind === "cancel_verify")).toBe(false);
+
+    const refundNotif = opsNotifs.find((n) => n.kind === "refund_stop" && n.studentName === student.name);
+    expect(refundNotif).toBeTruthy();
+    expect(refundNotif?.hasTodo).toBe(false);
+    expect(refundNotif?.title).toBe(`学员退费停用：${student.name}`);
+    expect(buildAdminNotifications(cur, tmIdentity).some((n) => n.kind === "refund_stop")).toBe(false);
+
+    // 未来课程同步退费失败 -> 通知升级为待处理 danger 且生成新的未确认 ID
+    const withPendingStop = structuredClone(cur);
+    const targetStudent = withPendingStop.students.find((s) => s.id === student.id)!;
+    targetStudent.serviceStopResults = [
+      { step: "未来课程", status: "待处理", detail: "1 节未来课取消失败" },
+    ];
+    const pendingRefundNotif = buildAdminNotifications(withPendingStop, opsIdentity).find(
+      (n) => n.kind === "refund_stop" && n.studentName === student.name,
+    );
+    expect(pendingRefundNotif?.tone).toBe("danger");
+    expect(pendingRefundNotif?.title).toBe(`学员退费停用待处理：${student.name}`);
+
+    // 3. sync_issue 具备有效 sortAt 与最新异常摘要
+    const nowMs = Date.parse(`${DEMO_TODAY}T18:00:00+08:00`);
+    const syncNotif = buildAdminNotifications(cur, adminIdentity, nowMs).find((n) => n.kind === "sync_issue");
+    expect(syncNotif).toBeTruthy();
+    expect(syncNotif!.sortAt).toBeGreaterThan(0);
+    expect(syncNotif!.detailLine).toContain("最新：");
+    expect(syncNotif!.timestamp).toBeTruthy();
+  });
 });

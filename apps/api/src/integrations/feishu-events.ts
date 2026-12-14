@@ -48,11 +48,20 @@ function shortMonthDay(date: string): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date.slice(5) : date;
 }
 
+function isAdminAccount(state: DemoState, accountId?: string): boolean {
+  if (!accountId) return false;
+  return state.accounts.find((a) => a.id === accountId)?.roleId === "admin";
+}
+
+function isNonAdminStaff(account: Account): boolean {
+  return account.enabled && !isTeacherAccount(account) && account.roleId !== "admin";
+}
+
 function resolveStaffIdsByName(accounts: Account[], name?: string): string[] {
   const trimmed = name?.trim();
   if (!trimmed || trimmed === "待分配" || trimmed === "待分配 TM") return [];
   return accounts
-    .filter((a) => a.enabled && !isTeacherAccount(a) && a.name === trimmed)
+    .filter((a) => isNonAdminStaff(a) && a.name === trimmed)
     .map((a) => a.id);
 }
 
@@ -67,7 +76,7 @@ function resolveCsRecipients(
 
   const pushAccountId = (id?: string) => {
     if (!id) return;
-    const acc = state.accounts.find((a) => a.id === id && a.enabled && !isTeacherAccount(a));
+    const acc = state.accounts.find((a) => a.id === id && isNonAdminStaff(a));
     if (acc) {
       ids.add(acc.id);
       if (!names.includes(acc.name)) names.push(acc.name);
@@ -105,33 +114,13 @@ function resolveTmRecipients(
   const tmAccount = teacher?.tmAccountId
     ? state.accounts.find((a) => a.id === teacher.tmAccountId)
     : undefined;
-  if (tmAccount && tmAccount.enabled && !isTeacherAccount(tmAccount)) {
+  if (tmAccount && isNonAdminStaff(tmAccount)) {
     ids.add(tmAccount.id);
     names.push(tmAccount.name);
   }
 
   const label = names.join(" / ") || tmAccount?.name || "TM（待分配）";
   return { accountIds: [...ids], ownerLabel: label };
-}
-
-function resolveSyncAdminRecipients(state: DemoState): {
-  accountIds: string[];
-  ownerLabel: string;
-} {
-  const allowedRoleIds = new Set(
-    state.roles
-      .filter((r) => r.permissions.includes("classin.view") || r.id === "admin")
-      .map((r) => r.id),
-  );
-  const matching = state.accounts.filter(
-    (a) => a.enabled && !isTeacherAccount(a) && allowedRoleIds.has(a.roleId),
-  );
-  const preferred = matching.filter((a) => a.roleId === "admin");
-  const picked = preferred.length ? preferred : matching;
-  return {
-    accountIds: picked.map((a) => a.id),
-    ownerLabel: picked.map((a) => a.name).join(" / ") || "系统管理员",
-  };
 }
 
 function resolveTaskTeacher(
@@ -186,7 +175,7 @@ export function detectFeishuNotificationEvents(
     const recipients = [
       ...new Set([
         ...chk.alertRecipientIds.filter((id) =>
-          after.accounts.some((a) => a.id === id && a.enabled && !isTeacherAccount(a)),
+          after.accounts.some((a) => a.id === id && isNonAdminStaff(a)),
         ),
         ...cs.accountIds,
         ...tm.accountIds,
@@ -325,7 +314,6 @@ export function detectFeishuNotificationEvents(
     const syncNow = isLessonSyncIssue(lesson, now);
     const syncBefore = prevLesson ? isLessonSyncIssue(prevLesson, now) : false;
     if (syncNow && !syncBefore) {
-      const admins = resolveSyncAdminRecipients(after);
       const issueKind = lesson.sync === "未同步" ? "unsynced" : "missing_attendance";
       events.push({
         eventType: "sync_issue",
@@ -336,8 +324,8 @@ export function detectFeishuNotificationEvents(
         summary: `${shortMonthDay(lesson.date)} ${lesson.time} · ${lesson.syncReason.trim() || "ClassIn 同步或考勤回传异常"}`,
         studentName: student?.name || lesson.studentId,
         teacherName: teacher?.name || lesson.teacherId,
-        ownerLabel: admins.ownerLabel,
-        recipientAccountIds: admins.accountIds,
+        ownerLabel: "技术/系统管理员",
+        recipientAccountIds: [],
         actionPath: `/settings?tab=classin&lesson=${encodeURIComponent(lesson.id)}`,
         occurredAt: nowIso,
       });
@@ -533,10 +521,6 @@ export function detectFeishuNotificationEvents(
 
     if (prevStudent?.status !== "退费") {
       const hasPendingIssue = futureStep?.status === "待处理";
-      const admins = hasPendingIssue ? resolveSyncAdminRecipients(after) : null;
-      const recipients = [
-        ...new Set([...cs.accountIds, ...(admins?.accountIds ?? [])]),
-      ];
       const stopSummary = student.serviceStopResults
         .map((s) => `${s.step}（${s.status}）`)
         .join("、");
@@ -551,13 +535,11 @@ export function detectFeishuNotificationEvents(
           : "学员已办理退费，请跟进外部平台候课名单与服务权限停用范围。",
         studentName: student.name,
         ownerLabel: cs.ownerLabel,
-        recipientAccountIds: recipients,
+        recipientAccountIds: cs.accountIds,
         actionPath: `/students/${encodeURIComponent(student.id)}`,
         occurredAt: latestRefundEvent?.recordedAt || nowIso,
       });
     } else if (futureStep?.status === "待处理" && prevFutureStep?.status !== "待处理") {
-      const admins = resolveSyncAdminRecipients(after);
-      const recipients = [...new Set([...cs.accountIds, ...admins.accountIds])];
       events.push({
         eventType: "refund_stop",
         sourceKey: `refund-sync-fail:${student.id}:${latestRefundEvent?.id ?? "latest"}`,
@@ -567,7 +549,7 @@ export function detectFeishuNotificationEvents(
         summary: futureStep.detail || "部分未来课程在 ClassIn 取消未完成，请尽快核实。",
         studentName: student.name,
         ownerLabel: cs.ownerLabel,
-        recipientAccountIds: recipients,
+        recipientAccountIds: cs.accountIds,
         actionPath: `/students/${encodeURIComponent(student.id)}`,
         occurredAt: nowIso,
       });
@@ -631,6 +613,7 @@ export async function enqueueFeishuNotificationsForTransition(
     if (route.personal) {
       const seenOpenIds = new Set<string>();
       for (const accountId of event.recipientAccountIds) {
+        if (isAdminAccount(after, accountId)) continue;
         const binding = bindingByAccountId.get(accountId);
         if (!binding || seenOpenIds.has(binding.openId)) continue;
         seenOpenIds.add(binding.openId);

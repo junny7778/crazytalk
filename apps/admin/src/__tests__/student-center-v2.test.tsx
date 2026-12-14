@@ -272,4 +272,22 @@ describe("学员列表快捷操作", () => {
     const state = demoRepository.read();
     expect(state.events[0]).toMatchObject({type: "回访", studentId: state.students.find(s => s.name === "Jayden")!.id, visit: {stars: 4, text: "家长反馈课程进度合适"}});
   });
+
+  it("退费停用详情页统一展示「退费」文案并直接呈现 4 项停用处理结果", async () => {
+    const student = demoRepository.read().students[0];
+    demoRepository.execute({
+      type: "student.lifecycle",
+      studentId: student.id,
+      status: "退费",
+      reason: "测试详情页展示停用结果",
+    });
+    mount(`/students/${student.id}`);
+    const statusBox = await screen.findByRole("status");
+    expect(statusBox.textContent).toContain("当前退费");
+    expect(within(statusBox).getByText("固定安排")).toBeTruthy();
+    expect(within(statusBox).getByText("未来课程")).toBeTruthy();
+    expect(within(statusBox).getByText("候课名单")).toBeTruthy();
+    expect(within(statusBox).getByText("服务权限")).toBeTruthy();
+    expect(screen.queryByText("当前退款")).toBeNull();
+  });
 });

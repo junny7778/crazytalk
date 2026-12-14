@@ -323,7 +323,7 @@ export function AttendancePage() {
                 const { isAbsent, isLate, isEarly } = teacherResult(lesson);
                 const badges: { text: string; cls: string }[] = [];
                 if (isAbsent)
-                  badges.push({ text: t("absentBadge"), cls: "bad" });
+                  badges.push({ text: t("teacherAbsent"), cls: "bad" });
                 if (isLate)
                   badges.push({ text: t("lateBadge"), cls: "warn" });
                 if (isEarly)

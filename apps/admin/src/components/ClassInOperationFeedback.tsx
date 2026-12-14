@@ -86,6 +86,12 @@ export default function ClassInOperationFeedback({
     }
     return deduped;
   })();
+  const duplicateError = Boolean(
+    error &&
+      visibleOperations.some(
+        (o) => o.status === "failed" && o.message === error,
+      ),
+  );
   return (
     <>
       {query.error && <p role="alert">暂时无法获取处理结果，请稍后查看。</p>}
@@ -117,7 +123,7 @@ export default function ClassInOperationFeedback({
             )}
           </div>
         ))}
-      {error && <p role="alert">{error}</p>}
+      {error && !duplicateError && <p role="alert">{error}</p>}
     </>
   );
 }

@@ -1248,10 +1248,10 @@ describe("Teacher H5 Portal V2", () => {
     const l93Student = state.students.find((s) => s.id === l93.studentId)!;
     expect(l93Student.name).toBe("唐书瑶");
 
-    // 1. 我的考勤列表 -> 显示缺席
+    // 1. 我的考勤列表 -> 与详情页和学员课表统一显示「老师缺席」
     const attView = mountTeacher("/me/attendance");
     expect(attView.container.textContent).toContain(l93Student.name);
-    expect(screen.getAllByText("缺席").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("老师缺席").length).toBeGreaterThanOrEqual(1);
     cleanup();
 
     // 2. 课程详情页 /lessons/l93 -> 显示「老师缺席」而非「已完课」，且隐藏传图与下课打卡按钮
@@ -1283,5 +1283,71 @@ describe("Teacher H5 Portal V2", () => {
     fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog");
     expect(dialog.textContent).not.toContain("20:30");
+  });
+
+  it("已批准请假的未开始课次显示「老师请假」标签，月视图课数与日历排除已取消口径一致", () => {
+    demoRepository.initializeDemoSamples();
+    const state = structuredClone(demoRepository.read());
+    const tina = state.teachers[0]!;
+    const student = state.students[0]!;
+    const baseLesson = state.lessons[0]!;
+    state.lessons = state.lessons.map((l) => ({ ...l }));
+    state.lessons.push({
+      ...baseLesson,
+      id: "l-leave-tag-1",
+      studentId: student.id,
+      teacherId: tina.id,
+      date: DEMO_TODAY,
+      time: "18:00",
+      duration: 25,
+      kind: "固定课",
+      status: "未开始",
+      leaveFlag: true,
+      deducted: false,
+      sync: "已同步",
+      syncReason: "",
+      material: student.material || "Think 1",
+      attendance: "无数据",
+      note: "",
+    });
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    // 1. 首页时间轴显示「老师请假」而非「未开始」
+    const homeView = mountTeacher("/");
+    expect(homeView.container.textContent).toContain("老师请假");
+    cleanup();
+
+    // 2. 课程详情页显示「老师请假」标签
+    const detailView = mountTeacher("/lessons/l-leave-tag-1");
+    expect(detailView.container.querySelector(".th5-lesson-hero .th5-tag")?.textContent).toBe("老师请假");
+    cleanup();
+
+    // 3. 仅有已取消课的日期在月视图所选日期卡片展示「0 节课 · 含 1 节已取消」，与月历排除已取消口径一致
+    const curState = structuredClone(demoRepository.read());
+    curState.lessons = curState.lessons.filter((l) => l.date !== DEMO_TODAY);
+    curState.lessons.push({
+      ...baseLesson,
+      id: "l-only-cancel-today",
+      studentId: student.id,
+      teacherId: tina.id,
+      date: DEMO_TODAY,
+      time: "20:00",
+      duration: 25,
+      kind: "固定课",
+      status: "已取消",
+      deducted: false,
+      sync: "已同步",
+      syncReason: "",
+      material: student.material || "Think 1",
+      attendance: "无数据",
+      note: "仅取消课",
+    });
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(curState));
+    demoRepository.refresh();
+    const schedToday = mountTeacher("/schedule");
+    fireEvent.click(screen.getByRole("button", { name: "月视图" }));
+    expect(schedToday.container.textContent).toContain("0 节课 · 含 1 节已取消");
+    cleanup();
   });
 });

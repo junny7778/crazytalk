@@ -88,7 +88,9 @@ export function LessonDetailPage() {
             ? { label: t("completed"), cls: "good" }
             : lesson.status === "待确认"
               ? { label: t("pendingBadge"), cls: "warn" }
-              : { label: t("upcoming"), cls: "info" };
+              : lesson.leaveFlag
+                ? { label: t("teacherLeaveBadge"), cls: "warn" }
+                : { label: t("upcoming"), cls: "info" };
 
   const endTime = lessonEndClock(lesson.time, lesson.duration);
   const dateLabel =

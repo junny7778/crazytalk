@@ -55,6 +55,7 @@ const baseKindOptions: { value: TodoKindFilterValue; label: string }[] = [
   { value: "in_class_network", label: "课中网络异常" },
   { value: "student_frequent_cancel", label: "请假频繁" },
   { value: "student_frequent_absence", label: "缺席频繁" },
+  { value: "renewal_due", label: "待续费跟进" },
   { value: "cancel_verify", label: "取消课核实" },
   { value: "feedback", label: "学员反馈" },
 ];
@@ -107,6 +108,7 @@ function kindBadgeTone(
     case "offboard_notice":
     case "leave_review":
     case "student_frequent_cancel":
+    case "renewal_due":
       return "warning";
     case "teacher_absence":
     case "student_absence":

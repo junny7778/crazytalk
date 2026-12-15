@@ -7,6 +7,7 @@ import { purchasedDelivery, channelProjectSettlement } from "@crazytalk/shared";
 import { formatStudentProgress } from "@crazytalk/shared";
 import { syncManagementPath, hasSyncIssue } from "../lib/lessonSync";
 import DataTransferButton from "../components/DataTransferButton";
+import DashboardRenewalStats from "../components/DashboardRenewalStats";
 import { useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -62,7 +63,13 @@ export default function Dashboard() {
     }
     go(url.pathname+url.search);
   }
-  const tab = params.get("tab") === "utilization" ? "utilization" : "overview";
+  const rawTab = params.get("tab");
+  const tab =
+    rawTab === "utilization" && can("dashboard.utilization")
+      ? "utilization"
+      : rawTab === "renewal" && can("student.view")
+        ? "renewal"
+        : "overview";
   const today = new Date(DEMO_TODAY + "T12:00:00+08:00");
   const dateParts = new Intl.DateTimeFormat("zh-CN", {
     timeZone: "Asia/Shanghai",
@@ -164,9 +171,8 @@ export default function Dashboard() {
   const feedbackPending = data.feedback.filter(
     (f) => studentIds.has(f.studentId) && f.status !== "已完成",
   ).length;
-  const low = students.filter(
-    (s) =>
-      s.balance > 0 && s.balance <= data.rules.lowBalance,
+  const low = (allData.renewals ?? []).filter(
+    (r) => r.status === "待续费" && r.studentIds.some((id) => studentIds.has(id)),
   ).length;
   const unsynced = data.lessons.filter(hasSyncIssue).length;
   const closed = inPeriod.filter((l) => l.status === "已完成").length;
@@ -389,13 +395,13 @@ export default function Dashboard() {
     {
       id: "balance",
       label: "课时即将用完",
-      description: `有 ${low} 位学员剩余课时不超过 ${data.rules.lowBalance} 课时，需联系家长确认续费或后续安排。`,
-      emptyDescription: "暂无课时不足的学员，后续可继续留意学员课时余额。",
+      description: `当前待续费池有 ${low} 笔待跟进（剩余课时 ≤ ${data.rules.lowBalance}），需联系家长确认续费或后续安排。`,
+      emptyDescription: "暂无待续费学员，后续可继续留意学员课时余额。",
       action: "去跟进学员",
       count: low,
-      unit: "位",
+      unit: "单",
       urgent: false,
-      path: `/students?view=low${project === "全部项目" ? "" : `&project=${encodeURIComponent(project)}`}`,
+      path: `/students?mode=renewal&poolStatus=${encodeURIComponent("待续费")}${channel === "全部渠道" ? "" : `&channel=${encodeURIComponent(channel)}`}${project === "全部项目" ? "" : `&project=${encodeURIComponent(project)}`}`,
       permission: "student.view",
     },
   ].filter((reminder) => can(reminder.permission));
@@ -473,21 +479,26 @@ export default function Dashboard() {
             ...(can("dashboard.utilization")
               ? [{ value: "utilization", label: "老师利用率" }]
               : []),
+            ...(can("student.view")
+              ? [{ value: "renewal", label: "续费统计" }]
+              : []),
           ]}
         />
         <div className="dashboard-filters">
           <small>范围：{scope}</small>
           <OrganizationFilters data={allData} />
-          <Select
-            className="compact-select"
-            aria-label="看板时间范围"
-            value={period}
-            onValueChange={setPeriod}
-          >
-            <option>今天</option>
-            <option>本周</option>
-            <option>本月</option>
-          </Select>
+          {tab !== "renewal" && (
+            <Select
+              className="compact-select"
+              aria-label="看板时间范围"
+              value={period}
+              onValueChange={setPeriod}
+            >
+              <option>今天</option>
+              <option>本周</option>
+              <option>本月</option>
+            </Select>
+          )}
           <Select
             className="compact-select"
             aria-label="看板渠道"
@@ -513,7 +524,16 @@ export default function Dashboard() {
           </Select>
         </div>
       </div>
-      {tab === "overview" ? (
+      {tab === "renewal" ? (
+        <DashboardRenewalStats
+          allData={allData}
+          team={params.get("team") || ""}
+          group={params.get("group") || ""}
+          channel={channel}
+          project={project}
+          onNavigate={navigate}
+        />
+      ) : tab === "overview" ? (
         <>
           {needsCoreOnboarding && (
             <section aria-label="基础档案初始化引导">

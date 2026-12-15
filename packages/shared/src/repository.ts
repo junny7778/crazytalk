@@ -19,6 +19,12 @@ import { withDemoSchedulingSamples } from "./demoSchedulingSamples";
 import { withDemoPayrollSamples, withErikaSamples, withTeacherDemoPayslip } from "./demoPayrollSamples";
 import LZString from "lz-string";
 import { autoSettleLessons } from "./autoLessonSettlement";
+import {
+  RENEWAL_POOL_MIGRATION_BATCH,
+  getRenewalCurrentBalance,
+  migrateRenewalPool,
+  syncRenewalPool,
+} from "./renewals";
 import { scanMissingCheckInAlerts } from "./checkIn";
 import { processDueTeacherOffboardings } from "./teacherOffboard";
 import { getStudentScheduleProgress } from "./scheduling";
@@ -262,7 +268,8 @@ function read(): DemoState {
               if (student.balance > 0 && !funded.has(student.id)) createOpeningPackage(migrated.data, student, student.balance);
             refreshPackageBalances(migrated.data);
           }
-          if (migrated.changed || upgraded || packagesMigrated) {
+          const renewalsMigrated = migrateRenewalPool(migrated.data);
+          if (migrated.changed || upgraded || packagesMigrated || renewalsMigrated) {
             writeSnapshot(migrated.data);
             if (noticeRestored) localStorage.setItem(noticeRecoveryKey, "done");
             memory = migrated.data;
@@ -283,6 +290,7 @@ function read(): DemoState {
 function createDemoBase() {
   const base = migrateStudentIds(createSeed()).data;
   migratePackageBalances(base);
+  migrateRenewalPool(base);
   return base;
 }
 
@@ -504,7 +512,13 @@ function buildStandardDemo(base: DemoState) {
   const result = finalizeDemoLessonHistory(withDemoPayrollSamples(data));
   (result.importedBatches ??= []).push(standardDemoBatch);
   applyTeacherRichSamples(result);
-  return withTeacherDemoPayslip(result);
+  const withPayslip = withTeacherDemoPayslip(result);
+  withPayslip.importedBatches = (withPayslip.importedBatches ?? []).filter(
+    (batch) => batch !== RENEWAL_POOL_MIGRATION_BATCH,
+  );
+  withPayslip.renewals = [];
+  migrateRenewalPool(withPayslip);
+  return withPayslip;
 }
 
 export const demoRepository = {
@@ -563,7 +577,10 @@ export const demoRepository = {
       now,
       getStudentScheduleProgress,
     );
-    const after = scanMissingCheckInAlerts(offboarded, now);
+    const after = syncRenewalPool(
+      scanMissingCheckInAlerts(offboarded, now),
+      { nowMs: now, triggerSource: "lesson_deduct" },
+    );
     if (after !== before) save(after);
     return after;
   },
@@ -627,6 +644,17 @@ export const demoRepository = {
           if (p && command.decision === "扣课" && now.attendance === "正常")
             p.lessons--;
         }
+        refreshPackageBalances(latest);
+        const undoneIds = new Set(ids);
+        latest.renewals = (latest.renewals ?? []).filter(
+          (r) =>
+            !(
+              r.status === "待续费" &&
+              r.triggerLessonId &&
+              undoneIds.has(r.triggerLessonId) &&
+              getRenewalCurrentBalance(r, latest) > latest.rules.lowBalance
+            ),
+        );
         latest.revision++;
         latest.events.unshift({
           id: crypto.randomUUID(),
@@ -644,7 +672,10 @@ export const demoRepository = {
     return { message: result.message, data: result.data, undo };
   },
   reset() {
-    save(migrateStudentIds(createSeed()).data);
+    const base = migrateStudentIds(createSeed()).data;
+    migratePackageBalances(base);
+    migrateRenewalPool(base);
+    save(base);
   },
   refresh() {
     memory = undefined;

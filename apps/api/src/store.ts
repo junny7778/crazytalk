@@ -2,6 +2,7 @@ import { initializeTeacherNumbers } from "../../../packages/shared/src/teacherNu
 import { initializeTeacherTags } from "../../../packages/shared/src/teacherTags";
 import { migrateStudentLevels } from "../../../packages/shared/src/studentSurvey";
 import { migrateStudentVisitSummaries } from "../../../packages/shared/src/studentVisits";
+import { migrateRenewalPool } from "../../../packages/shared/src/renewals";
 import {
   migrateStudentOwners,
   migrateTeamCatalog,
@@ -51,6 +52,7 @@ export const collections = {
   trainingCourses: "TrainingCourse",
   trainingAttempts: "TrainingAttempt",
   studentFeedbacks: "StudentFeedback",
+  renewals: "RenewalRecord",
 } as const;
 
 export type CollectionKey = keyof typeof collections;
@@ -333,7 +335,7 @@ async function readRawStateFromTx(
     revision: 0,
     packageBalanceVersion: 2,
     importedBatches: [],
-    rules: { lowBalance: 8, trainingRequired: false },
+    rules: { lowBalance: 10, trainingRequired: false },
     connection: "未连接",
     language: "zh",
     ...(settings?.data as Record<string, unknown>),
@@ -451,6 +453,7 @@ export async function readAuthoritativeSnapshot(): Promise<SnapshotView> {
             migrateRolesAndScopesV1(state) ||
             migrateStudentLevels(state) ||
             migrateStudentVisitSummaries(state) ||
+            migrateRenewalPool(state) ||
             syncTeacherDbAccountsInMemory(state, teacherDbAccounts)
           ) {
             needsMigration = true;
@@ -522,6 +525,7 @@ export async function readState(
   const rolesScopesChanged = migrateRolesAndScopesV1(state);
   const levelsChanged = migrateStudentLevels(state);
   const visitSummariesChanged = migrateStudentVisitSummaries(state);
+  const renewalsChanged = migrateRenewalPool(state);
   const teacherDbAccounts = await tx.account.findMany({
     where: { teacherId: { not: null } },
   });
@@ -540,6 +544,7 @@ export async function readState(
     rolesScopesChanged ||
     levelsChanged ||
     visitSummariesChanged ||
+    renewalsChanged ||
     teacherAccountsSynced
   ) {
     await writeState(tx, state, before, positions);

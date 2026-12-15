@@ -15,6 +15,7 @@ import { applyHalfMonthCommand, changeTeacherRate, rememberLessonPay, rulesForPe
 import { beijingDateString, checkInWindowStatus, formatEndClock, resolveCheckInRecipients } from "./checkIn";
 import { autoSettleLessons } from "./autoLessonSettlement";
 import { syncStudentRiskTasks } from "./studentRisk";
+import { syncRenewalPool } from "./renewals";
 import {
   STUDENT_FEEDBACK_MIN_WORDS,
   countFeedbackWords,
@@ -4851,9 +4852,19 @@ export function transition(
   }
   migrateStudentOwners(data);
   refreshOffboardRebooking(data);
+  const nowMs = operationsNow();
   if (command.type === "report.save") {
-    return { data: autoSettleLessons(data, operationsNow()), message };
+    const settled = autoSettleLessons(data, nowMs);
+    return {
+      data: syncRenewalPool(settled, {
+        nowMs,
+        todayOverride: DEMO_TODAY,
+        triggerSource: "lesson_deduct",
+      }),
+      message,
+    };
   }
+  let nextState = data;
   if (
     [
       "lesson.cancel",
@@ -4865,7 +4876,60 @@ export function transition(
       "student.lifecycle",
     ].includes(command.type)
   ) {
-    return { data: syncStudentRiskTasks(data, operationsNow(), DEMO_TODAY), message };
+    nextState = syncStudentRiskTasks(nextState, nowMs, DEMO_TODAY);
   }
-  return { data, message };
+  if ((command.type === "credit.add" || command.type === "order.buy") && command.kind === "续费") {
+    nextState = syncRenewalPool(nextState, {
+      nowMs,
+      todayOverride: DEMO_TODAY,
+      triggerSource: "lesson_deduct",
+      renewalCredit: nextState.credits[0],
+    });
+  } else if (
+    [
+      "credit.add",
+      "credit.deduct",
+      "order.buy",
+      "order.join",
+      "lesson.resolve",
+      "lesson.correct",
+      "lesson.cancel",
+      "lesson.verifyCancel",
+      "student.create",
+      "student.import",
+      "student.lifecycle",
+      "student.edit",
+      "student.details.update",
+      "student.profile",
+      "student.bindClassIn",
+      "account.save",
+      "rules.save",
+    ].includes(command.type)
+  ) {
+    const triggerSource =
+      command.type === "credit.deduct"
+        ? "credit_deduct"
+        : command.type === "student.import"
+          ? "import"
+          : command.type === "student.create"
+            ? "create"
+            : command.type === "student.lifecycle"
+              ? "resume"
+              : command.type === "rules.save"
+                ? "rules_change"
+                : "lesson_deduct";
+    const triggerLessonId =
+      command.type === "lesson.resolve"
+        ? command.ids[0]
+        : command.type.startsWith("lesson.") && "id" in command
+          ? command.id
+          : undefined;
+    nextState = syncRenewalPool(nextState, {
+      nowMs,
+      todayOverride: DEMO_TODAY,
+      triggerSource,
+      triggerLessonId,
+    });
+  }
+  return { data: nextState, message };
 }

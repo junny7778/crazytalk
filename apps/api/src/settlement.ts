@@ -9,6 +9,7 @@ import { rulesForPeriod } from "../../../packages/shared/src/halfMonthPayroll";
 import { endTime } from "../../../packages/shared/src/seed";
 import { processDueTeacherOffboardings } from "../../../packages/shared/src/teacherOffboard";
 import { syncStudentRiskTasks } from "../../../packages/shared/src/studentRisk";
+import { syncRenewalPool } from "../../../packages/shared/src/renewals";
 import { getStudentScheduleProgress } from "../../../packages/shared/src/scheduling";
 import { queueClassInChanges } from "./integrations/outbox";
 
@@ -151,7 +152,10 @@ export function computeSettlementTransition(
       ],
     };
   }
-  return syncStudentRiskTasks(after, now);
+  return syncRenewalPool(syncStudentRiskTasks(after, now), {
+    nowMs: now,
+    triggerSource: "lesson_deduct",
+  });
 }
 
 async function loadInClassMappings(

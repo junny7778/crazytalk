@@ -560,4 +560,66 @@ describe("detectFeishuNotificationEvents 全量 1~8 + 9-A + 9-B 事件识别", (
     expect(riskAbsence.categoryLabel).toBe("缺席频繁");
     expect(riskAbsence.recipientAccountIds).toContain("u2");
   });
+
+  it("学员新进入待续费池时仅触发飞书私信负责教务（不发群），存量初始化(init)不发飞书", () => {
+    const cfg = baseConfig();
+    const route = resolveEventRoute(cfg, "renewal_due");
+    expect(route.enabled).toBe(true);
+    expect(route.personal).toBe(true);
+    expect(route.chatIds).toEqual([]);
+
+    const before = createSeed();
+    const after = structuredClone(before);
+    const student = after.students[0]!;
+    student.ownerAccountId = "u2";
+    student.owner = "Rita";
+
+    after.renewals = [
+      {
+        id: "ren-new-1",
+        poolKey: `student:${student.id}`,
+        studentId: student.id,
+        studentIds: [student.id],
+        cycleNo: 1,
+        status: "待续费",
+        enteredAt: "2026-11-01T10:00:00+08:00",
+        enteredDate: "2026-11-01",
+        enteredMonth: "2026-11",
+        enteredBalance: 8,
+        triggerSource: "lesson_deduct",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        team: "A队",
+        group: "二组",
+        channel: student.channel,
+        project: student.project,
+      },
+      {
+        id: "ren-init-1",
+        poolKey: "student:init-skip",
+        studentId: student.id,
+        studentIds: [student.id],
+        cycleNo: 1,
+        status: "待续费",
+        enteredAt: "2026-11-01T10:00:00+08:00",
+        enteredDate: "2026-11-01",
+        enteredMonth: "2026-11",
+        enteredBalance: 5,
+        triggerSource: "init",
+        owner: "Rita",
+        ownerAccountId: "u2",
+        team: "A队",
+        group: "二组",
+        channel: student.channel,
+        project: student.project,
+      },
+    ];
+
+    const detected = detectFeishuNotificationEvents(before, after, Date.parse("2026-11-01T12:00:00+08:00"));
+    const renewalEvents = detected.filter((e) => e.eventType === "renewal_due");
+    expect(renewalEvents).toHaveLength(1);
+    expect(renewalEvents[0].sourceKey).toBe("ren-new-1");
+    expect(renewalEvents[0].recipientAccountIds).toEqual(["u2"]);
+    expect(renewalEvents[0].actionPath).toContain(`openRenewal=${encodeURIComponent(student.id)}`);
+  });
 });

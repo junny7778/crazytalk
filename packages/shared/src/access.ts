@@ -1014,6 +1014,12 @@ export function scopeState(
           ? teacherIds.has(item.teacherId)
           : studentIds.has(item.studentId),
     ),
+    renewals:
+      teacherId || !can("student.view")
+        ? []
+        : (state.renewals ?? []).filter((item) =>
+            item.studentIds.some((id) => studentIds.has(id)),
+          ),
     roles: identity.roleId === "admin"
       ? [superAdminRole(), ...state.roles.filter((role) => role.id !== "admin")]
       : state.roles.filter(

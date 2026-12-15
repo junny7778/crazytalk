@@ -57,3 +57,4 @@ export { schedulingBookingIssue, teacherSchedulingAccountIssue } from "./schedul
 export * from "./adminWork";
 export * from "./studentRisk";
 export * from "./studentVisits";
+export * from "./renewals";

@@ -229,14 +229,16 @@ describe("学生原表表单与客户操作", () => {
       `/students/${saved?.id}?tab=credits&action=credit`,
     );
   });
-  it("续费记录业务日期并累加到原套餐余额", async () => {
+  it("续费合并单续费时间并拆分业务日期与occurredAt，同时更新续费池", async () => {
     const before = structuredClone(demoRepository.read().students[0]);
     mount(<Action action="credit" />);
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "续费" }));
     });
     await change("续费课时数", "144");
-    await change("业务日期", "2026-10-20");
+    expect(screen.queryByLabelText("业务日期")).toBeNull();
+    expect(screen.queryByLabelText("实际续费时间")).toBeNull();
+    await change("续费时间", "2026-10-20T14:30");
     expect(screen.queryByLabelText("充值金额")).toBeNull();
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "确认加 144 课时" }));
@@ -253,6 +255,14 @@ describe("学生原表表单与客户操作", () => {
       type: "续费",
       units: 144,
       date: "2026-10-20",
+      occurredAt: "2026-10-20T14:30:00+08:00",
+    });
+    expect(
+      demoRepository.read().renewals.find((r) => r.studentId === before.id && r.renewedUnits === 144),
+    ).toMatchObject({
+      status: "已续费",
+      renewedDate: "2026-10-20",
+      renewedUnits: 144,
     });
     expect(demoRepository.read().students[0]).toMatchObject({
       balance: before.balance + 144,

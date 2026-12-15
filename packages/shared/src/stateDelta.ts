@@ -28,6 +28,7 @@ export const STATE_COLLECTION_KEYS = [
   "trainingCourses",
   "trainingAttempts",
   "studentFeedbacks",
+  "renewals",
 ] as const;
 
 export type StateCollectionKey = (typeof STATE_COLLECTION_KEYS)[number];

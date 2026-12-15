@@ -14,6 +14,7 @@ import {
   type FeedbackScreenshot,
   canChangeStudentLesson,
   DEMO_TODAY,
+  operationsNow,
   getStudentSummary,
   addDays,
   teacherName,
@@ -55,6 +56,11 @@ export type StudentAction =
   | "edit"
   | "referral"
   | "compensate";
+function defaultRenewalDateTime() {
+  const hhmm = new Date(operationsNow() + 8 * 3600_000).toISOString().slice(11, 16);
+  return `${DEMO_TODAY}T${hhmm}`;
+}
+
 export function StudentActionModal({
   student,
   action,
@@ -62,6 +68,8 @@ export function StudentActionModal({
   initialLessonId,
   initialFeedbackId,
   initialVisitMonth,
+  initialKind,
+  initialVisitTags,
 }: {
   student: Student;
   action: StudentAction | null;
@@ -69,6 +77,8 @@ export function StudentActionModal({
   initialLessonId?: string;
   initialFeedbackId?: string;
   initialVisitMonth?: string;
+  initialKind?: "新购" | "续费" | "补偿" | "赠送";
+  initialVisitTags?: VisitTag[];
   onFeedback?: (feedbackId?: string) => void;
 }) {
   const { data, act, can } = useDemo();
@@ -99,7 +109,7 @@ export function StudentActionModal({
   const orderKey = useRef("");
 
   const [businessDate, setBusinessDate] = useState(DEMO_TODAY);
-  const [occurredAt, setOccurredAt] = useState("");
+  const [renewalDateTime, setRenewalDateTime] = useState(defaultRenewalDateTime);
   const [feedbackId, setFeedbackId] = useState("");
   const [referrerId, setReferrerId] = useState("");
   const [note, setNote] = useState("");
@@ -144,10 +154,19 @@ export function StudentActionModal({
     setVisitScreenshotError("");
     const resolvedVisitMonth = initialVisitMonth || currentVisitMonth();
     setVisitMonth(resolvedVisitMonth);
-    setVisitTags([]);
-    setUnits(action === "compensate" ? 1 : 72);
+    setVisitTags(initialVisitTags ?? []);
+    const nextKind = action === "compensate" ? "补偿" : initialKind || "新购";
+    setUnits(
+      action === "compensate"
+        ? 1
+        : nextKind === "新购"
+          ? 72
+          : nextKind === "续费"
+            ? 5
+            : 1,
+    );
     setAmount("");
-    setOccurredAt("");
+    setRenewalDateTime(defaultRenewalDateTime());
     orderKey.current=crypto.randomUUID();
     setNote("");
     setAck(false);
@@ -157,7 +176,6 @@ export function StudentActionModal({
     )
       ? initialFeedbackId || ""
       : "";
-    const nextKind = action === "compensate" ? "补偿" : "新购";
     setFeedbackId(nextFeedbackId);
     setKind(nextKind);
     setReferrerId("");
@@ -198,7 +216,7 @@ export function StudentActionModal({
       ack: false,
     });
     setConfirmDiscard(false);
-  }, [action, student.id, initialLessonId, initialFeedbackId, initialVisitMonth]);
+  }, [action, student.id, initialLessonId, initialFeedbackId, initialVisitMonth, initialKind, initialVisitTags]);
   useEffect(() => {
     setAck(false);
   }, [teacherId, date, time, lessonId]);
@@ -313,15 +331,22 @@ export function StudentActionModal({
             const parsedAmount = amount.trim() === "" ? undefined : Number(amount);
             if (parsedAmount !== undefined && (!Number.isFinite(parsedAmount) || parsedAmount < 0))
               throw new Error("实收金额需为非负数");
-            const occurredIso =
-              isRenewal && occurredAt
-                ? occurredAt.length === 16
-                  ? `${occurredAt}:00+08:00`
-                  : occurredAt
-                : undefined;
+            let effectiveDate = businessDate;
+            let occurredIso: string | undefined;
+            if (isRenewal) {
+              const normalized = renewalDateTime.trim();
+              if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(normalized)) {
+                throw new Error("请填写有效的续费时间");
+              }
+              effectiveDate = normalized.slice(0, 10);
+              occurredIso =
+                normalized.length === 16
+                  ? `${normalized}:00+08:00`
+                  : `${normalized}+08:00`;
+            }
             cmd = memberOrders.length
-              ? { type: "credit.add", purchaseId: orderKey.current, studentId: student.id, units, kind, date: businessDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}), ...(occurredIso ? { occurredAt: occurredIso } : {}) }
-              : { type: "order.buy", id: orderKey.current, studentId: student.id, studentIds: [student.id], units, kind, date: businessDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}), ...(occurredIso ? { occurredAt: occurredIso } : {}) };
+              ? { type: "credit.add", purchaseId: orderKey.current, studentId: student.id, units, kind, date: effectiveDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}), ...(occurredIso ? { occurredAt: occurredIso } : {}) }
+              : { type: "order.buy", id: orderKey.current, studentId: student.id, studentIds: [student.id], units, kind, date: effectiveDate, note, ...(parsedAmount !== undefined ? { amount: parsedAmount } : {}), ...(occurredIso ? { occurredAt: occurredIso } : {}) };
             break;
           }
           cmd = {
@@ -541,7 +566,7 @@ export function StudentActionModal({
             )}
           </>
         )}
-        {(isCredit || action === "referral") && (
+        {((isCredit && !isRenewal) || action === "referral") && (
           <Field label="业务日期" required>
             <DatePicker
               placeholder="业务日期"
@@ -552,12 +577,16 @@ export function StudentActionModal({
           </Field>
         )}
         {isCredit && isRenewal && (
-          <Field label="实际续费时间（北京时间，选填）" hint="用于补录或跨天续费时精确匹配续费前最后一位授课老师。">
+          <Field
+            label="续费时间（北京时间）"
+            required
+            hint="用于记录续费日期、归属统计月份及精准匹配续费前最后一位授课老师；支持补录历史时间。"
+          >
             <input
-              aria-label="实际续费时间"
+              aria-label="续费时间"
               type="datetime-local"
-              value={occurredAt}
-              onChange={(e) => setOccurredAt(e.target.value)}
+              value={renewalDateTime}
+              onChange={(e) => setRenewalDateTime(e.target.value)}
             />
           </Field>
         )}

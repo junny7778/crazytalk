@@ -91,6 +91,9 @@ export default function StudentDetail() {
   const [action, setAction] = useState<StudentAction | null>(null);
   const [initialLessonId, setInitialLessonId] = useState<string>();
   const [initialFeedbackId, setInitialFeedbackId] = useState<string>();
+  const [initialCreditKind, setInitialCreditKind] = useState<
+    "新购" | "续费" | "补偿" | "赠送" | undefined
+  >();
   const [lessonId, setLessonId] = useState<string | null>(null);
   const [feedbackId, setFeedbackId] = useState<string | null>(null);
   const [record, setRecord] = useState<StudentRecordTarget | null>(null);
@@ -229,10 +232,12 @@ export default function StudentDetail() {
     next: StudentAction,
     selectedLesson?: string,
     selectedFeedback?: string,
+    selectedCreditKind?: "新购" | "续费" | "补偿" | "赠送",
   ) {
     if (moreRef.current) moreRef.current.open = false;
     setInitialLessonId(selectedLesson);
     setInitialFeedbackId(selectedFeedback);
+    setInitialCreditKind(selectedCreditKind);
     setAction(next);
   }
   function openFeedback(selectedId?: string) {
@@ -583,6 +588,7 @@ export default function StudentDetail() {
         <StudentCredits
           student={student}
           onAction={openAction}
+          onRenew={() => openAction("credit", undefined, undefined, "续费")}
           onOpen={setRecord}
         />
       )}
@@ -650,8 +656,12 @@ export default function StudentDetail() {
           action={action}
           initialLessonId={initialLessonId}
           initialFeedbackId={initialFeedbackId}
+          initialKind={initialCreditKind}
           onFeedback={openFeedback}
-          onClose={() => setAction(null)}
+          onClose={() => {
+            setAction(null);
+            setInitialCreditKind(undefined);
+          }}
         />
       )}
       {lessonId && (

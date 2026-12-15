@@ -11,6 +11,7 @@ export const FEISHU_EVENT_TYPES = [
   "offboard_rebooking",
   "student_frequent_cancel",
   "student_frequent_absence",
+  "renewal_due",
   "sync_issue",
   "cancel_verify",
   "refund_stop",
@@ -32,6 +33,7 @@ export const DEFAULT_EVENT_GROUP_SLOTS: Record<FeishuEventType, FeishuGroupSlot[
   offboard_rebooking: ["ops"],
   student_frequent_cancel: ["ops"],
   student_frequent_absence: ["ops"],
+  renewal_due: [],
   sync_issue: ["tech"],
   cancel_verify: ["ops"],
   refund_stop: ["ops"],
@@ -158,7 +160,7 @@ export function resolveEventRoute(
   if (!chatIds.length && eventType === "sync_issue" && config.groups.ops) {
     chatIds = [config.groups.ops];
   }
-  if (!chatIds.length && config.groups.all) {
+  if (!chatIds.length && slots.length > 0 && config.groups.all) {
     chatIds = [config.groups.all];
   }
   return { enabled: true, personal, chatIds };

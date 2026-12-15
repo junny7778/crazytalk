@@ -507,3 +507,11 @@ model FeishuDelivery {
   @@index([eventType, createdAt])
   @@index([sourceKey])
 }
+
+model RenewalRecord {
+  id       String @id
+  position Int
+  data     Json
+
+  @@index([position])
+}

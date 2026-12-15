@@ -7,6 +7,7 @@ import {
   type DemoState,
 } from "../../../packages/shared/src/model";
 import { refreshPackageBalances } from "../../../packages/shared/src/packageBalances";
+import { getRenewalCurrentBalance } from "../../../packages/shared/src/renewals";
 export const undoSchema = z.object({
   before: z.array(lessonSchema),
   after: z.array(lessonSchema),
@@ -97,5 +98,14 @@ export function undoConfirmation(
     operator,
   });
   refreshPackageBalances(state);
+  state.renewals = (state.renewals ?? []).filter(
+    (r) =>
+      !(
+        r.status === "待续费" &&
+        r.triggerLessonId &&
+        targetIds.has(r.triggerLessonId) &&
+        getRenewalCurrentBalance(r, state) > state.rules.lowBalance
+      ),
+  );
   return state;
 }

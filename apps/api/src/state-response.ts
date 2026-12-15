@@ -418,6 +418,15 @@ export function tryBuildScopedDelta(
           )
             ? raw
             : null;
+        case "renewals": {
+          if (teacherId || !canBusiness(state, identity, "student.view")) {
+            return null;
+          }
+          const rStudentIds = Array.isArray(row.studentIds)
+            ? (row.studentIds as string[])
+            : [String(row.studentId ?? "")];
+          return rStudentIds.some((id) => studentIds.has(id)) ? raw : null;
+        }
         default:
           return raw;
       }
@@ -458,6 +467,7 @@ export function tryBuildScopedDelta(
       "accounts",
       "leaves",
       "feedback",
+      "renewals",
     ];
     if (
       todoAffectingKeys.some((ck) => byKey.has(ck)) ||

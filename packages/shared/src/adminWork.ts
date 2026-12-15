@@ -14,6 +14,7 @@ import {
 } from "./model";
 import { studentInScope, studentOrganization } from "./organization";
 import { getStateIndexes } from "./stateIndexes";
+import { formatRenewalStudentNames, getRenewalCurrentBalance } from "./renewals";
 
 export type AdminViewIdentity = {
   roleId: string;
@@ -43,6 +44,7 @@ export type AdminNotificationItem = {
     | "availability_conflict"
     | "student_frequent_cancel"
     | "student_frequent_absence"
+    | "renewal_due"
     | "cancel_verify"
     | "refund_stop"
     | "sync_issue"
@@ -1461,6 +1463,80 @@ export function buildAdminTodos(
     });
   }
 
+  // 5. Renewal pool todos (auto-closed on renewal recharge or service exit)
+  for (const r of state.renewals ?? []) {
+    if (r.triggerSource === "early_renewal") continue;
+    const student = indexes.studentsById.get(r.studentId);
+    const { primaryName, displayName } = formatRenewalStudentNames(r, indexes.studentsById);
+    const opsInfo = resolveOpsOwner(state, student, r.owner, r.ownerAccountId);
+    const inOpsScope = studentWithinOpsScope(state, identity, account, student);
+    const isAnyOpsOrAdmin =
+      identity.roleId === "admin" || isOpsRole(identity.roleId);
+    const currentBalance = getRenewalCurrentBalance(r, state, indexes);
+    const notificationId = `renewal:${r.id}`;
+    const acks = firstAckList(state, notificationId);
+    const status: AdminTodoItem["status"] =
+      r.status === "待续费" ? "待处理" : "已完成";
+    const mine =
+      opsInfo.ownerAccountIds.includes(myAccountId) ||
+      (Boolean(account?.name) && opsInfo.ownerName === account?.name);
+
+    todos.push({
+      id: `todo:renewal:${r.id}`,
+      kind: "renewal_due",
+      categoryLabel: "待续费跟进",
+      title: `待续费跟进：${displayName}`,
+      summary:
+        r.status === "待续费"
+          ? `剩余 ${currentBalance} 课时（${r.enteredDate} 入池，入池时 ${r.enteredBalance} 课时），请及时联系家长跟进续费`
+          : r.status === "已续费"
+            ? `已续费 +${r.renewedUnits ?? 0} 课时（续费日期 ${r.renewedDate || ""}）`
+            : `已办理${r.exitReason || "停用"}，自动退出待续费池`,
+      status,
+      ownerRole: "ops",
+      ownerName: opsInfo.ownerName,
+      opsOwnerName: opsInfo.ownerName,
+      ownerAccountIds: opsInfo.ownerAccountIds,
+      team: r.status === "待续费" ? opsInfo.team : r.team || opsInfo.team,
+      group: r.status === "待续费" ? opsInfo.group : r.group || opsInfo.group,
+      studentId: r.studentId,
+      studentName: primaryName,
+      renewalId: r.id,
+      notificationId,
+      acks,
+      canNavigateStudent:
+        Boolean(student) &&
+        identity.can("student.view") &&
+        (identity.roleId === "admin" || inOpsScope),
+      createdAt: r.enteredAt,
+      completedAt:
+        r.status === "已续费"
+          ? r.renewedAt
+          : r.status === "已退池"
+            ? r.exitedAt
+            : undefined,
+      completedBy: status === "已完成" ? "系统" : undefined,
+      result:
+        r.status === "已续费"
+          ? `已续费 +${r.renewedUnits ?? 0} 课时（${r.renewedDate || ""}）`
+          : r.status === "已退池"
+            ? `学员已${r.exitReason || "停用"}，自动退出待续费池`
+            : undefined,
+      actionPath: `/students?mode=renewal&openRenewal=${encodeURIComponent(r.studentId)}`,
+      actionLabel: "去续费",
+      completionMode: "auto",
+      canAct:
+        r.status === "待续费" &&
+        isAnyOpsOrAdmin &&
+        (identity.roleId === "admin" || inOpsScope) &&
+        identity.can("credit.add"),
+      canNavigate:
+        (identity.roleId === "admin" || inOpsScope) &&
+        identity.can("student.view"),
+      mine,
+    });
+  }
+
   return todos.sort((a, b) => {
     if (a.status !== b.status) return a.status === "待处理" ? -1 : 1;
     if (a.status === "待处理") {
@@ -2356,6 +2432,73 @@ export function buildAdminNotifications(
         actions,
       });
     }
+  }
+
+  // 3.8 Renewal pool entry notifications (targeted to student owner / ops_lead / admin; exclude historical init)
+  for (const r of state.renewals ?? []) {
+    if (r.status !== "待续费" || r.triggerSource === "init") continue;
+    const student = indexes.studentsById.get(r.studentId);
+    let targeted = false;
+    if (identity.roleId === "admin") {
+      targeted = true;
+    } else if (identity.roleId === "ops_lead") {
+      targeted =
+        !account ||
+        !student ||
+        studentInScope(state, student, account.scope, account);
+    } else if (identity.roleId === "ops") {
+      if (!account) {
+        targeted = true;
+      } else {
+        const hasExplicitOwner = Boolean(
+          r.ownerAccountId ||
+            student?.ownerAccountId ||
+            (r.owner?.trim() && r.owner.trim() !== "待分配") ||
+            (student?.owner?.trim() && student.owner.trim() !== "待分配"),
+        );
+        targeted = hasExplicitOwner
+          ? isStudentOwnerMatch(student, account, r.owner, r.ownerAccountId)
+          : !student || studentInScope(state, student, account.scope, account);
+      }
+    }
+    if (!targeted) continue;
+
+    const { primaryName, displayName } = formatRenewalStudentNames(r, indexes.studentsById);
+    const currentBalance = getRenewalCurrentBalance(r, state, indexes);
+    const id = `renewal:${r.id}`;
+    const ackState = resolveNotificationAcks(state, id, myAccountId);
+    const actions: AdminNotificationAction[] = [];
+    if (identity.can("credit.add")) {
+      actions.push({
+        label: "去续费",
+        path: `/students?mode=renewal&openRenewal=${encodeURIComponent(r.studentId)}`,
+        variant: "primary",
+      });
+    }
+    if (identity.can("student.view")) {
+      actions.push({
+        label: "查看待续费池",
+        path: "/students?mode=renewal&poolStatus=待续费",
+        variant: "ghost",
+      });
+    }
+
+    items.push({
+      id,
+      kind: "renewal_due",
+      categoryLabel: "待续费提醒",
+      tone: "warning",
+      title: `学员进入待续费池：${displayName}`,
+      body: `${r.owner || "待分配"} · 当前剩余 ${currentBalance} 课时（入池日期 ${r.enteredDate}），请及时联系家长确认续费。`,
+      studentName: primaryName,
+      detailLine: `剩余 ${currentBalance} 课时 · ${r.enteredDate} 入池`,
+      timestamp: r.enteredAt,
+      sortAt: sortTimestamp(r.enteredAt),
+      hasTodo: true,
+      todoId: `todo:renewal:${r.id}`,
+      ...ackState,
+      actions,
+    });
   }
 
   return items.sort((a, b) => b.sortAt - a.sortAt || a.id.localeCompare(b.id));

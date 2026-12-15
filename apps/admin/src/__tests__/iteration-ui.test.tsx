@@ -85,8 +85,64 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
 
     await choose("问卷状态筛选", "全部问卷状态");
     await choose("剩余课时筛选", "0 课时");
-    const zeroRows = ritaStudents.filter((s) => s.balance === 0);
-    expect(screen.getAllByRole("row")).toHaveLength(zeroRows.length + 1);
+    const zeroRows = state.students.filter((s) => s.balance === 0);
+    expect(screen.getAllByRole("row")).toHaveLength(Math.min(25, zeroRows.length) + 1);
+
+    await choose("剩余课时筛选", "≤10 课时");
+    const lte10Rows = state.students.filter((s) => s.balance <= 10);
+    expect(screen.getAllByRole("row")).toHaveLength(Math.min(25, lte10Rows.length) + 1);
+
+    await choose("剩余课时筛选", "≤20 课时");
+    const lte20Rows = state.students.filter((s) => s.balance <= 20);
+    expect(screen.getAllByRole("row")).toHaveLength(Math.min(25, lte20Rows.length) + 1);
+
+    await choose("剩余课时筛选", ">20 课时");
+    const gt20Rows = state.students.filter((s) => s.balance > 20);
+    expect(screen.getAllByRole("row")).toHaveLength(Math.min(25, gt20Rows.length) + 1);
+
+    await choose("剩余课时筛选", "全部课时");
+    expect(screen.getAllByRole("row")).toHaveLength(Math.min(25, state.students.length) + 1);
+  });
+
+  it("T2.1b 剩余课时筛选边界值（0 / 10 / 11 / 20 / 21）精确匹配", async () => {
+    const state = demoRepository.read();
+    const sampleBalances = [0, 10, 11, 20, 21];
+    const targetStudents = state.students.slice(0, 5).map((s, idx) => ({
+      ...s,
+      name: `边界测试学员${idx + 1}`,
+      chineseName: `边界测试学员${idx + 1}`,
+      balance: sampleBalances[idx],
+    }));
+    state.students = targetStudents;
+    state.orders = [];
+    state.lessons = [];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    mount(<Students />, "/students");
+
+    await choose("剩余课时筛选", "0 课时");
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    expect(screen.getByText("边界测试学员1")).toBeTruthy();
+
+    await choose("剩余课时筛选", "≤10 课时");
+    expect(screen.getAllByRole("row")).toHaveLength(3);
+    expect(screen.getByText("边界测试学员1")).toBeTruthy();
+    expect(screen.getByText("边界测试学员2")).toBeTruthy();
+    expect(screen.queryByText("边界测试学员3")).toBeNull();
+
+    await choose("剩余课时筛选", "≤20 课时");
+    expect(screen.getAllByRole("row")).toHaveLength(5);
+    expect(screen.getByText("边界测试学员4")).toBeTruthy();
+    expect(screen.queryByText("边界测试学员5")).toBeNull();
+
+    await choose("剩余课时筛选", ">20 课时");
+    expect(screen.getAllByRole("row")).toHaveLength(2);
+    expect(screen.getByText("边界测试学员5")).toBeTruthy();
+    expect(screen.queryByText("边界测试学员4")).toBeNull();
+
+    await choose("剩余课时筛选", "全部课时");
+    expect(screen.getAllByRole("row")).toHaveLength(6);
   });
 
   it("T2.2/T1.4 加课时区分新购(72/144)与续费(自由输入如5节)，服务跟进移除登记补偿", async () => {

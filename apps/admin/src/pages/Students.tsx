@@ -20,7 +20,9 @@ import {
   visitEventTags,
   isValidVisitMonth,
   visitScreenshots,
+  type VisitTag,
 } from "@crazytalk/shared";
+import StudentRenewalPool from "../components/StudentRenewalPool";
 import ListPagination from "../components/ListPagination";
 import DataTransferButton from "../components/DataTransferButton";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -156,9 +158,9 @@ function studentSurveyStatus(s: Student): "已完成" | "待填写" | "未发放
 function matchesBalanceRange(balance: number, range: string) {
   if (!range) return true;
   if (range === "0") return balance === 0;
-  if (range === "1-8") return balance > 0 && balance <= 8;
-  if (range === "9-24") return balance > 8 && balance <= 24;
-  if (range === "25+") return balance > 24;
+  if (range === "lte10") return balance <= 10;
+  if (range === "lte20") return balance <= 20;
+  if (range === "gt20") return balance > 20;
   return true;
 }
 export default function Students() {
@@ -186,6 +188,7 @@ export default function Students() {
   const [visitTarget, setVisitTarget] = useState<{
     studentId: string;
     month?: string;
+    tags?: VisitTag[];
   } | null>(null);
   const [visitRecordModal, setVisitRecordModal] = useState<{
     studentId: string;
@@ -303,7 +306,26 @@ export default function Students() {
   const [importOpen, setImport] = useState(false);
   const [sort, setSort] = useState<SortingState>([]);
   const [columnsOpen, setColumnsOpen] = useState(false);
-  const [viewMode, setViewMode] = useState<"standard" | "visits">("standard");
+  const modeParam = params.get("mode");
+  const viewMode: "standard" | "visits" | "renewal" =
+    modeParam === "renewal"
+      ? "renewal"
+      : modeParam === "visits"
+        ? "visits"
+        : "standard";
+  const setViewMode = (nextMode: "standard" | "visits" | "renewal") =>
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      if (nextMode === "standard") next.delete("mode");
+      else next.set("mode", nextMode);
+      if (nextMode !== "renewal") {
+        next.delete("renewalMonth");
+        next.delete("poolStatus");
+        next.delete("owner");
+      }
+      next.delete("page");
+      return next;
+    });
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [columnVisibility, setColumnVisibility] = useState<
     Record<string, boolean>
@@ -322,7 +344,10 @@ export default function Students() {
       ...recentMonthKeys.map((cycleKey) => [visitColumnId(cycleKey), true]),
     ]),
   );
-  const [creditStudentId, setCreditStudentId] = useState<string | null>(null);
+  const [creditModal, setCreditModal] = useState<{
+    studentId: string;
+    initialKind?: "新购" | "续费" | "补偿" | "赠送";
+  } | null>(null);
   const update = (key: string, value: string) =>
     setParams((current) => {
       const next = new URLSearchParams(current);
@@ -483,21 +508,29 @@ export default function Students() {
     Math.max(1, Math.ceil(filtered.length / 25)),
   );
   useEffect(() => {
-    const key = params.get("openCredit");
+    const creditKey = params.get("openCredit");
+    const renewalKey = params.get("openRenewal");
+    const key = renewalKey || creditKey;
     if (!key) return;
     const s = data.students.find(
       (s) => s.id === (data.studentIdAliases?.[key] ?? key),
     );
-    if (s) setCreditStudentId(s.id);
+    if (s) {
+      setCreditModal({
+        studentId: s.id,
+        initialKind: renewalKey ? "续费" : undefined,
+      });
+    }
     setParams(
       (current) => {
         const next = new URLSearchParams(current);
         next.delete("openCredit");
+        next.delete("openRenewal");
         return next;
       },
       { replace: true },
     );
-  }, [params, data.students, setParams]);
+  }, [params, data.students, data.studentIdAliases, setParams]);
   const tempFilteredMonthCycle =
     visitCycle &&
     parseMonthCycleKey(visitCycle) &&
@@ -977,7 +1010,9 @@ export default function Students() {
       setExporting(false);
     }
   };
-  const creditStudent = data.students.find((s) => s.id === creditStudentId);
+  const creditStudent = creditModal
+    ? data.students.find((s) => s.id === creditModal.studentId)
+    : undefined;
   return (
     <>
       <PageHeader
@@ -1028,15 +1063,37 @@ export default function Students() {
             >
               回访视图
             </button>
+            <button
+              type="button"
+              className={`students-view-tab${viewMode === "renewal" ? " is-active" : ""}`}
+              aria-pressed={viewMode === "renewal"}
+              onClick={() => setViewMode("renewal")}
+            >
+              续费视图
+            </button>
           </div>
-          <div className="students-view-meta">
-            <span className="muted">共 {filtered.length} 位学员</span>
-            <Button size="sm" onClick={() => setColumnsOpen(!columnsOpen)}>
-              <SlidersHorizontal size={14} />
-              显示列
-            </Button>
-          </div>
+          {viewMode !== "renewal" && (
+            <div className="students-view-meta">
+              <span className="muted">共 {filtered.length} 位学员</span>
+              <Button size="sm" onClick={() => setColumnsOpen(!columnsOpen)}>
+                <SlidersHorizontal size={14} />
+                显示列
+              </Button>
+            </div>
+          )}
         </div>
+        {viewMode === "renewal" ? (
+          <StudentRenewalPool
+            onRenew={(studentId) =>
+              setCreditModal({ studentId, initialKind: "续费" })
+            }
+            onVisit={(studentId) =>
+              setVisitTarget({ studentId, tags: ["续费跟进"] })
+            }
+            onQuickView={setQuick}
+          />
+        ) : (
+          <>
         <div className="toolbar">
           <SearchInput
             value={q}
@@ -1168,11 +1225,11 @@ export default function Students() {
             value={params.get("balanceRange") || ""}
             onValueChange={(v) => update("balanceRange", v)}
           >
-            <option value="">全部剩余课时</option>
+            <option value="">全部课时</option>
             <option value="0">0 课时</option>
-            <option value="1-8">1–8 课时</option>
-            <option value="9-24">9–24 课时</option>
-            <option value="25+">25 课时及以上</option>
+            <option value="lte10">≤10 课时</option>
+            <option value="lte20">≤20 课时</option>
+            <option value="gt20">&gt;20 课时</option>
           </Select>
           <Select
             aria-label="预警标签筛选"
@@ -1586,13 +1643,16 @@ export default function Students() {
             </div>
           </div>
         )}
+          </>
+        )}
       </Panel>
       {canVisit && visitStudent && (
         <StudentActionModal
-          key={`${visitStudent.id}:${visitTarget?.month || ""}`}
+          key={`${visitStudent.id}:${visitTarget?.month || ""}:${visitTarget?.tags?.join(",") || ""}`}
           student={visitStudent}
           action="visit"
           initialVisitMonth={visitTarget?.month}
+          initialVisitTags={visitTarget?.tags}
           onClose={() => setVisitTarget(null)}
         />
       )}
@@ -1622,11 +1682,13 @@ export default function Students() {
       )}
       <StudentQuickView id={quick} onClose={() => setQuick(null)} />
       <NewStudentModal open={newOpen} onClose={() => setNew(false)} />
-      {creditStudent && (
+      {creditStudent && creditModal && (
         <StudentActionModal
+          key={`${creditStudent.id}:${creditModal.initialKind || ""}`}
           student={creditStudent}
           action="credit"
-          onClose={() => setCreditStudentId(null)}
+          initialKind={creditModal.initialKind}
+          onClose={() => setCreditModal(null)}
         />
       )}
       <StudentImport open={importOpen} onClose={() => setImport(false)} />

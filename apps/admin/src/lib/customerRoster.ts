@@ -214,6 +214,14 @@ export function rosterValues(
     const [y, m] = ym.split("-");
     visitOverrides[`${y}年${Number(m)}月回访`] = text;
   }
+  const studentRenewals = (data.renewals ?? []).filter(
+    (r) => r.studentId === s.id || r.studentIds.includes(s.id),
+  );
+  const activePendingRenewal = studentRenewals.find((r) => r.status === "待续费");
+  const renewedRecords = studentRenewals
+    .filter((r) => r.status === "已续费")
+    .sort((a, b) => (b.renewedDate || "").localeCompare(a.renewedDate || ""));
+  const latestRenewed = renewedRecords[0];
   return {
     ...raw,
     ...visitOverrides,
@@ -245,7 +253,14 @@ export function rosterValues(
     孩子兴趣爱好: s.interests ?? "",
     是否有接触过外教: s.foreignTeacherExperience,
     学员其他需求: s.preferences,
-    续费状态: s.renewalStatus,
+    续费次数: renewedRecords.length || raw["续费次数"] || "",
+    续费状态:
+      activePendingRenewal
+        ? "待续费"
+        : latestRenewed
+          ? "已续费"
+          : s.renewalStatus || raw["续费状态"] || "",
+    实际续费日期: latestRenewed?.renewedDate || raw["实际续费日期"] || "",
   };
 }
 

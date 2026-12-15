@@ -1104,7 +1104,10 @@ export default function Settings() {
                     </dl>
                   </section>
                   <div className="form-grid settings-rule-threshold">
-                    <Field label="课时快用完（剩余课时 ≤）">
+                    <Field
+                      label="课时快用完（剩余课时 ≤）"
+                      hint="剩余课时不超过该阈值的在读或待排课学员将自动进入待续费池，并触发待办与提醒。"
+                    >
                       <input
                         type="number"
                         min="0"

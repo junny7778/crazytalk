@@ -9,7 +9,7 @@ import {
   getStudentSummary,
   type Student,
 } from "@crazytalk/shared";
-import { Button, EmptyState, Field, Modal, Panel, useToast } from "@crazytalk/ui";
+import { Badge, Button, EmptyState, Field, Modal, Panel, useToast } from "@crazytalk/ui";
 import type { StudentAction } from "./StudentActions";
 import type { StudentRecordTarget } from "../lib/studentActivity";
 import { RecordFields } from "./StudentRecordDrawer";
@@ -17,10 +17,12 @@ import { RecordFields } from "./StudentRecordDrawer";
 export default function StudentCredits({
   student,
   onAction,
+  onRenew,
   onOpen,
 }: {
   student: Student;
   onAction: (action: StudentAction) => void;
+  onRenew?: () => void;
   onOpen: (target: StudentRecordTarget) => void;
 }) {
   const { data, can, act } = useDemo();
@@ -57,6 +59,10 @@ export default function StudentCredits({
         (b.recordedAt || "").localeCompare(a.recordedAt || ""),
     );
   const renewal = credits.find((item) => item.type === "续费");
+  const renewalRecords = (data.renewals ?? [])
+    .filter((r) => r.studentId === student.id || r.studentIds.includes(student.id))
+    .sort((a, b) => b.cycleNo - a.cycleNo || b.enteredDate.localeCompare(a.enteredDate));
+  const activePendingRenewal = renewalRecords.find((r) => r.status === "待续费");
   return (
     <div className="stack">
       <Panel title="课时余额" action={can("credit.add") && <Button variant="primary" size="sm" onClick={() => onAction("credit")}>加课时</Button>}>
@@ -196,19 +202,98 @@ export default function StudentCredits({
           />
         )}
       </Panel>
-      <Panel title="续费跟进">
-        {renewal ? (
-          <p>
-            最近一次续费：{renewal.date}，新增 {renewal.units} 课时
-            {renewal.amount === undefined ? "" : `，登记金额 ${renewal.amount}`}
-            。
-          </p>
-        ) : (
-          <EmptyState
-            title="暂无续费记录"
-            description="登记续费后，可在这里查看最近一次续费信息。"
-          />
-        )}
+      <Panel
+        title="续费跟进"
+        action={
+          can("credit.add") && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => (onRenew ? onRenew() : onAction("credit"))}
+            >
+              登记续费
+            </Button>
+          )
+        }
+      >
+        <div className="stack">
+          {activePendingRenewal && (
+            <div className="inset row between wrap">
+              <span>
+                当前处于<strong>待续费池</strong>（{activePendingRenewal.enteredDate} 入池，入池时{" "}
+                {activePendingRenewal.enteredBalance} 课时）
+              </span>
+              <Badge tone="warning">待续费</Badge>
+            </div>
+          )}
+          {renewalRecords.length ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>轮次</th>
+                    <th>入池日期</th>
+                    <th>续费状态</th>
+                    <th>续费日期</th>
+                    <th>续费课时</th>
+                    <th>登记金额</th>
+                    <th>负责教务</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {renewalRecords.map((item) => (
+                    <tr key={item.id}>
+                      <td>第 {item.cycleNo} 轮</td>
+                      <td>{item.enteredDate}</td>
+                      <td>
+                        <Badge
+                          tone={
+                            item.status === "待续费"
+                              ? "warning"
+                              : item.status === "已续费"
+                                ? "success"
+                                : "neutral"
+                          }
+                        >
+                          {item.status}
+                        </Badge>
+                      </td>
+                      <td>
+                        {item.status === "已续费" && item.renewedDate
+                          ? item.renewedDate
+                          : item.status === "已退池" && item.exitedDate
+                            ? `${item.exitedDate}（${item.exitReason || "退池"}）`
+                            : "—"}
+                      </td>
+                      <td>
+                        {item.status === "已续费" && item.renewedUnits !== undefined
+                          ? `+${item.renewedUnits} 课时`
+                          : "—"}
+                      </td>
+                      <td>
+                        {item.status === "已续费" && item.renewedAmount !== undefined
+                          ? `¥${item.renewedAmount}`
+                          : "—"}
+                      </td>
+                      <td>{item.owner || "未分配"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : renewal ? (
+            <p>
+              最近一次续费：{renewal.date}，新增 {renewal.units} 课时
+              {renewal.amount === undefined ? "" : `，登记金额 ${renewal.amount}`}
+              。
+            </p>
+          ) : (
+            <EmptyState
+              title="暂无续费记录"
+              description="登记续费或进入待续费池后，可在这里查看历次续费状态与日期。"
+            />
+          )}
+        </div>
       </Panel>
     </div>
   );

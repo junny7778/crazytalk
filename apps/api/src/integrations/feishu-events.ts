@@ -14,6 +14,10 @@ import {
   isTeacherLeaveWithin24h,
 } from "../../../../packages/shared/src/adminWork";
 import {
+  formatRenewalStudentNames,
+  getRenewalCurrentBalance,
+} from "../../../../packages/shared/src/renewals";
+import {
   loadFeishuConfiguration,
   resolveEventRoute,
   type FeishuEventType,
@@ -554,6 +558,30 @@ export function detectFeishuNotificationEvents(
         occurredAt: nowIso,
       });
     }
+  }
+
+  // 12. Renewal pool entry notifications (personal DM to responsible ops; skip historical init)
+  const beforeRenewalIds = new Set((before.renewals ?? []).map((r) => r.id));
+  for (const r of after.renewals ?? []) {
+    if (r.status !== "待续费" || r.triggerSource === "init") continue;
+    if (beforeRenewalIds.has(r.id)) continue;
+    const student = afterStudentsById.get(r.studentId);
+    const cs = resolveCsRecipients(after, student, r.owner, r.ownerAccountId);
+    const { displayName } = formatRenewalStudentNames(r, afterStudentsById);
+    const currentBalance = getRenewalCurrentBalance(r, after);
+    events.push({
+      eventType: "renewal_due",
+      sourceKey: r.id,
+      title: `待续费提醒：${displayName}`,
+      categoryLabel: "待续费池",
+      severity: "warning",
+      summary: `当前剩余 ${currentBalance} 课时（${r.enteredDate} 自动入池），请及时联系家长确认续费。`,
+      studentName: displayName,
+      ownerLabel: cs.ownerLabel,
+      recipientAccountIds: cs.accountIds,
+      actionPath: `/students?mode=renewal&openRenewal=${encodeURIComponent(r.studentId)}`,
+      occurredAt: r.enteredAt || nowIso,
+    });
   }
 
   return events;

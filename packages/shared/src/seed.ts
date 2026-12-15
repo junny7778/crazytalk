@@ -907,8 +907,9 @@ export function createSeed(): DemoState {
         updatedAt: "2026-10-15T16:10:00+08:00",
       },
     ],
+    renewals: [],
     rules: {
-      lowBalance: 4,
+      lowBalance: 10,
       trainingRequired: true,
     },
     connection: "正常",

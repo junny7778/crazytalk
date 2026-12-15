@@ -446,6 +446,11 @@ function useLocalDemo() {
           studentFeedbacks: data.studentFeedbacks?.filter((item) =>
             vis.isSoa ? teacherIds.has(item.teacherId) : ids.has(item.studentId),
           ),
+          renewals: !can("student.view")
+            ? []
+            : (data.renewals ?? []).filter((item) =>
+                item.studentIds.some((id) => ids.has(id)),
+              ),
         };
   const hideExternalTodos = isExternalScope(
     activeAccount ?? { roleId: access.roleId, scope: role?.scope ?? "" },

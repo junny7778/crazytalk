@@ -25,7 +25,7 @@ import {
 import StudentRenewalPool from "../components/StudentRenewalPool";
 import ListPagination from "../components/ListPagination";
 import DataTransferButton from "../components/DataTransferButton";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   useReactTable,
@@ -306,6 +306,19 @@ export default function Students() {
   const [importOpen, setImport] = useState(false);
   const [sort, setSort] = useState<SortingState>([]);
   const [columnsOpen, setColumnsOpen] = useState(false);
+  const renewalExportRef = useRef<(() => Promise<void>) | null>(null);
+  const [renewalMeta, setRenewalMeta] = useState<{ count: number; exporting: boolean }>({
+    count: 0,
+    exporting: false,
+  });
+  const handleRenewalMetaChange = useCallback(
+    (next: { count: number; exporting: boolean }) => {
+      setRenewalMeta((prev) =>
+        prev.count === next.count && prev.exporting === next.exporting ? prev : next,
+      );
+    },
+    [],
+  );
   const modeParam = params.get("mode");
   const viewMode: "standard" | "visits" | "renewal" =
     modeParam === "renewal"
@@ -962,10 +975,24 @@ export default function Students() {
   const rows = table.getRowModel().rows;
   const pageRows = rows.slice((page - 1) * 25, page * 25);
   const selectedStudents = filtered.filter((s) => selected[s.id]);
-  const exportStudents = async (students: Student[]) => {
+  const exportStudents = async (
+    students: Student[],
+    mode: "standard" | "visits" = viewMode === "visits" ? "visits" : "standard",
+  ) => {
     if (exporting || !students.length) return;
     setExporting(true);
     try {
+      if (mode === "standard") {
+        const { sheet1 } = buildStudentVisitExportSheets(
+          students,
+          data,
+          [],
+          activeBaseMonth,
+        );
+        await downloadTable("学生信息表", sheet1.headers, sheet1.rows);
+        toast(`已导出 ${students.length} 位学员信息`);
+        return;
+      }
       let visitDetails: StudentVisitExportDetail[];
       if (businessMode()) {
         const res = (await businessRequest("/students/visits/export", "POST", {
@@ -996,14 +1023,14 @@ export default function Students() {
         visitDetails,
         activeBaseMonth,
       );
-      await downloadTable("学生信息表", sheet1.headers, sheet1.rows, [
+      await downloadTable("学员回访表", sheet1.headers, sheet1.rows, [
         {
           name: "回访明细",
           headers: sheet2.headers,
           rows: sheet2.rows,
         },
       ]);
-      toast(`已导出 ${students.length} 位学员的资料与回访明细`);
+      toast(`已导出 ${students.length} 位学员的回访汇总与明细`);
     } catch {
       toast("导出未完成，请重试", { tone: "error" });
     } finally {
@@ -1024,15 +1051,6 @@ export default function Students() {
               <DataTransferButton
                 direction="import"
                 onClick={() => setImport(true)}
-              />
-            )}
-            {can("student.export") && (
-              <DataTransferButton
-                direction="export"
-                onClick={() => void exportStudents(filtered)}
-                loading={exporting}
-                disabled={!filtered.length}
-                title="导出当前筛选结果的完整资料"
               />
             )}
             {can("student.create") && (
@@ -1072,18 +1090,59 @@ export default function Students() {
               续费视图
             </button>
           </div>
-          {viewMode !== "renewal" && (
-            <div className="students-view-meta">
-              <span className="muted">共 {filtered.length} 位学员</span>
-              <Button size="sm" onClick={() => setColumnsOpen(!columnsOpen)}>
-                <SlidersHorizontal size={14} />
-                显示列
-              </Button>
-            </div>
-          )}
+          <div className="students-view-meta">
+            {viewMode === "renewal" ? (
+              <>
+                {can("student.export") && (
+                  <DataTransferButton
+                    direction="export"
+                    size="sm"
+                    loading={renewalMeta.exporting}
+                    disabled={!renewalMeta.count}
+                    title="导出当前筛选结果的续费名单"
+                    onClick={() => void renewalExportRef.current?.()}
+                  >
+                    导出续费名单
+                  </DataTransferButton>
+                )}
+                <span className="muted">共 {renewalMeta.count} 条记录</span>
+              </>
+            ) : (
+              <>
+                {can("student.export") && (
+                  <DataTransferButton
+                    direction="export"
+                    size="sm"
+                    loading={exporting}
+                    disabled={!filtered.length}
+                    title={
+                      viewMode === "visits"
+                        ? "导出当前筛选结果的学员回访表与明细"
+                        : "导出当前筛选结果的学生信息表"
+                    }
+                    onClick={() =>
+                      void exportStudents(
+                        filtered,
+                        viewMode === "visits" ? "visits" : "standard",
+                      )
+                    }
+                  >
+                    {viewMode === "visits" ? "导出回访数据" : "导出学员数据"}
+                  </DataTransferButton>
+                )}
+                <span className="muted">共 {filtered.length} 位学员</span>
+                <Button size="sm" onClick={() => setColumnsOpen(!columnsOpen)}>
+                  <SlidersHorizontal size={14} />
+                  显示列
+                </Button>
+              </>
+            )}
+          </div>
         </div>
         {viewMode === "renewal" ? (
           <StudentRenewalPool
+            exportRef={renewalExportRef}
+            onMetaChange={handleRenewalMetaChange}
             onRenew={(studentId) =>
               setCreditModal({ studentId, initialKind: "续费" })
             }
@@ -1632,9 +1691,14 @@ export default function Students() {
                   direction="export"
                   size="sm"
                   loading={exporting}
-                  onClick={() => void exportStudents(selectedStudents)}
+                  onClick={() =>
+                    void exportStudents(
+                      selectedStudents,
+                      viewMode === "visits" ? "visits" : "standard",
+                    )
+                  }
                 >
-                  导出数据
+                  {viewMode === "visits" ? "导出回访数据" : "导出学员数据"}
                 </DataTransferButton>
               )}
               <Button variant="primary" size="sm" onClick={() => setSelected({})}>

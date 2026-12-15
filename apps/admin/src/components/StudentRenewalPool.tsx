@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
   DEMO_TODAY,
@@ -26,7 +26,6 @@ import {
   Select,
   useToast,
 } from "@crazytalk/ui";
-import DataTransferButton from "./DataTransferButton";
 import ListPagination from "./ListPagination";
 import MarkNotRenewingModal from "./MarkNotRenewingModal";
 import { OrganizationFilters } from "./OrganizationFilters";
@@ -51,10 +50,14 @@ export default function StudentRenewalPool({
   onRenew,
   onVisit,
   onQuickView,
+  exportRef,
+  onMetaChange,
 }: {
   onRenew: (studentId: string) => void;
   onVisit: (studentId: string) => void;
   onQuickView: (studentId: string) => void;
+  exportRef?: MutableRefObject<(() => Promise<void>) | null>;
+  onMetaChange?: (meta: { count: number; exporting: boolean }) => void;
 }) {
   const { data, can, act } = useDemo();
   const indexes = useStateIndexes();
@@ -262,7 +265,7 @@ export default function StudentRenewalPool({
     setExporting(true);
     try {
       await downloadTable(
-        `待续费池_${renewalMonth || "全部月份"}`,
+        `续费名单_${renewalMonth || "全部月份"}`,
         [
           "学员",
           "共享成员",
@@ -304,13 +307,26 @@ export default function StudentRenewalPool({
           record.exitReason || "",
         ]),
       );
-      toast(`已导出 ${filtered.length} 条续费池记录`);
+      toast(`已导出 ${filtered.length} 条续费记录`);
     } catch {
       toast("导出未完成，请重试", { tone: "error" });
     } finally {
       setExporting(false);
     }
   }
+
+  const latestExportRef = useRef(handleExport);
+  latestExportRef.current = handleExport;
+  useEffect(() => {
+    if (!exportRef) return;
+    exportRef.current = () => latestExportRef.current();
+    return () => {
+      exportRef.current = null;
+    };
+  }, [exportRef]);
+  useEffect(() => {
+    onMetaChange?.({ count: filtered.length, exporting });
+  }, [onMetaChange, filtered.length, exporting]);
 
   return (
     <div className="stack">
@@ -439,17 +455,6 @@ export default function StudentRenewalPool({
             </option>
           ))}
         </Select>
-        {can("student.export") && (
-          <DataTransferButton
-            direction="export"
-            size="sm"
-            loading={exporting}
-            disabled={!filtered.length}
-            onClick={() => void handleExport()}
-          >
-            导出续费名单
-          </DataTransferButton>
-        )}
       </div>
 
       {pageRows.length ? (

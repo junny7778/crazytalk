@@ -510,7 +510,10 @@ it("independent final: real export includes stable student IDs and current roste
   };
   mount(<App />);
   await testAct(async () => {
-    fireEvent.click(await screen.findByRole("button", { name: "导出数据" }));
+    fireEvent.click(await screen.findByRole("button", { name: "回访视图" }));
+  });
+  await testAct(async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "导出回访数据" }));
   });
   await waitFor(() => expect(exportCapture).toHaveBeenCalledTimes(1));
   const [name, headers, rows, extras] = exportCapture.mock.calls[0] as [

@@ -330,11 +330,11 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
     localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(fixture));
     demoRepository.refresh();
 
-    mount("/students?visitCycle=month%3A2026-09&visitValues=1&visitTags=%E9%A6%96%E5%91%A8");
+    mount("/students?mode=visits&visitCycle=month%3A2026-09&visitValues=1&visitTags=%E9%A6%96%E5%91%A8");
     await screen.findByRole("heading", { name: "学员中心" });
 
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "导出数据" }));
+      fireEvent.click(screen.getByRole("button", { name: "导出回访数据" }));
     });
     await waitFor(() => expect(exportCapture).toHaveBeenCalledTimes(1));
 
@@ -344,7 +344,7 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
       (string | number)[][],
       { name: string; headers: string[]; rows: (string | number)[][] }[],
     ];
-    expect(name).toBe("学生信息表");
+    expect(name).toBe("学员回访表");
     expect(rows).toHaveLength(1);
     expect(rows[0][0]).toBe(s1.id);
     const sepIdx = headers.indexOf("9月");

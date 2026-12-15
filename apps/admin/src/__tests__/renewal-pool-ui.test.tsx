@@ -24,6 +24,7 @@ import Dashboard from "../pages/Dashboard";
 import Todos from "../pages/operations/Todos";
 import StudentCredits from "../components/StudentCredits";
 import { StudentActionModal } from "../components/StudentActions";
+import * as exportLib from "../lib/export";
 
 function mount(node: React.ReactElement, path = "/") {
   return render(
@@ -540,5 +541,115 @@ describe("待续费池与续费统计 UI 验收", () => {
     mount(<Students />, "/students?mode=renewal&renewalStatus=不续费");
     expect(screen.getByText("详情提前不续费学员")).toBeTruthy();
     expect(screen.getByText(/原因：高年级换班不再续/)).toBeTruthy();
+  });
+
+  it("学员中心三个视图各自在表格右上角独立导出对应内容且顶部无冗余导出按钮", async () => {
+    const exportSpy = vi.spyOn(exportLib, "downloadTable").mockResolvedValue();
+    try {
+      const state = demoRepository.read();
+      const target = state.students[0]!;
+      target.name = "三视图导出学员";
+      target.chineseName = "三视图导出学员";
+      isolateStudents(state, [target.id]);
+      target.balance = 4;
+      const order = state.orders?.find((o) => o.studentIds.includes(target.id));
+      if (order) order.balance = 4;
+      state.renewals = [
+        {
+          id: "ren-export-1",
+          poolKey: `student:${target.id}`,
+          studentId: target.id,
+          studentIds: [target.id],
+          cycleNo: 1,
+          status: "待续费",
+          enteredAt: `${DEMO_TODAY}T10:00:00+08:00`,
+          enteredDate: DEMO_TODAY,
+          enteredMonth: DEMO_TODAY.slice(0, 7),
+          enteredBalance: 4,
+          triggerSource: "lesson_deduct",
+          owner: target.owner || "Rita",
+          ownerAccountId: target.ownerAccountId || "u2",
+          team: "A队",
+          group: "二组",
+          channel: target.channel,
+          project: target.project,
+        },
+      ];
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+      demoRepository.refresh();
+
+      const { container } = mount(<Students />, "/students");
+      await screen.findByRole("heading", { name: "学员中心" });
+
+      // 顶部 PageHeader 不再有「导出数据」按钮，中间也不再有孤立白带 .students-table-bar
+      expect(screen.queryByRole("button", { name: "导出数据" })).toBeNull();
+      expect(container.querySelector(".students-table-bar")).toBeNull();
+      const viewBar = container.querySelector(".students-view-bar") as HTMLElement;
+      expect(viewBar).toBeTruthy();
+
+      // 1. 标准视图 -> 视图栏右侧：高亮文字导出「导出学员数据」位于「共 X 位学员」与「显示列」最左侧
+      const stdExportBtn = within(viewBar).getByRole("button", { name: "导出学员数据" });
+      const stdCount = within(viewBar).getByText(/共 \d+ 位学员/);
+      const stdColsBtn = within(viewBar).getByRole("button", { name: "显示列" });
+      expect(stdExportBtn.className).toContain("data-transfer-button");
+      expect(
+        stdExportBtn.compareDocumentPosition(stdCount) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        stdCount.compareDocumentPosition(stdColsBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await testAct(async () => {
+        fireEvent.click(stdExportBtn);
+      });
+      await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(1));
+      expect(exportSpy.mock.calls[0]?.[0]).toBe("学生信息表");
+      expect(exportSpy.mock.calls[0]?.[3]).toBeUndefined();
+
+      // 2. 回访视图 -> 视图栏右侧：「导出回访数据」位于「共 X 位学员」与「显示列」最左侧（《学员回访表》+《回访明细》双 Sheet）
+      await testAct(async () => {
+        fireEvent.click(within(viewBar).getByRole("button", { name: "回访视图" }));
+      });
+      const visitExportBtn = within(viewBar).getByRole("button", { name: "导出回访数据" });
+      const visitCount = within(viewBar).getByText(/共 \d+ 位学员/);
+      const visitColsBtn = within(viewBar).getByRole("button", { name: "显示列" });
+      expect(visitExportBtn.className).toContain("data-transfer-button");
+      expect(
+        visitExportBtn.compareDocumentPosition(visitCount) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        visitCount.compareDocumentPosition(visitColsBtn) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await testAct(async () => {
+        fireEvent.click(visitExportBtn);
+      });
+      await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(2));
+      expect(exportSpy.mock.calls[1]?.[0]).toBe("学员回访表");
+      expect(exportSpy.mock.calls[1]?.[3]?.[0]?.name).toBe("回访明细");
+
+      // 3. 续费视图 -> 视图栏右侧：高亮文字「导出续费名单」位于「共 1 条记录」最左侧，筛选栏内不再放导出按钮
+      await testAct(async () => {
+        fireEvent.click(within(viewBar).getByRole("button", { name: "续费视图" }));
+      });
+      const toolbar = container.querySelector(".toolbar") as HTMLElement;
+      expect(within(toolbar).queryByRole("button", { name: "导出续费名单" })).toBeNull();
+      const renewalCount = within(viewBar).getByText("共 1 条记录");
+      const renewalExportBtn = within(viewBar).getByRole("button", { name: "导出续费名单" });
+      expect(renewalExportBtn.className).toContain("data-transfer-button");
+      expect(
+        renewalExportBtn.compareDocumentPosition(renewalCount) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      await testAct(async () => {
+        fireEvent.click(renewalExportBtn);
+      });
+      await waitFor(() => expect(exportSpy).toHaveBeenCalledTimes(3));
+      expect(exportSpy.mock.calls[2]?.[0]).toBe("续费名单_全部月份");
+    } finally {
+      exportSpy.mockRestore();
+    }
   });
 });

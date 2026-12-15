@@ -2002,8 +2002,9 @@ details[open]:not(.student-more) > summary::before { transform: rotate(45deg); }
 }
 .students-view-meta {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   padding-bottom: 8px;
 }
 .students-columns-panel {

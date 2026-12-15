@@ -375,6 +375,7 @@ describe("独立学员数字化验收", () => {
       expect(screen.queryByRole("button", { name: "导入数据" })).toBeNull(),
     );
     expect(screen.queryByRole("button", { name: "导出数据" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "导出学员数据" })).toBeNull();
     expect(screen.getByRole("button", { name: "新建学员" })).toBeTruthy();
   });
   it("实际导出47列客服原表，保留学员ID、零课时和年龄原文", async () => {
@@ -415,14 +416,14 @@ describe("独立学员数字化验收", () => {
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     mount("/students?q=QA901");
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "导出数据" }));
+      fireEvent.click(screen.getByRole("button", { name: "导出学员数据" }));
     });
     await waitFor(() => expect(exported).toBeDefined());
     const { Workbook } = await import("exceljs");
     const book = new Workbook();
     await book.xlsx.load(await exported!.arrayBuffer());
-    expect(book.worksheets).toHaveLength(2);
-    expect(book.worksheets[1].name).toBe("回访明细");
+    expect(book.worksheets).toHaveLength(1);
+    expect(book.worksheets[0].name).toBe("学生信息表");
     const sheet = book.worksheets[0];
     expect(sheet.columnCount).toBe(49);
     expect(sheet.rowCount).toBe(2);

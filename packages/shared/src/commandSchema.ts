@@ -235,6 +235,19 @@ export const commandSchema = z.discriminatedUnion("type", [
     tags: z.array(text).max(8).optional(),
     evidence: text.optional(),
     screenshots: feedbackScreenshotsSchema.optional(),
+    markNotRenewing: z.boolean().optional(),
+    notRenewedReason: text.optional(),
+  }),
+  z.object({
+    type: z.literal("renewal.markNotRenewing"),
+    renewalId: id,
+    studentId: id,
+    reason: id,
+  }),
+  z.object({
+    type: z.literal("renewal.restorePending"),
+    renewalId: id,
+    studentId: id,
   }),
   z.object({
     type: z.literal("lesson.schedule"),
@@ -492,6 +505,12 @@ export const commandSchema = z.discriminatedUnion("type", [
     waiveCancelPenalty: z.boolean().optional(),
   }),
   z.object({ type: z.literal("leave.withdraw"), id }),
+  z.object({
+    type: z.literal("leave.cancel"),
+    id,
+    cancelAt: id,
+    reason: id,
+  }),
   z.object({ type: z.literal("language.set"), language: z.enum(["zh", "en"]) }),
   z.object({ type: z.literal("checkin.submit"), teacherId: id, date: date.optional() }),
   z.object({

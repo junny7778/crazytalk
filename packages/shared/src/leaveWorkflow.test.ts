@@ -593,4 +593,410 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
       }),
     ).toThrow("权限");
   });
+
+  it("Admin leave.cancel: full cancel before start restores scheduling, OP pay, attendance award, leaveFlag, and silently closes obsolete CS tasks", () => {
+    vi.setSystemTime(new Date("2026-11-01T10:00:00+08:00"));
+    const { data, teacher, student } = makeOpTeacherState();
+    const targetLesson = {
+      ...data.lessons[0],
+      id: "lc-full-1",
+      teacherId: teacher.id,
+      studentId: student.id,
+      date: "2026-11-04", // Wednesday 18:00-18:25 (scheduled fixed slot)
+      time: "18:00",
+      duration: 25,
+      status: "未开始" as const,
+      deducted: false,
+      leaveFlag: false,
+    };
+    const otherStudentLesson = {
+      ...targetLesson,
+      id: "lc-full-2",
+      studentId: data.students[1].id,
+      date: "2026-11-02", // Monday 18:00-18:25
+      status: "未开始" as const,
+    };
+    data.lessons = [targetLesson, otherStudentLesson];
+
+    // Approve teacher leave covering Nov 2 - Nov 4 20:00
+    let state = transition(data, {
+      type: "leave.request",
+      leave: {
+        teacherId: teacher.id,
+        mode: "time_range",
+        start: "2026-11-02T18:00",
+        end: "2026-11-04T20:00",
+        reason: "家庭事务请假",
+      },
+    }).data;
+    const leaveId = state.leaves[0].id;
+    state = transition(state, {
+      type: "leave.review",
+      id: leaveId,
+      approve: true,
+    }).data;
+    expect(state.tasks.filter((t) => t.sourceId === `leave:${leaveId}` && t.status === "待处理")).toHaveLength(2);
+    expect(isAvailable(state, teacher.id, "2026-11-04", "18:30", 25, student.id)).toEqual(["老师这段时间请假"]);
+
+    // Full cancel before start
+    state = transition(state, {
+      type: "leave.cancel",
+      id: leaveId,
+      cancelAt: "2026-11-02T18:00",
+      reason: "行程改期，老师正常上课",
+      operator: "Tina",
+      operatorAccountId: "u4",
+    }).data;
+
+    const cancelledLeave = state.leaves[0];
+    expect(cancelledLeave.status).toBe("已取消");
+    expect(cancelledLeave.cancelReason).toBe("行程改期，老师正常上课");
+    expect(cancelledLeave.cancelledBy).toBe("Tina");
+    expect(cancelledLeave.cancelEffectiveFrom).toBe("2026-11-02T18:00");
+    // Unlocks scheduling
+    expect(isAvailable(state, teacher.id, "2026-11-04", "18:30", 25, student.id)).toEqual([]);
+    // Clears leaveFlag on unstarted lessons
+    expect(state.lessons.every((l) => l.leaveFlag === false)).toBe(true);
+    // Silently auto-completes obsolete CS tasks and emits NO CS notifications
+    const leaveTasks = state.tasks.filter((t) => t.sourceId === `leave:${leaveId}`);
+    expect(leaveTasks.every((t) => t.status === "已完成" && t.result?.includes("后台已取消老师请假"))).toBe(true);
+    const opsNotifs = buildAdminNotifications(state, { roleId: "ops", accountId: "u2", can: FULL_CAN });
+    expect(opsNotifs.some((n) => n.kind === "teacher_leave")).toBe(false);
+    // Sends teacher inbox message & audit event
+    expect(state.teacherMessages.some((m) => m.title.includes("请假已取消") && m.body.includes("行程改期"))).toBe(true);
+    expect(state.events.some((e) => e.type === "取消老师请假")).toBe(true);
+
+    // Restores OP base pay & full attendance bonus
+    vi.setSystemTime(new Date("2026-11-16T09:00:00+08:00"));
+    state.lessons = [
+      { ...targetLesson, status: "已完成", deducted: true },
+    ];
+    const pay = halfMonthStatement(state, teacher, "2026-11-1");
+    expect(pay.rows.some((r) => r.key.includes("leave"))).toBe(false);
+    expect(pay.rows.some((r) => r.key === "attendance-award")).toBe(true);
+  });
+
+  it("Admin leave.cancel: ongoing half-hour precision (00/30 only, ceil to next half-hour), partial shorten preserves history & already-cancelled lessons", () => {
+    vi.setSystemTime(new Date("2026-11-02T16:21:00+08:00"));
+    const { data, teacher, student } = makeOpTeacherState();
+    const cancelledByCsLesson = {
+      ...data.lessons[0],
+      id: "lc-cs-cancelled",
+      teacherId: teacher.id,
+      studentId: student.id,
+      date: "2026-11-04",
+      time: "18:00",
+      duration: 25,
+      status: "已取消" as const,
+      deducted: false,
+      leaveFlag: true,
+    };
+    const stillUnstartedRetained = {
+      ...data.lessons[0],
+      id: "lc-retained",
+      teacherId: teacher.id,
+      studentId: student.id,
+      date: "2026-11-02",
+      time: "18:00",
+      duration: 25,
+      status: "未开始" as const,
+      deducted: false,
+      leaveFlag: true,
+    };
+    const releasedUnstarted = {
+      ...data.lessons[0],
+      id: "lc-released",
+      teacherId: teacher.id,
+      studentId: data.students[1].id,
+      date: "2026-11-04",
+      time: "19:00",
+      duration: 25,
+      status: "未开始" as const,
+      deducted: false,
+      leaveFlag: true,
+    };
+    data.lessons = [cancelledByCsLesson, stillUnstartedRetained, releasedUnstarted];
+
+    // Registered leave spanning Nov 2 10:00 -> Nov 4 20:00 (currently 16:21, so ongoing)
+    data.leaves.push({
+      id: "lv-ongoing",
+      teacherId: teacher.id,
+      mode: "time_range",
+      start: "2026-11-02T10:00",
+      end: "2026-11-04T20:00",
+      affectedLessonIds: [stillUnstartedRetained.id, releasedUnstarted.id],
+      reason: "身体不适",
+      status: "已登记",
+      source: "tm",
+    });
+    data.tasks.push(
+      {
+        id: "task-retained",
+        studentId: student.id,
+        title: "请假跟进1",
+        owner: "Rita",
+        dueDate: "2026-11-02",
+        sourceType: "teacher",
+        sourceId: "leave:lv-ongoing",
+        teacherId: teacher.id,
+        lessonIds: [stillUnstartedRetained.id, cancelledByCsLesson.id],
+        note: "",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+      },
+      {
+        id: "task-released",
+        studentId: data.students[1].id,
+        title: "请假跟进2",
+        owner: "Rita",
+        dueDate: "2026-11-04",
+        sourceType: "teacher",
+        sourceId: "leave:lv-ongoing",
+        teacherId: teacher.id,
+        lessonIds: [releasedUnstarted.id],
+        note: "",
+        status: "待处理",
+        result: "",
+        completedAt: "",
+      },
+    );
+
+    // Non-half-hour minutes rejected
+    expect(() =>
+      transition(data, {
+        type: "leave.cancel",
+        id: "lv-ongoing",
+        cancelAt: "2026-11-02T16:45",
+        reason: "非半点",
+      }),
+    ).toThrow("00 或 30");
+
+    // Ongoing leave cannot select 16:00 or 16:20 before ceil(16:21) = 16:30
+    expect(() =>
+      transition(data, {
+        type: "leave.cancel",
+        id: "lv-ongoing",
+        cancelAt: "2026-11-02T16:00",
+        reason: "回溯时间",
+      }),
+    ).toThrow("16:30");
+
+    // Partial cancel from 2026-11-04T18:30
+    const next = transition(data, {
+      type: "leave.cancel",
+      id: "lv-ongoing",
+      cancelAt: "2026-11-04T18:30",
+      reason: "周三晚恢复后半段授课",
+      operator: "Tina",
+    }).data;
+
+    const lv = next.leaves[0];
+    expect(lv.status).toBe("已登记");
+    expect(lv.end).toBe("2026-11-04T18:30");
+    expect(lv.originalEnd).toBe("2026-11-04T20:00");
+    expect(lv.cancelHistory).toHaveLength(1);
+    expect(lv.cancelHistory![0].mode).toBe("partial");
+    // Slot at 18:00 still blocked; slot at 18:30 unlocked!
+    expect(isAvailable(next, teacher.id, "2026-11-04", "18:00", 25, student.id)).toEqual(["老师这段时间请假"]);
+    expect(isAvailable(next, teacher.id, "2026-11-04", "18:30", 25, student.id)).toEqual([]);
+    // Cancelled lesson by CS is NOT restored; released unstarted lesson clears flag; retained stays flagged
+    expect(next.lessons.find((l) => l.id === "lc-cs-cancelled")?.status).toBe("已取消");
+    expect(next.lessons.find((l) => l.id === "lc-retained")?.leaveFlag).toBe(true);
+    expect(next.lessons.find((l) => l.id === "lc-released")?.leaveFlag).toBe(false);
+    // Task for released lesson silently closes; task with retained unstarted stays open
+    expect(next.tasks.find((t) => t.id === "task-released")?.status).toBe("已完成");
+    expect(next.tasks.find((t) => t.id === "task-retained")?.status).toBe("待处理");
+    expect(next.tasks.find((t) => t.id === "task-retained")?.lessonIds).toEqual(["lc-retained"]);
+  });
+
+  it("Admin leave.cancel: enforces Scheme B (expired blocked), payroll lock, and admin-only permission boundaries", () => {
+    vi.setSystemTime(new Date("2026-11-10T10:00:00+08:00"));
+    const { data, teacher } = makeOpTeacherState();
+    data.leaves.push(
+      {
+        id: "lv-expired",
+        teacherId: teacher.id,
+        mode: "time_range",
+        start: "2026-11-05T10:00",
+        end: "2026-11-09T20:00",
+        reason: "已结束请假",
+        status: "已通过",
+      },
+      {
+        id: "lv-future",
+        teacherId: teacher.id,
+        mode: "time_range",
+        start: "2026-11-12T10:00",
+        end: "2026-11-12T20:00",
+        reason: "未来请假",
+        status: "已通过",
+      },
+    );
+
+    // Scheme B: expired leave rejected
+    expect(() =>
+      transition(data, {
+        type: "leave.cancel",
+        id: "lv-expired",
+        cancelAt: "2026-11-05T10:00",
+        reason: "事后取消",
+      }),
+    ).toThrow("请假已结束");
+
+    // Empty reason rejected
+    expect(() =>
+      transition(data, {
+        type: "leave.cancel",
+        id: "lv-future",
+        cancelAt: "2026-11-12T10:00",
+        reason: "   ",
+      }),
+    ).toThrow("请填写取消请假原因");
+
+    // Teacher H5 account strictly denied; Ops without teacher.leave denied; TM allowed
+    data.accounts.push({
+      id: "acc-t1",
+      name: teacher.name,
+      phone: teacher.phone,
+      roleId: "teacher",
+      teacherId: teacher.id,
+      scope: "本人",
+      enabled: true,
+    });
+    expect(() =>
+      assertCommandAccess(
+        data,
+        {
+          accountId: "acc-t1",
+          roleId: "teacher",
+          teacherId: teacher.id,
+          name: teacher.name,
+        },
+        {
+          type: "leave.cancel",
+          id: "lv-future",
+          cancelAt: "2026-11-12T10:00",
+          reason: "老师无权取消",
+        },
+      ),
+    ).toThrow("没有执行此操作的权限");
+    expect(() =>
+      assertCommandAccess(
+        data,
+        { accountId: "u2", roleId: "ops", name: "Rita" },
+        {
+          type: "leave.cancel",
+          id: "lv-future",
+          cancelAt: "2026-11-12T10:00",
+          reason: "CS无权",
+        },
+      ),
+    ).toThrow("权限");
+    expect(() =>
+      assertCommandAccess(
+        data,
+        { accountId: "u4", roleId: "tm", name: "Tina" },
+        {
+          type: "leave.cancel",
+          id: "lv-future",
+          cancelAt: "2026-11-12T10:00",
+          reason: "TM有权",
+        },
+      ),
+    ).not.toThrow();
+
+    // Confirmed payroll period blocks cancellation
+    data.halfMonthPayroll = [
+      {
+        teacherId: teacher.id,
+        period: "2026-11-1",
+        status: "已确认",
+        adjustments: [],
+      },
+    ];
+    expect(() =>
+      transition(data, {
+        type: "leave.cancel",
+        id: "lv-future",
+        cancelAt: "2026-11-12T10:00",
+        reason: "已关账应拦截",
+      }),
+    ).toThrow("半月工资单已确认");
+  });
+
+  it("leave.cancel supports lessons-mode leaves (partial release then full cancel)", () => {
+    const { data, teacher, student } = makeOpTeacherState();
+    const baseLesson = data.lessons[0];
+    data.lessons = [
+      {
+        ...baseLesson,
+        id: "lv-mode-l1",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-04",
+        time: "18:00",
+        duration: 25,
+        plannedUnits: undefined,
+        confirmedUnits: undefined,
+        cancellation: undefined,
+        incident: undefined,
+        status: "未开始",
+        deducted: false,
+        leaveFlag: false,
+      },
+      {
+        ...baseLesson,
+        id: "lv-mode-l2",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-04",
+        time: "19:00",
+        duration: 25,
+        plannedUnits: undefined,
+        confirmedUnits: undefined,
+        cancellation: undefined,
+        incident: undefined,
+        status: "未开始",
+        deducted: false,
+        leaveFlag: false,
+      },
+    ];
+
+    let state = transition(data, {
+      type: "leave.request",
+      leave: {
+        teacherId: teacher.id,
+        mode: "lessons",
+        lessonIds: ["lv-mode-l1", "lv-mode-l2"],
+        reason: "临时处理事务",
+      },
+    }).data;
+    const leaveId = state.leaves[0].id;
+    state = transition(state, { type: "leave.review", id: leaveId, approve: true }).data;
+    expect(state.lessons.every((l) => l.leaveFlag)).toBe(true);
+
+    // Partial cancel at 18:30 releases lv-mode-l2 (19:00) while keeping lv-mode-l1 (18:00)
+    state = transition(state, {
+      type: "leave.cancel",
+      id: leaveId,
+      cancelAt: "2026-11-04T18:30",
+      reason: "晚间事务提前完成",
+    }).data;
+    expect(state.leaves[0].status).toBe("已通过");
+    expect(state.leaves[0].end).toBe("2026-11-04T18:25");
+    expect(state.lessons.find((l) => l.id === "lv-mode-l1")?.leaveFlag).toBe(true);
+    expect(state.lessons.find((l) => l.id === "lv-mode-l2")?.leaveFlag).toBe(false);
+
+    // Full cancel at 18:00 releases remaining lv-mode-l1 and sets status to 已取消
+    state = transition(state, {
+      type: "leave.cancel",
+      id: leaveId,
+      cancelAt: "2026-11-04T18:00",
+      reason: "事务全部取消",
+    }).data;
+    expect(state.leaves[0].status).toBe("已取消");
+    expect(state.lessons.find((l) => l.id === "lv-mode-l1")?.leaveFlag).toBe(false);
+    expect(state.tasks.filter((t) => t.sourceId === `leave:${leaveId}` && t.status === "待处理")).toHaveLength(0);
+  });
 });

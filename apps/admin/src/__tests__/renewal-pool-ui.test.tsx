@@ -19,9 +19,11 @@ import {
   demoRepository,
 } from "../../../../packages/shared/src/repository";
 import Students from "../pages/Students";
+import StudentDetail from "../pages/StudentDetail";
 import Dashboard from "../pages/Dashboard";
 import Todos from "../pages/operations/Todos";
 import StudentCredits from "../components/StudentCredits";
+import { StudentActionModal } from "../components/StudentActions";
 
 function mount(node: React.ReactElement, path = "/") {
   return render(
@@ -247,13 +249,161 @@ describe("待续费池与续费统计 UI 验收", () => {
     expect(screen.getByText("Rita")).toBeTruthy();
     expect(screen.getByText("Roma")).toBeTruthy();
 
-    // Drill down from stat card
+    // Drill down from stat card (also check 本月不续费 card & column)
     const kpiRegion = screen.getByRole("region", { name: "续费核心指标" });
+    expect(within(kpiRegion).getByText("本月不续费")).toBeTruthy();
     await testAct(async () => {
       fireEvent.click(within(kpiRegion).getByText("月末待续费").closest("button")!);
     });
     expect(await screen.findByRole("region", { name: "续费池汇总" })).toBeTruthy();
     expect(screen.getByText("续费统计学员乙")).toBeTruthy();
+  });
+
+  it("续费视图和回访弹窗支持必填原因标记不续费并恢复待续费", async () => {
+    const state = demoRepository.read();
+    const target = state.students[0]!;
+    target.name = "不续费测试学员丁";
+    target.chineseName = "不续费测试学员丁";
+    isolateStudents(state, [target.id]);
+    target.balance = 4;
+    const ord = state.orders?.find((o) => o.studentIds.includes(target.id));
+    if (ord) ord.balance = 4;
+    state.renewals = [
+      {
+        id: "ren-nr-ui-1",
+        poolKey: `student:${target.id}`,
+        studentId: target.id,
+        studentIds: [target.id],
+        cycleNo: 1,
+        status: "待续费",
+        enteredAt: `${DEMO_TODAY}T09:00:00+08:00`,
+        enteredDate: DEMO_TODAY,
+        enteredMonth: DEMO_TODAY.slice(0, 7),
+        enteredBalance: 4,
+        triggerSource: "lesson_deduct",
+        owner: target.owner || "Rita",
+        ownerAccountId: target.ownerAccountId || "u2",
+        team: "A队",
+        group: "二组",
+        channel: target.channel,
+        project: target.project,
+      },
+    ];
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+    demoRepository.refresh();
+
+    mount(<Students />, "/students?mode=renewal");
+    const row = screen.getByText("不续费测试学员丁").closest("tr")!;
+    await testAct(async () => {
+      fireEvent.click(within(row).getByRole("button", { name: "标记不续费" }));
+    });
+    const nrDialog = await screen.findByRole("dialog", { name: /标记 .* 为不续费/ });
+    await testAct(async () => {
+      fireEvent.click(within(nrDialog).getByRole("button", { name: "确认标记不续费" }));
+    });
+    expect(within(nrDialog).getByText("请填写不续费原因")).toBeTruthy();
+
+    await testAct(async () => {
+      fireEvent.change(within(nrDialog).getByLabelText("不续费原因"), {
+        target: { value: "寒假暂停学习" },
+      });
+      fireEvent.click(within(nrDialog).getByRole("button", { name: "确认标记不续费" }));
+    });
+
+    await waitFor(() => {
+      const updated = demoRepository.read().renewals.find((r) => r.id === "ren-nr-ui-1");
+      expect(updated?.status).toBe("不续费");
+      expect(updated?.notRenewedReason).toBe("寒假暂停学习");
+    });
+    const kpiRegion = screen.getByRole("region", { name: "续费池汇总" });
+    expect(
+      within(kpiRegion)
+        .getByText("应续费总数")
+        .closest(".renewal-pool-kpi")
+        ?.querySelector("strong")?.textContent,
+    ).toBe("0");
+    expect(
+      within(kpiRegion)
+        .getByText("续费率")
+        .closest(".renewal-pool-kpi")
+        ?.querySelector("strong")?.textContent,
+    ).toBe("—");
+
+    // Restore back to 待续费 from the same row
+    const afterRow = screen.getByText("不续费测试学员丁").closest("tr")!;
+    expect(within(afterRow).getByText(/原因：寒假暂停学习/)).toBeTruthy();
+    await testAct(async () => {
+      fireEvent.click(within(afterRow).getByRole("button", { name: "恢复待续费" }));
+    });
+    await waitFor(() => {
+      expect(
+        demoRepository.read().renewals.find((r) => r.id === "ren-nr-ui-1")?.status,
+      ).toBe("待续费");
+    });
+
+    // Mark 不续费 via visit modal linkage (gated on 续费跟进 tag)
+    cleanup();
+    mount(
+      <StudentActionModal
+        student={demoRepository.read().students.find((s) => s.id === target.id)!}
+        action="visit"
+        onClose={() => {}}
+      />,
+      "/students",
+    );
+    expect(screen.queryByLabelText("同时将本轮续费标记为「不续费」")).toBeNull();
+
+    const followUpTag = screen.getByLabelText("续费跟进");
+    await testAct(async () => {
+      fireEvent.click(followUpTag);
+    });
+    await testAct(async () => {
+      fireEvent.click(screen.getByLabelText("同时将本轮续费标记为「不续费」"));
+    });
+    expect(screen.getByLabelText("不续费原因")).toBeTruthy();
+
+    // Unchecking 续费跟进 resets and hides 不续费 section
+    await testAct(async () => {
+      fireEvent.click(followUpTag);
+    });
+    expect(screen.queryByLabelText("同时将本轮续费标记为「不续费」")).toBeNull();
+
+    // Re-checking 续费跟进 shows unchecked 不续费 checkbox
+    await testAct(async () => {
+      fireEvent.click(followUpTag);
+    });
+    const visitCheckbox = screen.getByLabelText(
+      "同时将本轮续费标记为「不续费」",
+    ) as HTMLInputElement;
+    expect(visitCheckbox.checked).toBe(false);
+    await testAct(async () => {
+      fireEvent.click(visitCheckbox);
+      fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
+    });
+    expect(screen.getByText("请填写不续费原因")).toBeTruthy();
+
+    // Fill stars + note + reason and submit atomically
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("combobox"));
+    });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "4 星" }));
+    });
+    await testAct(async () => {
+      fireEvent.change(
+        screen.getByPlaceholderText("这次沟通了什么？下一步需要跟进什么？"),
+        { target: { value: "家长反馈暂不续费" } },
+      );
+      fireEvent.change(screen.getByLabelText("不续费原因"), {
+        target: { value: "学业安排冲突" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "确认保存" }));
+    });
+    await waitFor(() => {
+      const linked = demoRepository.read().renewals.find((r) => r.id === "ren-nr-ui-1");
+      expect(linked?.status).toBe("不续费");
+      expect(linked?.notRenewedReason).toBe("学业安排冲突");
+    });
   });
 
   it("待办中心展示待续费跟进并设为自动闭环，学员详情展示待续费提示与周期记录", () => {
@@ -305,5 +455,79 @@ describe("待续费池与续费统计 UI 验收", () => {
     );
     expect(screen.getByText(/当前处于/)).toBeTruthy();
     expect(screen.getByText("第 1 轮")).toBeTruthy();
+  });
+
+  it("学员详情页登记回访勾选「续费跟进」支持为未入池学员（余额 >10）提前标记不续费并与续费视图打通", async () => {
+    const state = demoRepository.read();
+    const target = state.students[0]!;
+    target.name = "详情提前不续费学员";
+    target.chineseName = "详情提前不续费学员";
+    isolateStudents(state, [target.id]);
+    target.balance = 18;
+    const ord = state.orders?.find((o) => o.studentIds.includes(target.id));
+    if (ord) ord.balance = 18;
+    state.renewals = [];
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+    demoRepository.refresh();
+
+    mount(
+      <Routes>
+        <Route path="/students/:id" element={<StudentDetail />} />
+      </Routes>,
+      `/students/${target.id}?tab=service`,
+    );
+
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记录回访" }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: "记录回访" });
+    expect(within(dialog).queryByLabelText("同时将本轮续费标记为「不续费」")).toBeNull();
+
+    await testAct(async () => {
+      fireEvent.click(within(dialog).getByLabelText("续费跟进"));
+    });
+    await testAct(async () => {
+      fireEvent.click(within(dialog).getByLabelText("同时将本轮续费标记为「不续费」"));
+      fireEvent.click(within(dialog).getByRole("combobox"));
+    });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "4 星" }));
+    });
+    await testAct(async () => {
+      fireEvent.change(
+        within(dialog).getByPlaceholderText("这次沟通了什么？下一步需要跟进什么？"),
+        { target: { value: "回访提前沟通不续费" } },
+      );
+      fireEvent.change(within(dialog).getByLabelText("不续费原因"), {
+        target: { value: "高年级换班不再续" },
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "确认保存" }));
+    });
+
+    await waitFor(() => {
+      const created = demoRepository
+        .read()
+        .renewals.find((r) => r.studentId === target.id);
+      expect(created?.status).toBe("不续费");
+      expect(created?.triggerSource).toBe("early_not_renewing");
+      expect(created?.notRenewedReason).toBe("高年级换班不再续");
+    });
+
+    // Reopening visit modal with 续费跟进 shows already-marked notice instead of duplicate checkbox
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "记录回访" }));
+    });
+    const dialog2 = await screen.findByRole("dialog", { name: "记录回访" });
+    await testAct(async () => {
+      fireEvent.click(within(dialog2).getByLabelText("续费跟进"));
+    });
+    expect(within(dialog2).queryByLabelText("同时将本轮续费标记为「不续费」")).toBeNull();
+    expect(within(dialog2).getByText(/本轮已标记为「不续费」/)).toBeTruthy();
+
+    // Visible under 续费视图 -> 不续费
+    cleanup();
+    mount(<Students />, "/students?mode=renewal&renewalStatus=不续费");
+    expect(screen.getByText("详情提前不续费学员")).toBeTruthy();
+    expect(screen.getByText(/原因：高年级换班不再续/)).toBeTruthy();
   });
 });

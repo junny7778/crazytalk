@@ -621,5 +621,26 @@ describe("detectFeishuNotificationEvents 全量 1~8 + 9-A + 9-B 事件识别", (
     expect(renewalEvents[0].sourceKey).toBe("ren-new-1");
     expect(renewalEvents[0].recipientAccountIds).toEqual(["u2"]);
     expect(renewalEvents[0].actionPath).toContain(`openRenewal=${encodeURIComponent(student.id)}`);
+
+    // Restoring a record from 不续费 back to 待续费 keeps the same record ID -> must NOT re-emit Feishu notification
+    const restoredBefore = structuredClone(before);
+    restoredBefore.renewals = [
+      {
+        ...after.renewals[0]!,
+        status: "不续费",
+        notRenewedDate: "2026-11-01",
+        notRenewedMonth: "2026-11",
+        notRenewedReason: "误标",
+      },
+    ];
+    const restoredAfter = structuredClone(restoredBefore);
+    restoredAfter.renewals[0]!.status = "待续费";
+    delete restoredAfter.renewals[0]!.notRenewedReason;
+    const restoredEvents = detectFeishuNotificationEvents(
+      restoredBefore,
+      restoredAfter,
+      Date.parse("2026-11-01T12:30:00+08:00"),
+    ).filter((e) => e.eventType === "renewal_due");
+    expect(restoredEvents).toHaveLength(0);
   });
 });

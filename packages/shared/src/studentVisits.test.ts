@@ -8,7 +8,9 @@ import {
   matchesVisitFilter,
   migrateStudentVisitSummaries,
   monthCycleKey,
+  normalizeVisitTags,
   resolveStudentCycleVisit,
+  visitEventTags,
 } from "./studentVisits";
 
 describe("月度回访与标签汇总筛选", () => {
@@ -241,5 +243,11 @@ describe("月度回访与标签汇总筛选", () => {
       ],
     }).data;
     expect(updated.students[0].visitSummary?.["month:2026-10"]?.stars).toBe(4);
+  });
+
+  it("支持「每月」标签规范化与格式化，且不回填历史未打标「月度回访」", () => {
+    expect(normalizeVisitTags(["每月", "首周"])).toEqual(["首周", "每月"]);
+    expect(formatVisitStarsText(5, ["每月"])).toBe("5星（每月）");
+    expect(visitEventTags({ visit: { stage: "月度回访" } })).toEqual([]);
   });
 });

@@ -24,6 +24,8 @@ import {
   availabilitySummary,
   isAvailable,
   currentVisitMonth,
+  findActiveNotRenewingForStudent,
+  findActivePendingRenewalForStudent,
   VISIT_TAGS,
   type VisitTag,
 } from "@crazytalk/shared";
@@ -104,6 +106,8 @@ export function StudentActionModal({
   const [visitScreenshots, setVisitScreenshots] = useState<FeedbackScreenshot[]>([]);
   const [visitUploading, setVisitUploading] = useState(false);
   const [visitScreenshotError, setVisitScreenshotError] = useState("");
+  const [markNotRenewing, setMarkNotRenewing] = useState(false);
+  const [notRenewedReason, setNotRenewedReason] = useState("");
   const [units, setUnits] = useState(72);
   const [amount, setAmount] = useState("");
   const orderKey = useRef("");
@@ -155,6 +159,8 @@ export function StudentActionModal({
     const resolvedVisitMonth = initialVisitMonth || currentVisitMonth();
     setVisitMonth(resolvedVisitMonth);
     setVisitTags(initialVisitTags ?? []);
+    setMarkNotRenewing(false);
+    setNotRenewedReason("");
     const nextKind = action === "compensate" ? "补偿" : initialKind || "新购";
     setUnits(
       action === "compensate"
@@ -298,13 +304,29 @@ export function StudentActionModal({
     referral: "登记转介绍关系",
   };
   const visitScreenshotRequired = [1, 2, 5].includes(stars);
+  const hasRenewalFollowUpTag = visitTags.includes("续费跟进");
+  const activePendingRenewal =
+    action === "visit"
+      ? findActivePendingRenewalForStudent(data, student.id)
+      : undefined;
+  const activeNotRenewingRenewal =
+    action === "visit" && !activePendingRenewal
+      ? findActiveNotRenewingForStudent(data, student.id)
+      : undefined;
+  const canMarkNotRenewingInVisit =
+    action === "visit" &&
+    hasRenewalFollowUpTag &&
+    !activeNotRenewingRenewal &&
+    (Boolean(activePendingRenewal) ||
+      !["停课", "结课", "退费"].includes(student.status));
   async function submit() {
     if (!action || submitLock.current) return;
     if (
       action === "visit" &&
       (!stars ||
         !note.trim() ||
-        (visitScreenshotRequired && visitScreenshots.length === 0))
+        (visitScreenshotRequired && visitScreenshots.length === 0) ||
+        (markNotRenewing && canMarkNotRenewingInVisit && !notRenewedReason.trim()))
     ) {
       setVisitAttempted(true);
       return;
@@ -385,6 +407,12 @@ export function StudentActionModal({
                   screenshots: visitScreenshots,
                 }
               : {}),
+            ...(markNotRenewing && canMarkNotRenewingInVisit
+              ? {
+                  markNotRenewing: true,
+                  notRenewedReason: notRenewedReason.trim(),
+                }
+              : {}),
           };
           break;
         case "reschedule":
@@ -422,7 +450,13 @@ export function StudentActionModal({
       }
       const r = await act(cmd);
       if (!mounted.current) return;
-      toast(action === "visit" ? `已为 ${student.name} 添加回访` : r.message);
+      toast(
+        action === "visit"
+          ? markNotRenewing && canMarkNotRenewingInVisit
+            ? `已为 ${student.name} 添加回访并标记为不续费`
+            : `已为 ${student.name} 添加回访`
+          : r.message,
+      );
       onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : "请检查填写内容");
@@ -808,16 +842,20 @@ export function StudentActionModal({
                       <input
                         type="checkbox"
                         checked={checked}
-                        onChange={() =>
-                          setVisitTags((prev) =>
-                            prev.includes(tag)
-                              ? prev.filter((item) => item !== tag)
-                              : VISIT_TAGS.filter(
-                                  (candidate) =>
-                                    candidate === tag || prev.includes(candidate),
-                                ),
-                          )
-                        }
+                        onChange={() => {
+                          const nextTags = visitTags.includes(tag)
+                            ? visitTags.filter((item) => item !== tag)
+                            : VISIT_TAGS.filter(
+                                (candidate) =>
+                                  candidate === tag ||
+                                  visitTags.includes(candidate),
+                              );
+                          setVisitTags(nextTags);
+                          if (!nextTags.includes("续费跟进")) {
+                            setMarkNotRenewing(false);
+                            setNotRenewedReason("");
+                          }
+                        }}
                       />
                       {tag}
                     </label>
@@ -872,6 +910,50 @@ export function StudentActionModal({
             />
           </Field>
         }
+        {canMarkNotRenewingInVisit && (
+          <div className="inset stack">
+            <label className="select-row">
+              <input
+                type="checkbox"
+                checked={markNotRenewing}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setMarkNotRenewing(checked);
+                  if (!checked) setNotRenewedReason("");
+                }}
+              />
+              同时将本轮续费标记为「不续费」
+            </label>
+            {markNotRenewing && (
+              <Field
+                label="不续费原因"
+                required
+                error={
+                  visitAttempted && !notRenewedReason.trim()
+                    ? "请填写不续费原因"
+                    : undefined
+                }
+              >
+                <textarea
+                  aria-label="不续费原因"
+                  rows={2}
+                  value={notRenewedReason}
+                  onChange={(e) => setNotRenewedReason(e.target.value)}
+                  placeholder="请填写家长明确不续费的原因"
+                />
+              </Field>
+            )}
+          </div>
+        )}
+        {action === "visit" && hasRenewalFollowUpTag && activeNotRenewingRenewal && (
+          <div className="inset">
+            <small className="muted">
+              本轮已标记为「不续费」（原因：
+              {activeNotRenewingRenewal.notRenewedReason || "未填写"}
+              ），可在续费视图或课时续费页恢复待续费。
+            </small>
+          </div>
+        )}
         {[
           "停课",
           "结课",

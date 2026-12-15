@@ -8,6 +8,7 @@ import {
   getRenewalCurrentBalance,
   getRenewalRecordOrganization,
   isRenewalExitedInMonth,
+  isRenewalNotRenewedInMonth,
   isRenewalPendingAtMonthEnd,
   isRenewalRenewedInMonth,
   isValidRenewalMonth,
@@ -18,6 +19,7 @@ import {
 import { useDemo, useStateIndexes } from "@crazytalk/shared/react";
 import {
   Badge,
+  Button,
   DatePicker,
   EmptyState,
   SearchInput,
@@ -26,12 +28,16 @@ import {
 } from "@crazytalk/ui";
 import DataTransferButton from "./DataTransferButton";
 import ListPagination from "./ListPagination";
+import MarkNotRenewingModal from "./MarkNotRenewingModal";
 import { OrganizationFilters } from "./OrganizationFilters";
 import { downloadTable } from "../lib/export";
 
-function statusTone(status: RenewalRecord["status"]): "warning" | "success" | "neutral" {
+function statusTone(
+  status: RenewalRecord["status"],
+): "warning" | "success" | "danger" | "neutral" {
   if (status === "待续费") return "warning";
   if (status === "已续费") return "success";
+  if (status === "不续费") return "danger";
   return "neutral";
 }
 
@@ -50,11 +56,17 @@ export default function StudentRenewalPool({
   onVisit: (studentId: string) => void;
   onQuickView: (studentId: string) => void;
 }) {
-  const { data, can } = useDemo();
+  const { data, can, act } = useDemo();
   const indexes = useStateIndexes();
   const toast = useToast();
   const [params, setParams] = useSearchParams();
   const [exporting, setExporting] = useState(false);
+  const [notRenewingTarget, setNotRenewingTarget] = useState<{
+    renewalId: string;
+    studentId: string;
+    studentName: string;
+  } | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const q = params.get("q") || "";
   const renewalMonth = params.get("renewalMonth") || "";
@@ -62,6 +74,7 @@ export default function StudentRenewalPool({
   const poolStatus: "" | RenewalRecord["status"] =
     rawPoolStatus === "待续费" ||
     rawPoolStatus === "已续费" ||
+    rawPoolStatus === "不续费" ||
     rawPoolStatus === "已退池"
       ? rawPoolStatus
       : "";
@@ -197,13 +210,15 @@ export default function StudentRenewalPool({
     if (!renewalMonth) {
       const pending = records.filter((r) => r.status === "待续费").length;
       const renewed = records.filter((r) => r.status === "已续费").length;
+      const notRenewed = records.filter((r) => r.status === "不续费").length;
       const exited = records.filter((r) => r.status === "已退池").length;
-      return { pending, renewed, exited, all: records.length };
+      return { pending, renewed, notRenewed, exited, all: records.length };
     }
     const pending = records.filter((r) => isRenewalPendingAtMonthEnd(r, renewalMonth)).length;
     const renewed = records.filter((r) => isRenewalRenewedInMonth(r, renewalMonth)).length;
+    const notRenewed = records.filter((r) => isRenewalNotRenewedInMonth(r, renewalMonth)).length;
     const exited = records.filter((r) => isRenewalExitedInMonth(r, renewalMonth)).length;
-    return { pending, renewed, exited, all: pending + renewed };
+    return { pending, renewed, notRenewed, exited, all: pending + renewed + notRenewed + exited };
   }, [dimensionMatched, renewalMonth]);
 
   const filtered = useMemo(() => {
@@ -216,6 +231,25 @@ export default function StudentRenewalPool({
   }, [dimensionMatched, renewalMonth, poolStatus]);
 
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(filtered.length / 25)));
+  async function handleRestorePending(record: RenewalRecord) {
+    if (restoringId) return;
+    setRestoringId(record.id);
+    try {
+      const result = await act({
+        type: "renewal.restorePending",
+        renewalId: record.id,
+        studentId: record.studentId,
+      });
+      toast(result.message);
+    } catch (cause) {
+      toast(cause instanceof Error ? cause.message : "恢复失败，请重试", {
+        tone: "error",
+      });
+    } finally {
+      setRestoringId(null);
+    }
+  }
+
   const pageRows = filtered.slice((page - 1) * 25, page * 25);
 
   const summaryRate =
@@ -244,6 +278,8 @@ export default function StudentRenewalPool({
           "续费日期",
           "续费课时",
           "登记金额（元）",
+          "不续费日期",
+          "不续费原因",
           "退池日期",
           "退池原因",
         ],
@@ -262,6 +298,8 @@ export default function StudentRenewalPool({
           record.renewedDate || "",
           record.renewedUnits ?? "",
           record.renewedAmount ?? "",
+          record.notRenewedDate || "",
+          record.notRenewedReason || "",
           record.exitedDate || "",
           record.exitReason || "",
         ]),
@@ -313,6 +351,7 @@ export default function StudentRenewalPool({
           <option value="">全部记录</option>
           <option value="待续费">待续费</option>
           <option value="已续费">已续费</option>
+          <option value="不续费">不续费</option>
           <option value="已退池">已退池</option>
         </Select>
         <Select
@@ -464,11 +503,22 @@ export default function StudentRenewalPool({
                       </Badge>
                     </td>
                     <td>
-                      {displayStatus === "已续费" && record.renewedDate
-                        ? record.renewedDate
-                        : record.status === "已退池" && record.exitedDate
-                          ? `${record.exitedDate}（${record.exitReason || "退池"}）`
-                          : "—"}
+                      {displayStatus === "已续费" && record.renewedDate ? (
+                        record.renewedDate
+                      ) : displayStatus === "不续费" ? (
+                        <>
+                          {record.notRenewedDate || "—"}
+                          {record.notRenewedReason && (
+                            <small className="muted" style={{ display: "block" }}>
+                              原因：{record.notRenewedReason}
+                            </small>
+                          )}
+                        </>
+                      ) : record.status === "已退池" && record.exitedDate ? (
+                        `${record.exitedDate}（${record.exitReason || "退池"}）`
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td>
                       {displayStatus === "已续费" && record.renewedUnits !== undefined ? (
@@ -485,29 +535,57 @@ export default function StudentRenewalPool({
                       )}
                     </td>
                     <td>
-                      <div className="row-actions">
+                      <div className="student-row-actions">
                         {record.status === "待续费" && can("credit.add") && (
-                          <button
-                            className="text-link"
+                          <Button
+                            size="xs"
+                            variant="ghost"
                             onClick={() => onRenew(record.studentId)}
                           >
                             登记续费
-                          </button>
+                          </Button>
                         )}
                         {record.status === "待续费" && can("student.edit") && (
-                          <button
-                            className="text-link"
+                          <Button
+                            size="xs"
+                            variant="ghost"
                             onClick={() => onVisit(record.studentId)}
                           >
                             续费回访
-                          </button>
+                          </Button>
                         )}
-                        <button
-                          className="text-link"
+                        {record.status === "待续费" && can("student.edit") && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            onClick={() =>
+                              setNotRenewingTarget({
+                                renewalId: record.id,
+                                studentId: record.studentId,
+                                studentName: names.primaryName,
+                              })
+                            }
+                          >
+                            标记不续费
+                          </Button>
+                        )}
+                        {record.status === "不续费" && can("student.edit") && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={restoringId === record.id}
+                            onClick={() => void handleRestorePending(record)}
+                          >
+                            {restoringId === record.id ? "恢复中…" : "恢复待续费"}
+                          </Button>
+                        )}
+                        <Button
+                          size="xs"
+                          variant="ghost"
                           onClick={() => onQuickView(record.studentId)}
                         >
                           速览
-                        </button>
+                        </Button>
                       </div>
                     </td>
                   </tr>
@@ -527,6 +605,13 @@ export default function StudentRenewalPool({
         total={filtered.length}
         page={page}
         onChange={(p) => update("page", String(p))}
+      />
+      <MarkNotRenewingModal
+        open={Boolean(notRenewingTarget)}
+        studentName={notRenewingTarget?.studentName || ""}
+        renewalId={notRenewingTarget?.renewalId ?? null}
+        studentId={notRenewingTarget?.studentId ?? null}
+        onClose={() => setNotRenewingTarget(null)}
       />
     </div>
   );

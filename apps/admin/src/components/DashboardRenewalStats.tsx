@@ -123,6 +123,7 @@ export default function DashboardRenewalStats({
           t.newEnteredCount,
           t.pendingEndCount,
           t.renewedCount,
+          t.notRenewedCount,
           t.exitedCount,
           t.renewalRate === null ? "—" : `${t.renewalRate}%`,
           t.renewedUnits,
@@ -136,6 +137,7 @@ export default function DashboardRenewalStats({
             g.newEnteredCount,
             g.pendingEndCount,
             g.renewedCount,
+            g.notRenewedCount,
             g.exitedCount,
             g.renewalRate === null ? "—" : `${g.renewalRate}%`,
             g.renewedUnits,
@@ -148,6 +150,7 @@ export default function DashboardRenewalStats({
             o.newEnteredCount,
             o.pendingEndCount,
             o.renewedCount,
+            o.notRenewedCount,
             o.exitedCount,
             o.renewalRate === null ? "—" : `${o.renewalRate}%`,
             o.renewedUnits,
@@ -166,6 +169,7 @@ export default function DashboardRenewalStats({
       item.newEnteredCount,
       item.pendingEndCount,
       item.renewedCount,
+      item.notRenewedCount,
       item.exitedCount,
       item.renewalRate === null ? "—" : `${item.renewalRate}%`,
       item.renewedUnits,
@@ -235,6 +239,7 @@ export default function DashboardRenewalStats({
                 "本月新入池",
                 "月末待续费",
                 "本月已续费",
+                "本月不续费",
                 "本月退池",
                 "续费率",
                 "续费课时",
@@ -291,15 +296,15 @@ export default function DashboardRenewalStats({
         />
         <StatCard
           variant="dashboard"
-          label="本月退池"
+          label="本月不续费"
           value={
             <>
-              {summary.exitedCount}
+              {summary.notRenewedCount}
               <em> 单</em>
             </>
           }
-          note="停课 / 结课 / 退费自动退池"
-          onClick={() => onNavigate(drillPath({ poolStatus: "已退池" }))}
+          note={`不计入续费率分母 · 本月退池 ${summary.exitedCount} 单`}
+          onClick={() => onNavigate(drillPath({ poolStatus: "不续费" }))}
         />
       </section>
 
@@ -387,10 +392,10 @@ export default function DashboardRenewalStats({
               本月已续费 = 续费日期落在本月内的续费单数（含余额超过 {allData.rules.lowBalance} 课时前的提前续费）。
             </p>
             <p>
-              月末待续费 = 截至本月底仍在待续费池中的单数（含上月结转与本月新入池，不含本月已续费或已停课/结课/退费退池）。
+              月末待续费 = 截至本月底仍在待续费池中的单数（含上月结转与本月新入池，不含本月已续费、本月不续费或已停课/结课/退费退池）。
             </p>
             <p>
-              续费率 = 本月已续费 ÷（本月已续费 + 月末待续费）；共享同一订单的多名学员仅计 1 单。
+              续费率 = 本月已续费 ÷（本月已续费 + 月末待续费）；已标记「不续费」与停课/结课/退费「已退池」均不计入分母；共享同一订单的多名学员仅计 1 单。
             </p>
           </DataExplanation>
         </div>
@@ -420,6 +425,7 @@ export default function DashboardRenewalStats({
                 <th>本月新入池</th>
                 <th>月末待续费</th>
                 <th>本月已续费</th>
+                <th>本月不续费</th>
                 <th>本月退池</th>
                 <th>续费率</th>
                 <th>续费课时</th>
@@ -462,6 +468,18 @@ export default function DashboardRenewalStats({
                             }}
                           >
                             {t.renewedCount} <ArrowUpRight size={12} />
+                          </button>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="text-link"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onNavigate(drillPath({ poolStatus: "不续费", targetTeam: t.team }));
+                            }}
+                          >
+                            {t.notRenewedCount} <ArrowUpRight size={12} />
                           </button>
                         </td>
                         <td>{t.exitedCount}</td>
@@ -518,6 +536,24 @@ export default function DashboardRenewalStats({
                                     {g.renewedCount}
                                   </button>
                                 </td>
+                                <td>
+                                  <button
+                                    type="button"
+                                    className="text-link"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onNavigate(
+                                        drillPath({
+                                          poolStatus: "不续费",
+                                          targetTeam: g.team,
+                                          targetGroup: g.group,
+                                        }),
+                                      );
+                                    }}
+                                  >
+                                    {g.notRenewedCount}
+                                  </button>
+                                </td>
                                 <td>{g.exitedCount}</td>
                                 <td>{g.renewalRate === null ? "—" : `${g.renewalRate}%`}</td>
                                 <td>{g.renewedUnits}</td>
@@ -565,6 +601,24 @@ export default function DashboardRenewalStats({
                                         }
                                       >
                                         {o.renewedCount}
+                                      </button>
+                                    </td>
+                                    <td>
+                                      <button
+                                        type="button"
+                                        className="text-link"
+                                        onClick={() =>
+                                          onNavigate(
+                                            drillPath({
+                                              poolStatus: "不续费",
+                                              targetTeam: o.team,
+                                              targetGroup: o.group,
+                                              targetOwner: o.owner,
+                                            }),
+                                          )
+                                        }
+                                      >
+                                        {o.notRenewedCount}
                                       </button>
                                     </td>
                                     <td>{o.exitedCount}</td>
@@ -628,6 +682,24 @@ export default function DashboardRenewalStats({
                         {item.renewedCount} <ArrowUpRight size={12} />
                       </button>
                     </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="text-link"
+                        onClick={() =>
+                          onNavigate(
+                            drillPath({
+                              poolStatus: "不续费",
+                              targetTeam: item.team,
+                              targetGroup: item.group,
+                              targetOwner: item.owner,
+                            }),
+                          )
+                        }
+                      >
+                        {item.notRenewedCount} <ArrowUpRight size={12} />
+                      </button>
+                    </td>
                     <td>{item.exitedCount}</td>
                     <td>{item.renewalRate === null ? "—" : `${item.renewalRate}%`}</td>
                     <td>{item.renewedUnits}</td>
@@ -642,6 +714,7 @@ export default function DashboardRenewalStats({
                   <td>{summary.newEnteredCount}</td>
                   <td>{summary.pendingEndCount}</td>
                   <td>{summary.renewedCount}</td>
+                  <td>{summary.notRenewedCount}</td>
                   <td>{summary.exitedCount}</td>
                   <td>{summary.renewalRate === null ? "—" : `${summary.renewalRate}%`}</td>
                   <td>{summary.renewedUnits}</td>

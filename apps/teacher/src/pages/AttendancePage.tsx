@@ -4,6 +4,7 @@ import { DatePicker, TimePicker } from "@crazytalk/ui";
 import {
   DEMO_TODAY,
   formatBeijingClock,
+  formatBeijingDateTime,
   formatDate,
   isEffectiveLeave,
   isTeacherAbsent,
@@ -186,6 +187,8 @@ export function AttendancePage() {
         return { label: t("leaveStatusRejected"), cls: "bad" };
       case "已撤回":
         return { label: t("leaveStatusWithdrawn"), cls: "info" };
+      case "已取消":
+        return { label: t("leaveStatusCancelled"), cls: "info" };
       default:
         return { label: t("leaveStatusPending"), cls: "warn" };
     }
@@ -195,7 +198,7 @@ export function AttendancePage() {
     const statusInfo = leaveStatusDisplay(lv);
     const isLessons = (lv.mode ?? "time_range") === "lessons";
     const lessonCount = lv.lessonIds?.length ?? lv.affectedLessonIds?.length ?? 0;
-    const rangeLabel = `${lv.start.replace("T", " ")} → ${lv.end.replace("T", " ")}`;
+    const rangeLabel = `${formatBeijingDateTime(lv.start).slice(0, 16)} → ${formatBeijingDateTime(lv.end).slice(0, 16)}`;
     return (
       <div key={lv.id} className="th5-block">
         <div className="th5-spread">
@@ -212,6 +215,17 @@ export function AttendancePage() {
           </p>
         )}
         <p className="th5-sub th5-spaced">{lv.reason}</p>
+        {lv.originalEnd && (
+          <p className="th5-caption th5-spaced">
+            {t("leaveShortenedTag")} · {t("leaveOriginalEndLabel")}:{" "}
+            {formatBeijingDateTime(lv.originalEnd).slice(0, 16)}
+          </p>
+        )}
+        {lv.cancelReason && (
+          <p className="th5-caption th5-spaced">
+            {t("leaveCancelReasonLabel")}: {lv.cancelReason}
+          </p>
+        )}
         {lv.reviewNote && (
           <p className="th5-caption th5-spaced">
             {t("leaveReviewNoteLabel")}: {lv.reviewNote}

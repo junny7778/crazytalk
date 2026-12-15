@@ -132,6 +132,7 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
     const tagGroup = within(dialog).getByRole("group", { name: "回访标签" });
     expect(within(tagGroup).getByRole("checkbox", { name: "首周" })).toBeTruthy();
     expect(within(tagGroup).getByRole("checkbox", { name: "首月" })).toBeTruthy();
+    expect(within(tagGroup).getByRole("checkbox", { name: "每月" })).toBeTruthy();
     expect(within(tagGroup).getByRole("checkbox", { name: "换老师后首周" })).toBeTruthy();
     expect(within(tagGroup).getByRole("checkbox", { name: "续费跟进" })).toBeTruthy();
 
@@ -381,5 +382,50 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
     expect(parsed.rows).toHaveLength(1);
     expect(parsed.rows[0].importStudentId).toBe(s1.id);
     expect(parsed.rows[0].roster?.fields["9月"]).toBe("1星（首周）");
+  });
+
+  it("记录回访支持勾选「每月」标签并保存展示、按「每月」筛选", async () => {
+    mount("/students");
+    await screen.findByRole("heading", { name: "学员中心" });
+    const data = demoRepository.read();
+    const s1 = data.students[0];
+    const s2 = data.students[1];
+    const s1Row = screen.getByRole("cell", { name: s1.id }).closest("tr")!;
+
+    await testAct(async () => {
+      fireEvent.click(within(s1Row).getByRole("button", { name: `记录 ${s1.name} 8月回访` }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: "记录回访" });
+    const tagGroup = within(dialog).getByRole("group", { name: "回访标签" });
+    await testAct(async () => {
+      fireEvent.click(within(tagGroup).getByRole("checkbox", { name: "每月" }));
+      fireEvent.click(within(dialog).getByRole("combobox", { name: /星级评价/ }));
+    });
+    const listbox = await screen.findByRole("listbox");
+    await testAct(async () => {
+      fireEvent.click(within(listbox).getByRole("option", { name: "4 星" }));
+    });
+    await testAct(async () => {
+      fireEvent.change(within(dialog).getByRole("textbox", { name: /回访内容/ }), {
+        target: { value: "8月月度常规回访" },
+      });
+    });
+    await testAct(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "确认保存" }));
+    });
+
+    await waitFor(() =>
+      expect(within(s1Row).getByRole("button", { name: `${s1.name} 8月 4星（每月）` })).toBeTruthy(),
+    );
+
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "筛选8月回访" }));
+    });
+    const augPop = await screen.findByRole("dialog", { name: "8月回访筛选" });
+    await testAct(async () => {
+      fireEvent.click(within(augPop).getByRole("checkbox", { name: "每月" }));
+    });
+    expect(screen.getByRole("cell", { name: s1.id })).toBeTruthy();
+    expect(screen.queryByRole("cell", { name: s2.id })).toBeNull();
   });
 });

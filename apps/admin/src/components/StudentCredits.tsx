@@ -12,6 +12,7 @@ import {
 import { Badge, Button, EmptyState, Field, Modal, Panel, useToast } from "@crazytalk/ui";
 import type { StudentAction } from "./StudentActions";
 import type { StudentRecordTarget } from "../lib/studentActivity";
+import MarkNotRenewingModal from "./MarkNotRenewingModal";
 import { RecordFields } from "./StudentRecordDrawer";
 
 export default function StudentCredits({
@@ -35,6 +36,8 @@ export default function StudentCredits({
   const [deductUnits, setDeductUnits] = useState("");
   const [deductReason, setDeductReason] = useState("");
   const [deductError, setDeductError] = useState("");
+  const [notRenewingRenewalId, setNotRenewingRenewalId] = useState<string | null>(null);
+  const [restoringRenewalId, setRestoringRenewalId] = useState<string | null>(null);
   const memberOrders = (data.orders ?? []).filter(order => order.studentIds.includes(student.id));
   const deduction = deductOpen ? getScheduleCredits(data, student.id, 0, 1) : undefined;
   const available = deduction?.available ?? 0;
@@ -205,15 +208,26 @@ export default function StudentCredits({
       <Panel
         title="续费跟进"
         action={
-          can("credit.add") && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => (onRenew ? onRenew() : onAction("credit"))}
-            >
-              登记续费
-            </Button>
-          )
+          <div className="row wrap">
+            {activePendingRenewal && can("student.edit") && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => setNotRenewingRenewalId(activePendingRenewal.id)}
+              >
+                标记不续费
+              </Button>
+            )}
+            {can("credit.add") && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => (onRenew ? onRenew() : onAction("credit"))}
+              >
+                登记续费
+              </Button>
+            )}
+          </div>
         }
       >
         <div className="stack">
@@ -238,6 +252,7 @@ export default function StudentCredits({
                     <th>续费课时</th>
                     <th>登记金额</th>
                     <th>负责教务</th>
+                    {can("student.edit") && <th>操作</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -252,18 +267,31 @@ export default function StudentCredits({
                               ? "warning"
                               : item.status === "已续费"
                                 ? "success"
-                                : "neutral"
+                                : item.status === "不续费"
+                                  ? "danger"
+                                  : "neutral"
                           }
                         >
                           {item.status}
                         </Badge>
                       </td>
                       <td>
-                        {item.status === "已续费" && item.renewedDate
-                          ? item.renewedDate
-                          : item.status === "已退池" && item.exitedDate
-                            ? `${item.exitedDate}（${item.exitReason || "退池"}）`
-                            : "—"}
+                        {item.status === "已续费" && item.renewedDate ? (
+                          item.renewedDate
+                        ) : item.status === "不续费" ? (
+                          <>
+                            {item.notRenewedDate || "—"}
+                            {item.notRenewedReason && (
+                              <small className="muted" style={{ display: "block" }}>
+                                原因：{item.notRenewedReason}
+                              </small>
+                            )}
+                          </>
+                        ) : item.status === "已退池" && item.exitedDate ? (
+                          `${item.exitedDate}（${item.exitReason || "退池"}）`
+                        ) : (
+                          "—"
+                        )}
                       </td>
                       <td>
                         {item.status === "已续费" && item.renewedUnits !== undefined
@@ -276,6 +304,48 @@ export default function StudentCredits({
                           : "—"}
                       </td>
                       <td>{item.owner || "未分配"}</td>
+                      {can("student.edit") && (
+                        <td>
+                          {item.status === "待续费" ? (
+                            <button
+                              type="button"
+                              className="text-link"
+                              onClick={() => setNotRenewingRenewalId(item.id)}
+                            >
+                              标记不续费
+                            </button>
+                          ) : item.status === "不续费" ? (
+                            <button
+                              type="button"
+                              className="text-link"
+                              disabled={restoringRenewalId === item.id}
+                              onClick={async () => {
+                                if (restoringRenewalId) return;
+                                setRestoringRenewalId(item.id);
+                                try {
+                                  const res = await act({
+                                    type: "renewal.restorePending",
+                                    renewalId: item.id,
+                                    studentId: student.id,
+                                  });
+                                  toast(res.message);
+                                } catch (cause) {
+                                  toast(
+                                    cause instanceof Error ? cause.message : "恢复失败，请重试",
+                                    { tone: "error" },
+                                  );
+                                } finally {
+                                  setRestoringRenewalId(null);
+                                }
+                              }}
+                            >
+                              {restoringRenewalId === item.id ? "恢复中…" : "恢复待续费"}
+                            </button>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -294,6 +364,13 @@ export default function StudentCredits({
             />
           )}
         </div>
+        <MarkNotRenewingModal
+          open={Boolean(notRenewingRenewalId)}
+          studentName={student.name}
+          renewalId={notRenewingRenewalId}
+          studentId={student.id}
+          onClose={() => setNotRenewingRenewalId(null)}
+        />
       </Panel>
     </div>
   );

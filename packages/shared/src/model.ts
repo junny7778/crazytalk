@@ -803,7 +803,7 @@ export const renewalRecordSchema = z.object({
   studentIds: z.array(z.string()).default([]),
   orderId: z.string().optional(),
   cycleNo: z.number().int().positive().default(1),
-  status: z.enum(["待续费", "已续费", "已退池"]),
+  status: z.enum(["待续费", "已续费", "不续费", "已退池"]),
   enteredAt: z.string(),
   enteredDate: z.string(),
   enteredMonth: z.string(),
@@ -817,6 +817,7 @@ export const renewalRecordSchema = z.object({
     "rules_change",
     "init",
     "early_renewal",
+    "early_not_renewing",
   ]),
   triggerLessonId: z.string().optional(),
   reentryAfterBalance: z.number().optional(),
@@ -827,6 +828,12 @@ export const renewalRecordSchema = z.object({
   purchaseId: z.string().optional(),
   renewedUnits: z.number().optional(),
   renewedAmount: z.number().optional(),
+  notRenewedAt: z.string().optional(),
+  notRenewedDate: z.string().optional(),
+  notRenewedMonth: z.string().optional(),
+  notRenewedReason: z.string().optional(),
+  notRenewedBy: z.string().optional(),
+  notRenewedByAccountId: z.string().optional(),
   exitedAt: z.string().optional(),
   exitedDate: z.string().optional(),
   exitedMonth: z.string().optional(),
@@ -1019,16 +1026,26 @@ export const catalogSchema = z.object({
   detail: z.string(),
   enabled: z.boolean(),
 });
+export const leaveCancelRecordSchema = z.object({
+  cancelAt: z.string(),
+  previousEnd: z.string(),
+  mode: z.enum(["full", "partial"]),
+  reason: z.string(),
+  at: z.string(),
+  by: z.string(),
+  byAccountId: z.string().optional(),
+});
 export const leaveSchema = z.object({
   id: z.string(),
   teacherId: z.string(),
   mode: z.enum(["time_range", "lessons"]).optional(),
   start: z.string(),
   end: z.string(),
+  originalEnd: z.string().optional(),
   lessonIds: z.array(z.string()).optional(),
   affectedLessonIds: z.array(z.string()).optional(),
   reason: z.string(),
-  status: z.enum(["已登记", "待审批", "已通过", "已驳回", "已撤回"]),
+  status: z.enum(["已登记", "待审批", "已通过", "已驳回", "已撤回", "已取消"]),
   source: z.enum(["teacher", "tm"]).optional(),
   submittedAt: z.string().optional(),
   submittedBy: z.string().optional(),
@@ -1040,6 +1057,12 @@ export const leaveSchema = z.object({
   reviewNote: z.string().optional(),
   waiveCancelPenalty: z.boolean().optional(),
   withdrawnAt: z.string().optional(),
+  cancelEffectiveFrom: z.string().optional(),
+  cancelledAt: z.string().optional(),
+  cancelledBy: z.string().optional(),
+  cancelledByAccountId: z.string().optional(),
+  cancelReason: z.string().optional(),
+  cancelHistory: z.array(leaveCancelRecordSchema).optional(),
 });
 export const payTermsSchema=z.object({
   teacherId:z.string(),month:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),so:z.string().min(1),mode:z.enum(["OP","NP"]), hourly:z.number().positive(),soHourly:z.number().nonnegative(), paidMinutes:z.number().positive(),
@@ -1273,6 +1296,19 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       tags?: string[];
       evidence?: string;
       screenshots?: FeedbackScreenshot[];
+      markNotRenewing?: boolean;
+      notRenewedReason?: string;
+    }
+  | {
+      type: "renewal.markNotRenewing";
+      renewalId: string;
+      studentId: string;
+      reason: string;
+    }
+  | {
+      type: "renewal.restorePending";
+      renewalId: string;
+      studentId: string;
     }
   | {
       type: "lesson.schedule";
@@ -1515,6 +1551,7 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       waiveCancelPenalty?: boolean;
     }
   | { type: "leave.withdraw"; id: string }
+  | { type: "leave.cancel"; id: string; cancelAt: string; reason: string }
   | { type: "language.set"; language: "zh" | "en" }
   | { type: "checkin.submit"; teacherId: string; date?: string }
   | {

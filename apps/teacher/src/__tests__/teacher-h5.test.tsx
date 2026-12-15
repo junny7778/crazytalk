@@ -256,6 +256,36 @@ describe("Teacher H5 Portal V2", () => {
     expect(demoRepository.read().leaves.some((lv) => lv.status === "已撤回")).toBe(true);
   });
 
+  it("考勤页只读展示后台已取消的请假记录且不提供取消按钮", async () => {
+    let fakeNow = Date.parse(`${DEMO_TODAY}T18:00:00+08:00`);
+    vi.spyOn(Date, "now").mockImplementation(() => fakeNow++);
+    demoRepository.execute({
+      type: "teacher.leave",
+      teacherId: "t1",
+      mode: "time_range",
+      start: `${DEMO_TODAY}T20:00`,
+      end: `${DEMO_TODAY}T22:00`,
+      reason: "临时安排调整",
+      cancelLessons: false,
+    });
+    const createdLeave = demoRepository
+      .read()
+      .leaves.find((lv) => lv.reason === "临时安排调整")!;
+    demoRepository.execute({
+      type: "leave.cancel",
+      id: createdLeave.id,
+      cancelAt: `${DEMO_TODAY}T20:00`,
+      reason: "管理员已在后台取消本次请假",
+    });
+
+    mountTeacher("/me/attendance");
+    fireEvent.click(screen.getByRole("tab", { name: "请假" }));
+    await screen.findByText("临时安排调整");
+    expect(screen.getByText("已取消")).toBeTruthy();
+    expect(screen.getByText(/管理员已在后台取消本次请假/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /取消请假/ })).toBeNull();
+  });
+
   it("消息中心移除置顶公告并支持筛选与全部已读", async () => {
     mountTeacher("/messages");
     expect(screen.queryByText(/置顶公告/)).toBeNull();

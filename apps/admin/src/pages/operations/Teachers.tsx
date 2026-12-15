@@ -2,13 +2,17 @@ import MaterialPicker from "../../components/MaterialPicker";
 import {
   teacherOffboardPreview,
   canNotifyOffboardStudent,
+  getLeaveCancelBounds,
+  isEffectiveLeave,
   isUnstartedBooking,
+  operationsNow,
   overlapsLeave,
   publicTeacherTags,
   type Leave,
   type Lesson,
 } from "@crazytalk/shared";
 import { LeaveReviewModal } from "../../components/LeaveReviewModal";
+import { CancelLeaveModal } from "../../components/CancelLeaveModal";
 import ProfileCard from "../../components/ProfileCard";
 import {
   teacherProfileCard,
@@ -60,6 +64,7 @@ import {
   DEMO_TODAY,
   configureBusinessClock,
   addDays,
+  formatBeijingDateTime,
   getStateIndexes,
   findTeacherAvailabilityChangeConflicts,
   suggestConflictFreeEffectiveDate,
@@ -394,6 +399,7 @@ export default function Teachers() {
   const [leaveLessonIds, setLeaveLessonIds] = useState<string[]>([]);
   const [waiveCancelPenalty, setWaiveCancelPenalty] = useState(false);
   const [reviewingLeave, setReviewingLeave] = useState<Leave | null>(null);
+  const [cancellingLeave, setCancellingLeave] = useState<Leave | null>(null);
   const [offboard, setOffboard] = useState(false);
   const [payrollEndDate, setPayrollEndDate] = useState(DEMO_TODAY);
   const [offboardBusy, setOffboardBusy] = useState(false);
@@ -1543,49 +1549,93 @@ export default function Teachers() {
                   .length ? (
                   data.leaves
                     .filter((l) => l.teacherId === teacher.id)
-                    .map((l) => (
-                      <div key={l.id} className="inset row between">
-                        <dl className="detail-pairs">
-                          <dt>申请方式</dt>
-                          <dd>
-                            {(l.mode ?? "time_range") === "lessons"
-                              ? `取消指定课节（${l.lessonIds?.length ?? l.affectedLessonIds?.length ?? 0} 节）`
-                              : "按时间段请假"}
-                            {l.source === "teacher" ? " · 老师提交" : l.source === "tm" ? " · TM 登记" : ""}
-                          </dd>
-                          <dt>开始时间</dt>
-                          <dd>{l.start}</dd>
-                          <dt>结束时间</dt>
-                          <dd>{l.end}</dd>
-                          <dt>原因</dt>
-                          <dd>{l.reason}</dd>
-                          {l.waiveCancelPenalty && (
-                            <>
-                              <dt>扣款处理</dt>
-                              <dd>已豁免老师取消扣款</dd>
-                            </>
-                          )}
-                          {l.reviewNote && (
-                            <>
-                              <dt>审批备注</dt>
-                              <dd>{l.reviewNote}</dd>
-                            </>
-                          )}
-                        </dl>
-                        <div className="row">
-                          <Badge tone={tone(l.status)}>{l.status}</Badge>
-                          {l.status === "待审批" && can("teacher.leave") && (
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => setReviewingLeave(l)}
-                            >
-                              去审批
-                            </Button>
-                          )}
+                    .slice()
+                    .sort((a, b) =>
+                      (b.submittedAt || b.start).localeCompare(
+                        a.submittedAt || a.start,
+                      ),
+                    )
+                    .map((l) => {
+                      const canCancelThisLeave =
+                        isEffectiveLeave(l) &&
+                        can("teacher.leave") &&
+                        getLeaveCancelBounds(l, operationsNow()).canCancel;
+                      return (
+                        <div key={l.id} className="inset row between">
+                          <dl className="detail-pairs">
+                            <dt>申请方式</dt>
+                            <dd>
+                              {(l.mode ?? "time_range") === "lessons"
+                                ? `取消指定课节（${l.lessonIds?.length ?? l.affectedLessonIds?.length ?? 0} 节）`
+                                : "按时间段请假"}
+                              {l.source === "teacher"
+                                ? " · 老师提交"
+                                : l.source === "tm"
+                                  ? " · TM 登记"
+                                  : ""}
+                            </dd>
+                            <dt>请假时间</dt>
+                            <dd>
+                              {formatBeijingDateTime(l.start).slice(0, 16)} 至{" "}
+                              {formatBeijingDateTime(l.end).slice(0, 16)}
+                              {l.originalEnd
+                                ? `（原至 ${formatBeijingDateTime(l.originalEnd).slice(0, 16)}）`
+                                : ""}
+                            </dd>
+                            <dt>原因</dt>
+                            <dd>{l.reason}</dd>
+                            {l.waiveCancelPenalty && (
+                              <>
+                                <dt>扣款处理</dt>
+                                <dd>已豁免老师取消扣款</dd>
+                              </>
+                            )}
+                            {l.reviewNote && (
+                              <>
+                                <dt>审批备注</dt>
+                                <dd>{l.reviewNote}</dd>
+                              </>
+                            )}
+                            {l.cancelReason && (
+                              <>
+                                <dt>取消说明</dt>
+                                <dd>
+                                  {l.cancelEffectiveFrom
+                                    ? `自 ${formatBeijingDateTime(l.cancelEffectiveFrom).slice(0, 16)} 起取消 · `
+                                    : ""}
+                                  {l.cancelReason}
+                                  {l.cancelledBy ? `（${l.cancelledBy}）` : ""}
+                                </dd>
+                              </>
+                            )}
+                          </dl>
+                          <div className="row">
+                            <Badge tone={tone(l.status)}>{l.status}</Badge>
+                            {isEffectiveLeave(l) && l.originalEnd && (
+                              <Badge tone="info">已提前结束</Badge>
+                            )}
+                            {l.status === "待审批" && can("teacher.leave") && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() => setReviewingLeave(l)}
+                              >
+                                去审批
+                              </Button>
+                            )}
+                            {canCancelThisLeave && (
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setCancellingLeave(l)}
+                              >
+                                取消请假
+                              </Button>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ))
+                      );
+                    })
                 ) : (
                   <p className="muted">暂无请假记录</p>
                 )}
@@ -2880,6 +2930,11 @@ export default function Teachers() {
       <LeaveReviewModal
         leave={reviewingLeave}
         onClose={() => setReviewingLeave(null)}
+      />
+      <CancelLeaveModal
+        leave={cancellingLeave}
+        teacherName={teacher?.name}
+        onClose={() => setCancellingLeave(null)}
       />
       <Modal
         open={offboard && !!teacher}

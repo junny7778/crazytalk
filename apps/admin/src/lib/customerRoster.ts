@@ -222,6 +222,16 @@ export function rosterValues(
     .filter((r) => r.status === "已续费")
     .sort((a, b) => (b.renewedDate || "").localeCompare(a.renewedDate || ""));
   const latestRenewed = renewedRecords[0];
+  const latestNotRenewed = studentRenewals
+    .filter((r) => r.status === "不续费")
+    .sort((a, b) => (b.notRenewedDate || "").localeCompare(a.notRenewedDate || ""))[0];
+  const latestResolvedRenewal = [...studentRenewals]
+    .filter((r) => r.status === "已续费" || r.status === "不续费")
+    .sort((a, b) =>
+      (b.renewedDate || b.notRenewedDate || "").localeCompare(
+        a.renewedDate || a.notRenewedDate || "",
+      ),
+    )[0];
   return {
     ...raw,
     ...visitOverrides,
@@ -257,10 +267,16 @@ export function rosterValues(
     续费状态:
       activePendingRenewal
         ? "待续费"
-        : latestRenewed
-          ? "已续费"
+        : latestResolvedRenewal
+          ? latestResolvedRenewal.status
           : s.renewalStatus || raw["续费状态"] || "",
     实际续费日期: latestRenewed?.renewedDate || raw["实际续费日期"] || "",
+    不续费原因:
+      latestResolvedRenewal?.status === "不续费"
+        ? latestResolvedRenewal.notRenewedReason || raw["不续费原因"] || ""
+        : latestNotRenewed && !latestRenewed
+          ? latestNotRenewed.notRenewedReason || raw["不续费原因"] || ""
+          : raw["不续费原因"] || "",
   };
 }
 

@@ -468,4 +468,301 @@ describe("待续费池与续费统计核心引擎", () => {
     expect(initNotifs).toHaveLength(0);
     expect(sRoma.id).toBeTruthy();
   });
+
+  it("标记不续费需必填原因，不计入续费率分母，后续结课不覆盖且可恢复待续费或反悔续费", () => {
+    try {
+      let state = makeCleanState();
+      const s1 = state.students.find((s) => s.owner === "Rita")!;
+      const s2 = state.students.find((s) => s.owner === "Roma")!;
+      const ord1 = state.orders!.find((o) => o.studentIds.includes(s1.id))!;
+      const ord2 = state.orders!.find((o) => o.studentIds.includes(s2.id))!;
+      ord1.balance = 5;
+      s1.balance = 5;
+      ord2.balance = 6;
+      s2.balance = 6;
+
+      configureBusinessClock(Date.parse("2026-11-10T10:00:00+08:00"));
+      state = transition(state, {
+        type: "credit.deduct",
+        studentId: s1.id,
+        units: 1,
+        reason: "入池1",
+      }).data;
+      state = transition(state, {
+        type: "credit.deduct",
+        studentId: s2.id,
+        units: 1,
+        reason: "入池2",
+      }).data;
+
+      const r1 = state.renewals.find((r) => r.studentId === s1.id)!;
+      const r2 = state.renewals.find((r) => r.studentId === s2.id)!;
+
+      // Required reason check
+      expect(() =>
+        transition(state, {
+          type: "renewal.markNotRenewing",
+          renewalId: r1.id,
+          studentId: s1.id,
+          reason: "   ",
+        }),
+      ).toThrow("请填写不续费原因");
+
+      // Mark s1 as 不续费 in 2026-11; renew s2 in 2026-11 -> rate must be 1 / 1 = 100%
+      configureBusinessClock(Date.parse("2026-11-15T11:00:00+08:00"));
+      state = transition(state, {
+        type: "renewal.markNotRenewing",
+        renewalId: r1.id,
+        studentId: s1.id,
+        reason: "家庭时间调整暂停外教课",
+        operator: "Rita",
+        operatorAccountId: "u2",
+      }).data;
+      state = transition(state, {
+        type: "credit.add",
+        studentId: s2.id,
+        units: 24,
+        kind: "续费",
+        note: "正常续费",
+        date: "2026-11-20",
+        occurredAt: "2026-11-20T15:00:00+08:00",
+      }).data;
+
+      const marked1 = state.renewals.find((r) => r.id === r1.id)!;
+      expect(marked1.status).toBe("不续费");
+      expect(marked1.notRenewedDate).toBe("2026-11-15");
+      expect(marked1.notRenewedMonth).toBe("2026-11");
+      expect(marked1.notRenewedReason).toBe("家庭时间调整暂停外教课");
+
+      const novStats = computeRenewalMonthlyStats(state, { month: "2026-11" });
+      expect(novStats.summary.notRenewedCount).toBe(1);
+      expect(novStats.summary.renewedCount).toBe(1);
+      expect(novStats.summary.pendingEndCount).toBe(0);
+      expect(novStats.summary.poolBase).toBe(1);
+      expect(novStats.summary.renewalRate).toBe(100);
+      expect(filterRenewalRecordsForMonth(state.renewals, { month: "2026-11", poolStatus: "不续费" })).toHaveLength(1);
+      expect(filterRenewalRecordsForMonth(state.renewals, { month: "2026-11" })).toHaveLength(2);
+
+      // Todo auto-completed, bell notification cleared
+      const todo1 = buildAdminTodos(state, {
+        roleId: "ops",
+        accountId: "u2",
+        can: () => true,
+      }).find((t) => t.id === `todo:renewal:${r1.id}`)!;
+      expect(todo1.status).toBe("已完成");
+      expect(todo1.result).toContain("家庭时间调整暂停外教课");
+      expect(
+        buildAdminNotifications(state, {
+          roleId: "ops",
+          accountId: "u2",
+          can: () => true,
+        }).some((n) => n.id === `renewal:${r1.id}`),
+      ).toBe(false);
+
+      // Finishing remaining lessons or marking 结课 preserves 不续费 (not re-entered or overwritten to 已退池)
+      state = transition(state, {
+        type: "credit.deduct",
+        studentId: s1.id,
+        units: 2,
+        reason: "上完剩余课时",
+      }).data;
+      state = transition(state, {
+        type: "student.lifecycle",
+        studentId: s1.id,
+        status: "结课",
+        reason: "余课结课",
+      }).data;
+      expect(state.renewals.filter((r) => r.studentId === s1.id)).toHaveLength(1);
+      expect(state.renewals.find((r) => r.id === r1.id)?.status).toBe("不续费");
+
+      // Resume -> restorePending rejected while inactive, succeeds when active
+      expect(() =>
+        transition(state, {
+          type: "renewal.restorePending",
+          renewalId: r2.id,
+          studentId: s2.id,
+        }),
+      ).toThrow();
+      state = transition(state, {
+        type: "student.lifecycle",
+        studentId: s1.id,
+        status: "在读",
+        reason: "复课恢复待续费测试",
+      }).data;
+      // Still 不续费 after resume because not restored yet
+      expect(state.renewals.filter((r) => r.studentId === s1.id)).toHaveLength(1);
+      expect(state.renewals.find((r) => r.id === r1.id)?.status).toBe("不续费");
+
+      state = transition(state, {
+        type: "renewal.restorePending",
+        renewalId: r1.id,
+        studentId: s1.id,
+      }).data;
+      const restored = state.renewals.find((r) => r.id === r1.id)!;
+      expect(restored.status).toBe("待续费");
+      expect(restored.notRenewedReason).toBeUndefined();
+
+      // Re-mark in 2026-11 via service.add linkage, then parent comes back and renews in 2026-12 (cross-month keeps 11月 不续费)
+      state = transition(state, {
+        type: "service.add",
+        studentId: s1.id,
+        content: "11月回访确认不续费",
+        stars: 4,
+        month: "2026-11",
+        tags: ["续费跟进"],
+        markNotRenewing: true,
+        notRenewedReason: "回访时家长明确不续",
+      }).data;
+      expect(state.renewals.find((r) => r.id === r1.id)?.status).toBe("不续费");
+      expect(state.renewals.find((r) => r.id === r1.id)?.notRenewedReason).toBe(
+        "回访时家长明确不续",
+      );
+
+      configureBusinessClock(Date.parse("2026-12-05T10:00:00+08:00"));
+      state = transition(state, {
+        type: "credit.add",
+        studentId: s1.id,
+        units: 24,
+        kind: "续费",
+        note: "跨月返场续费",
+        date: "2026-12-05",
+        occurredAt: "2026-12-05T10:00:00+08:00",
+      }).data;
+      const novAfterComeback = computeRenewalMonthlyStats(state, { month: "2026-11" });
+      expect(novAfterComeback.summary.notRenewedCount).toBe(1);
+      expect(novAfterComeback.summary.renewedCount).toBe(1);
+      const decStats = computeRenewalMonthlyStats(state, { month: "2026-12" });
+      expect(decStats.summary.renewedCount).toBe(1);
+      expect(decStats.summary.renewalRate).toBe(100);
+    } finally {
+      resetBusinessClock();
+    }
+  });
+
+  it("未入池学员（余额 >10）可在回访中提前标记不续费，后续扣课跌破阈值不再入池且支持恢复待续费与反悔续费", () => {
+    try {
+      let state = makeCleanState();
+      const s1 = state.students.find((s) => s.owner === "Rita")!;
+      const ord1 = state.orders!.find((o) => o.studentIds.includes(s1.id))!;
+      ord1.balance = 18;
+      s1.balance = 18;
+
+      configureBusinessClock(Date.parse("2026-11-12T10:00:00+08:00"));
+      state = transition(state, {
+        type: "service.add",
+        studentId: s1.id,
+        content: "提前沟通续费意向，家长表示不续费",
+        stars: 4,
+        month: "2026-11",
+        tags: ["续费跟进"],
+        markNotRenewing: true,
+        notRenewedReason: "提前确认家长不续费",
+        operator: "Rita",
+        operatorAccountId: "u2",
+      }).data;
+
+      const early = state.renewals.find((r) => r.studentId === s1.id)!;
+      expect(early).toBeTruthy();
+      expect(early.triggerSource).toBe("early_not_renewing");
+      expect(early.status).toBe("不续费");
+      expect(early.enteredBalance).toBe(18);
+      expect(early.reentryAfterBalance).toBe(-1);
+      expect(early.notRenewedReason).toBe("提前确认家长不续费");
+
+      const novStats = computeRenewalMonthlyStats(state, { month: "2026-11" });
+      expect(novStats.summary.notRenewedCount).toBe(1);
+      expect(novStats.summary.newEnteredCount).toBe(0);
+      expect(novStats.summary.poolBase).toBe(0);
+
+      // No phantom renewal_due todo while early_not_renewing is 不续费
+      expect(
+        buildAdminTodos(state, {
+          roleId: "ops",
+          accountId: "u2",
+          can: () => true,
+        }).some((t) => t.id === `todo:renewal:${early.id}`),
+      ).toBe(false);
+
+      // Duplicate early mark rejected atomically
+      const eventCountBeforeDup = state.events.length;
+      expect(() =>
+        transition(state, {
+          type: "service.add",
+          studentId: s1.id,
+          content: "重复标记测试",
+          stars: 4,
+          month: "2026-11",
+          tags: ["续费跟进"],
+          markNotRenewing: true,
+          notRenewedReason: "重复原因",
+        }),
+      ).toThrow("当前学员本轮已标记为不续费");
+      expect(state.events).toHaveLength(eventCountBeforeDup);
+
+      // Deduct lessons 18 -> 12 -> 10 -> 5 -> 0: should stay 不续费 and NOT re-enter 待续费
+      for (const units of [6, 2, 5, 5]) {
+        state = transition(state, {
+          type: "credit.deduct",
+          studentId: s1.id,
+          units,
+          reason: `消课 ${units} 课时`,
+        }).data;
+      }
+      expect(state.students.find((s) => s.id === s1.id)?.balance).toBe(0);
+      expect(state.renewals.filter((r) => r.studentId === s1.id)).toHaveLength(1);
+      expect(state.renewals.find((r) => r.id === early.id)?.status).toBe("不续费");
+
+      // Inactive student rejected atomically before creating any visit event
+      const s2 = state.students.find((s) => s.id !== s1.id && s.owner === "Roma")!;
+      state = transition(state, {
+        type: "student.lifecycle",
+        studentId: s2.id,
+        status: "结课",
+        reason: "正常结课",
+      }).data;
+      const eventCountBeforeInactive = state.events.length;
+      expect(() =>
+        transition(state, {
+          type: "service.add",
+          studentId: s2.id,
+          content: "已结课学员回访",
+          stars: 4,
+          month: "2026-11",
+          tags: ["续费跟进"],
+          markNotRenewing: true,
+          notRenewedReason: "结课测试",
+        }),
+      ).toThrow("当前学员已停课/结课/退费，无法标记不续费");
+      expect(state.events).toHaveLength(eventCountBeforeInactive);
+
+      // Restore pending surfaces todo, and comeback renewal marks 已续费
+      state = transition(state, {
+        type: "renewal.restorePending",
+        renewalId: early.id,
+        studentId: s1.id,
+      }).data;
+      expect(state.renewals.find((r) => r.id === early.id)?.status).toBe("待续费");
+      expect(
+        buildAdminTodos(state, {
+          roleId: "ops",
+          accountId: "u2",
+          can: () => true,
+        }).some((t) => t.id === `todo:renewal:${early.id}` && t.status === "待处理"),
+      ).toBe(true);
+
+      configureBusinessClock(Date.parse("2026-11-25T10:00:00+08:00"));
+      state = transition(state, {
+        type: "credit.add",
+        studentId: s1.id,
+        units: 24,
+        kind: "续费",
+        note: "恢复后正常续费",
+        date: "2026-11-25",
+        occurredAt: "2026-11-25T10:00:00+08:00",
+      }).data;
+      expect(state.renewals.find((r) => r.id === early.id)?.status).toBe("已续费");
+    } finally {
+      resetBusinessClock();
+    }
+  });
 });

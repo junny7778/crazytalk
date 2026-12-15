@@ -237,12 +237,15 @@ function useLocalDemo() {
         command.type === "teacher.account.status" ||
         command.type === "teacher.leave" ||
         command.type === "leave.review" ||
-        command.type === "leave.withdraw")
+        command.type === "leave.withdraw" ||
+        command.type === "leave.cancel")
     ) {
       const targetTeacherId =
         command.type === "teacher.save"
           ? command.teacher.id
-          : command.type === "leave.review" || command.type === "leave.withdraw"
+          : command.type === "leave.review" ||
+              command.type === "leave.withdraw" ||
+              command.type === "leave.cancel"
             ? data.leaves.find((item) => item.id === command.id)?.teacherId
             : command.teacherId;
       const existing = data.teachers.find((t) => t.id === targetTeacherId);
@@ -499,6 +502,8 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "credit.deduct": "credit.add",
   "student.lifecycle": "student.reschedule",
   "service.add": "student.edit",
+  "renewal.markNotRenewing": "student.edit",
+  "renewal.restorePending": "student.edit",
   "referral.add": "student.edit",
   "task.add": "student.edit",
   "task.complete": "student.edit",
@@ -525,6 +530,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "teacher.save": "teacher.edit",
   "teacher.leave": "teacher.leave",
   "leave.review": "teacher.leave",
+  "leave.cancel": "teacher.leave",
   "teacher.offboard": "teacher.offboard",
   "teacher.offboard.update": "teacher.offboard",
   "teacher.offboard.cancel": "teacher.offboard",

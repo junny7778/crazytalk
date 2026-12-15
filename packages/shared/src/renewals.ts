@@ -231,8 +231,12 @@ function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean 
 
 function compareRecency(a: RenewalRecord, b: RenewalRecord): number {
   return (
-    (a.renewedDate || a.enteredDate).localeCompare(b.renewedDate || b.enteredDate) ||
-    (a.renewedAt || a.enteredAt).localeCompare(b.renewedAt || b.enteredAt) ||
+    (a.renewedDate || a.notRenewedDate || a.enteredDate).localeCompare(
+      b.renewedDate || b.notRenewedDate || b.enteredDate,
+    ) ||
+    (a.renewedAt || a.notRenewedAt || a.enteredAt).localeCompare(
+      b.renewedAt || b.notRenewedAt || b.enteredAt,
+    ) ||
     a.cycleNo - b.cycleNo ||
     a.id.localeCompare(b.id)
   );
@@ -335,33 +339,102 @@ export function syncRenewalPool(
           target.channel = org.channel;
           target.project = org.project;
         } else {
-          const maxCycle = renewals
-            .filter((r) => recordMatchesUnit(r, unit))
-            .reduce((max, r) => Math.max(max, r.cycleNo), 0);
-          ensureCopy();
-          renewals.unshift({
-            id: crypto.randomUUID(),
-            poolKey: unit.poolKey,
-            studentId: renewalCredit.studentId,
-            studentIds: [...unit.studentIds],
-            orderId: unit.orderId,
-            cycleNo: maxCycle + 1,
-            status: "已续费",
-            enteredAt: renewedAt,
-            enteredDate: renewedDate,
-            enteredMonth: renewedMonth,
-            enteredBalance: Math.max(0, Number((unit.balance - renewalCredit.units).toFixed(8))),
-            triggerSource: "early_renewal",
-            ...(reentryAfterBalance !== undefined ? { reentryAfterBalance } : {}),
-            renewedAt,
-            renewedDate,
-            renewedMonth,
-            creditId: renewalCredit.id,
-            ...(renewalCredit.purchaseId ? { purchaseId: renewalCredit.purchaseId } : {}),
-            renewedUnits: renewalCredit.units,
-            ...(renewalCredit.amount !== undefined ? { renewedAmount: renewalCredit.amount } : {}),
-            ...org,
-          });
+          const notRenewingMatches = renewals.filter(
+            (r) =>
+              r.status === "不续费" &&
+              r.reentryAfterBalance !== undefined &&
+              recordMatchesUnit(r, unit),
+          );
+          if (notRenewingMatches.length > 0) {
+            ensureCopy();
+            const sortedNotRenewing = [...notRenewingMatches].sort((a, b) =>
+              compareRecency(b, a),
+            );
+            const target = renewals.find((r) => r.id === sortedNotRenewing[0].id)!;
+            if (target.notRenewedMonth === renewedMonth) {
+              target.poolKey = unit.poolKey;
+              target.studentId = renewalCredit.studentId;
+              target.studentIds = [...unit.studentIds];
+              target.orderId = unit.orderId;
+              target.status = "已续费";
+              delete target.notRenewedAt;
+              delete target.notRenewedDate;
+              delete target.notRenewedMonth;
+              delete target.notRenewedReason;
+              delete target.notRenewedBy;
+              delete target.notRenewedByAccountId;
+              target.reentryAfterBalance = reentryAfterBalance;
+              target.renewedAt = renewedAt;
+              target.renewedDate = renewedDate;
+              target.renewedMonth = renewedMonth;
+              target.creditId = renewalCredit.id;
+              target.purchaseId = renewalCredit.purchaseId;
+              target.renewedUnits = renewalCredit.units;
+              target.renewedAmount = renewalCredit.amount;
+              target.owner = org.owner;
+              target.ownerAccountId = org.ownerAccountId;
+              target.team = org.team;
+              target.group = org.group;
+              target.channel = org.channel;
+              target.project = org.project;
+            } else {
+              delete target.reentryAfterBalance;
+              const maxCycle = renewals
+                .filter((r) => recordMatchesUnit(r, unit))
+                .reduce((max, r) => Math.max(max, r.cycleNo), 0);
+              renewals.unshift({
+                id: crypto.randomUUID(),
+                poolKey: unit.poolKey,
+                studentId: renewalCredit.studentId,
+                studentIds: [...unit.studentIds],
+                orderId: unit.orderId,
+                cycleNo: maxCycle + 1,
+                status: "已续费",
+                enteredAt: renewedAt,
+                enteredDate: renewedDate,
+                enteredMonth: renewedMonth,
+                enteredBalance: Math.max(0, Number((unit.balance - renewalCredit.units).toFixed(8))),
+                triggerSource: "early_renewal",
+                ...(reentryAfterBalance !== undefined ? { reentryAfterBalance } : {}),
+                renewedAt,
+                renewedDate,
+                renewedMonth,
+                creditId: renewalCredit.id,
+                ...(renewalCredit.purchaseId ? { purchaseId: renewalCredit.purchaseId } : {}),
+                renewedUnits: renewalCredit.units,
+                ...(renewalCredit.amount !== undefined ? { renewedAmount: renewalCredit.amount } : {}),
+                ...org,
+              });
+            }
+          } else {
+            const maxCycle = renewals
+              .filter((r) => recordMatchesUnit(r, unit))
+              .reduce((max, r) => Math.max(max, r.cycleNo), 0);
+            ensureCopy();
+            renewals.unshift({
+              id: crypto.randomUUID(),
+              poolKey: unit.poolKey,
+              studentId: renewalCredit.studentId,
+              studentIds: [...unit.studentIds],
+              orderId: unit.orderId,
+              cycleNo: maxCycle + 1,
+              status: "已续费",
+              enteredAt: renewedAt,
+              enteredDate: renewedDate,
+              enteredMonth: renewedMonth,
+              enteredBalance: Math.max(0, Number((unit.balance - renewalCredit.units).toFixed(8))),
+              triggerSource: "early_renewal",
+              ...(reentryAfterBalance !== undefined ? { reentryAfterBalance } : {}),
+              renewedAt,
+              renewedDate,
+              renewedMonth,
+              creditId: renewalCredit.id,
+              ...(renewalCredit.purchaseId ? { purchaseId: renewalCredit.purchaseId } : {}),
+              renewedUnits: renewalCredit.units,
+              ...(renewalCredit.amount !== undefined ? { renewedAmount: renewalCredit.amount } : {}),
+              ...org,
+            });
+          }
         }
       }
     }
@@ -472,13 +545,13 @@ export function syncRenewalPool(
     if (renewals.some((r) => r.status === "待续费" && recordMatchesUnit(r, unit))) {
       continue;
     }
-    const matchingRenewed = renewals
-      .filter((r) => r.status === "已续费" && recordMatchesUnit(r, unit))
+    const matchingClosed = renewals
+      .filter((r) => (r.status === "已续费" || r.status === "不续费") && recordMatchesUnit(r, unit))
       .sort((a, b) => compareRecency(b, a));
-    const latestRenewed = matchingRenewed[0];
+    const latestClosed = matchingClosed[0];
     if (
-      latestRenewed?.reentryAfterBalance !== undefined &&
-      unit.balance >= latestRenewed.reentryAfterBalance
+      latestClosed?.reentryAfterBalance !== undefined &&
+      unit.balance >= latestClosed.reentryAfterBalance
     ) {
       continue;
     }
@@ -655,10 +728,86 @@ export function getRenewalRecordOrganization(
   };
 }
 
+export function findActivePendingRenewalForStudent(
+  state: Pick<DemoState, "renewals">,
+  studentId: string,
+): RenewalRecord | undefined {
+  return (state.renewals ?? []).find(
+    (r) =>
+      r.status === "待续费" &&
+      (r.studentId === studentId || r.studentIds.includes(studentId)),
+  );
+}
+
+export function findActiveNotRenewingForStudent(
+  state: Pick<DemoState, "renewals">,
+  studentId: string,
+): RenewalRecord | undefined {
+  return (state.renewals ?? []).find(
+    (r) =>
+      r.status === "不续费" &&
+      r.reentryAfterBalance !== undefined &&
+      (r.studentId === studentId || r.studentIds.includes(studentId)),
+  );
+}
+
+export function createEarlyNotRenewingRecord(
+  state: DemoState,
+  studentId: string,
+  params: {
+    reason: string;
+    operator: string;
+    operatorAccountId?: string;
+    recordedAt: string;
+    today: string;
+  },
+): RenewalRecord {
+  const indexes = getStateIndexes(state);
+  const unit = resolveRenewalUnits(state, indexes).find((u) =>
+    u.studentIdSet.has(studentId),
+  );
+  if (!unit || unit.activeMembers.length === 0) {
+    throw new Error("当前学员已停课/结课/退费，无法标记不续费");
+  }
+  const renewals = state.renewals ?? [];
+  const maxCycle = renewals
+    .filter((r) => recordMatchesUnit(r, unit))
+    .reduce((max, r) => Math.max(max, r.cycleNo), 0);
+  const org = resolveUnitOrg(state, unit, studentId);
+  const month = params.today.slice(0, 7);
+  return {
+    id: crypto.randomUUID(),
+    poolKey: unit.poolKey,
+    studentId,
+    studentIds: [...unit.studentIds],
+    ...(unit.orderId ? { orderId: unit.orderId } : {}),
+    cycleNo: maxCycle + 1,
+    status: "不续费",
+    enteredAt: params.recordedAt,
+    enteredDate: params.today,
+    enteredMonth: month,
+    enteredBalance: unit.balance,
+    triggerSource: "early_not_renewing",
+    reentryAfterBalance: -1,
+    notRenewedAt: params.recordedAt,
+    notRenewedDate: params.today,
+    notRenewedMonth: month,
+    notRenewedReason: params.reason,
+    notRenewedBy: params.operator,
+    ...(params.operatorAccountId
+      ? { notRenewedByAccountId: params.operatorAccountId }
+      : {}),
+    ...org,
+  };
+}
+
 export function isRenewalPendingAtMonthEnd(record: RenewalRecord, month: string): boolean {
   if (!month) return record.status === "待续费";
   if (record.enteredMonth > month) return false;
   if (record.status === "已续费" && record.renewedMonth && record.renewedMonth <= month) {
+    return false;
+  }
+  if (record.status === "不续费" && record.notRenewedMonth && record.notRenewedMonth <= month) {
     return false;
   }
   if (record.status === "已退池" && record.exitedMonth && record.exitedMonth <= month) {
@@ -671,6 +820,10 @@ export function isRenewalRenewedInMonth(record: RenewalRecord, month: string): b
   return record.status === "已续费" && (!month || record.renewedMonth === month);
 }
 
+export function isRenewalNotRenewedInMonth(record: RenewalRecord, month: string): boolean {
+  return record.status === "不续费" && (!month || record.notRenewedMonth === month);
+}
+
 export function isRenewalExitedInMonth(record: RenewalRecord, month: string): boolean {
   return record.status === "已退池" && (!month || record.exitedMonth === month);
 }
@@ -678,6 +831,9 @@ export function isRenewalExitedInMonth(record: RenewalRecord, month: string): bo
 export function isRenewalCarryOverInMonth(record: RenewalRecord, month: string): boolean {
   if (!month || record.enteredMonth >= month) return false;
   if (record.status === "已续费" && record.renewedMonth && record.renewedMonth < month) {
+    return false;
+  }
+  if (record.status === "不续费" && record.notRenewedMonth && record.notRenewedMonth < month) {
     return false;
   }
   if (record.status === "已退池" && record.exitedMonth && record.exitedMonth < month) {
@@ -698,8 +854,14 @@ export function filterRenewalRecordsForMonth(
     }
     if (status === "已续费") return isRenewalRenewedInMonth(r, month);
     if (status === "待续费") return isRenewalPendingAtMonthEnd(r, month);
+    if (status === "不续费") return isRenewalNotRenewedInMonth(r, month);
     if (status === "已退池") return isRenewalExitedInMonth(r, month);
-    return isRenewalRenewedInMonth(r, month) || isRenewalPendingAtMonthEnd(r, month);
+    return (
+      isRenewalRenewedInMonth(r, month) ||
+      isRenewalPendingAtMonthEnd(r, month) ||
+      isRenewalNotRenewedInMonth(r, month) ||
+      isRenewalExitedInMonth(r, month)
+    );
   });
 
   return [...matched].sort((a, b) => {
@@ -707,16 +869,28 @@ export function filterRenewalRecordsForMonth(
       if (month) {
         if (isRenewalPendingAtMonthEnd(r, month)) return 0;
         if (isRenewalRenewedInMonth(r, month)) return 1;
-        return 2;
+        if (isRenewalNotRenewedInMonth(r, month)) return 2;
+        return 3;
       }
-      return r.status === "待续费" ? 0 : r.status === "已续费" ? 1 : 2;
+      return r.status === "待续费"
+        ? 0
+        : r.status === "已续费"
+          ? 1
+          : r.status === "不续费"
+            ? 2
+            : 3;
     };
     const ra = rank(a);
     const rb = rank(b);
     if (ra !== rb) return ra - rb;
-    const da = a.renewedDate || a.exitedDate || a.enteredDate;
-    const db = b.renewedDate || b.exitedDate || b.enteredDate;
-    return db.localeCompare(da) || (b.renewedAt || b.enteredAt).localeCompare(a.renewedAt || a.enteredAt);
+    const da = a.renewedDate || a.notRenewedDate || a.exitedDate || a.enteredDate;
+    const db = b.renewedDate || b.notRenewedDate || b.exitedDate || b.enteredDate;
+    return (
+      db.localeCompare(da) ||
+      (b.renewedAt || b.notRenewedAt || b.exitedAt || b.enteredAt).localeCompare(
+        a.renewedAt || a.notRenewedAt || a.exitedAt || a.enteredAt,
+      )
+    );
   });
 }
 
@@ -731,6 +905,7 @@ export type RenewalStatsBucket = {
   newEnteredCount: number;
   pendingEndCount: number;
   renewedCount: number;
+  notRenewedCount: number;
   exitedCount: number;
   renewalRate: number | null;
   renewedUnits: number;
@@ -753,6 +928,7 @@ export type RenewalMonthlyTrendPoint = {
   newEnteredCount: number;
   pendingEndCount: number;
   renewedCount: number;
+  notRenewedCount: number;
   exitedCount: number;
   renewalRate: number | null;
   renewedUnits: number;
@@ -782,6 +958,7 @@ function createEmptyBucket(
     newEnteredCount: 0,
     pendingEndCount: 0,
     renewedCount: 0,
+    notRenewedCount: 0,
     exitedCount: 0,
     renewalRate: null,
     renewedUnits: 0,
@@ -792,9 +969,13 @@ function createEmptyBucket(
 function accumulateBucket(bucket: RenewalStatsBucket, r: RenewalRecord, month: string) {
   const renewed = isRenewalRenewedInMonth(r, month);
   const pendingEnd = isRenewalPendingAtMonthEnd(r, month);
+  const notRenewed = isRenewalNotRenewedInMonth(r, month);
   const exited = isRenewalExitedInMonth(r, month);
   const carryOver = isRenewalCarryOverInMonth(r, month);
-  const newEntered = r.enteredMonth === month && r.triggerSource !== "early_renewal";
+  const newEntered =
+    r.enteredMonth === month &&
+    r.triggerSource !== "early_renewal" &&
+    r.triggerSource !== "early_not_renewing";
 
   if (carryOver) bucket.carryOverCount += 1;
   if (newEntered) bucket.newEnteredCount += 1;
@@ -804,6 +985,7 @@ function accumulateBucket(bucket: RenewalStatsBucket, r: RenewalRecord, month: s
     bucket.renewedUnits = Math.round((bucket.renewedUnits + (r.renewedUnits ?? 0)) * 100) / 100;
     bucket.renewedAmount = Math.round((bucket.renewedAmount + (r.renewedAmount ?? 0)) * 100) / 100;
   }
+  if (notRenewed) bucket.notRenewedCount += 1;
   if (exited) bucket.exitedCount += 1;
   bucket.poolBase = bucket.renewedCount + bucket.pendingEndCount;
   bucket.renewalRate =
@@ -883,6 +1065,7 @@ export function computeRenewalMonthlyStats(
       newEnteredCount: bucket.newEnteredCount,
       pendingEndCount: bucket.pendingEndCount,
       renewedCount: bucket.renewedCount,
+      notRenewedCount: bucket.notRenewedCount,
       exitedCount: bucket.exitedCount,
       renewalRate: bucket.renewalRate,
       renewedUnits: bucket.renewedUnits,
@@ -912,6 +1095,7 @@ export function computeRenewalMonthlyStats(
     const inMonthScope =
       isRenewalRenewedInMonth(record, month) ||
       isRenewalPendingAtMonthEnd(record, month) ||
+      isRenewalNotRenewedInMonth(record, month) ||
       isRenewalExitedInMonth(record, month) ||
       isRenewalCarryOverInMonth(record, month);
     if (!inMonthScope) continue;

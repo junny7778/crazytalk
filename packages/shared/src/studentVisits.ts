@@ -1,12 +1,13 @@
 import { DEMO_TODAY, type DemoState, type Student, type StudentVisitSummaryEntry } from "./model";
 
-export const VISIT_TAGS = ["首周", "首月", "换老师后首周", "续费跟进"] as const;
+export const VISIT_TAGS = ["首周", "首月", "每月", "换老师后首周", "续费跟进"] as const;
 export type VisitTag = (typeof VISIT_TAGS)[number];
 
 export const LEGACY_STAGE_TO_VISIT_TAG: Record<string, VisitTag> = {
   首三节: "首周",
   首周: "首周",
   首月: "首月",
+  每月: "每月",
   换师后三节: "换老师后首周",
   换老师后首周: "换老师后首周",
   续费跟进: "续费跟进",

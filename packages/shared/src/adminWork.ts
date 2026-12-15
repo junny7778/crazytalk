@@ -1290,7 +1290,9 @@ export function buildAdminTodos(
     });
     const isDone = lv.status !== "待审批";
     const resultText = isDone
-      ? `${lv.status}${lv.waiveCancelPenalty ? "（豁免取消扣款）" : ""}${lv.reviewNote ? `：${lv.reviewNote}` : ""}`
+      ? lv.status === "已取消"
+        ? `已取消请假${lv.cancelReason ? `：${lv.cancelReason}` : ""}`
+        : `${lv.status}${lv.waiveCancelPenalty ? "（豁免取消扣款）" : ""}${lv.reviewNote ? `：${lv.reviewNote}` : ""}`
       : undefined;
 
     todos.push({
@@ -1465,7 +1467,12 @@ export function buildAdminTodos(
 
   // 5. Renewal pool todos (auto-closed on renewal recharge or service exit)
   for (const r of state.renewals ?? []) {
-    if (r.triggerSource === "early_renewal") continue;
+    if (
+      r.triggerSource === "early_renewal" ||
+      (r.triggerSource === "early_not_renewing" && r.status !== "待续费")
+    ) {
+      continue;
+    }
     const student = indexes.studentsById.get(r.studentId);
     const { primaryName, displayName } = formatRenewalStudentNames(r, indexes.studentsById);
     const opsInfo = resolveOpsOwner(state, student, r.owner, r.ownerAccountId);
@@ -1491,7 +1498,9 @@ export function buildAdminTodos(
           ? `剩余 ${currentBalance} 课时（${r.enteredDate} 入池，入池时 ${r.enteredBalance} 课时），请及时联系家长跟进续费`
           : r.status === "已续费"
             ? `已续费 +${r.renewedUnits ?? 0} 课时（续费日期 ${r.renewedDate || ""}）`
-            : `已办理${r.exitReason || "停用"}，自动退出待续费池`,
+            : r.status === "不续费"
+              ? `已标记不续费（${r.notRenewedDate || ""}）：${r.notRenewedReason || ""}`
+              : `已办理${r.exitReason || "停用"}，自动退出待续费池`,
       status,
       ownerRole: "ops",
       ownerName: opsInfo.ownerName,
@@ -1512,16 +1521,25 @@ export function buildAdminTodos(
       completedAt:
         r.status === "已续费"
           ? r.renewedAt
-          : r.status === "已退池"
-            ? r.exitedAt
-            : undefined,
-      completedBy: status === "已完成" ? "系统" : undefined,
+          : r.status === "不续费"
+            ? r.notRenewedAt
+            : r.status === "已退池"
+              ? r.exitedAt
+              : undefined,
+      completedBy:
+        status === "已完成"
+          ? r.status === "不续费"
+            ? r.notRenewedBy || "教务"
+            : "系统"
+          : undefined,
       result:
         r.status === "已续费"
           ? `已续费 +${r.renewedUnits ?? 0} 课时（${r.renewedDate || ""}）`
-          : r.status === "已退池"
-            ? `学员已${r.exitReason || "停用"}，自动退出待续费池`
-            : undefined,
+          : r.status === "不续费"
+            ? `已标记不续费：${r.notRenewedReason || ""}`
+            : r.status === "已退池"
+              ? `学员已${r.exitReason || "停用"}，自动退出待续费池`
+              : undefined,
       actionPath: `/students?mode=renewal&openRenewal=${encodeURIComponent(r.studentId)}`,
       actionLabel: "去续费",
       completionMode: "auto",

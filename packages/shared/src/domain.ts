@@ -15,7 +15,13 @@ import { applyHalfMonthCommand, changeTeacherRate, rememberLessonPay, rulesForPe
 import { beijingDateString, checkInWindowStatus, formatEndClock, resolveCheckInRecipients } from "./checkIn";
 import { autoSettleLessons } from "./autoLessonSettlement";
 import { syncStudentRiskTasks } from "./studentRisk";
-import { syncRenewalPool } from "./renewals";
+import {
+  createEarlyNotRenewingRecord,
+  findActiveNotRenewingForStudent,
+  findActivePendingRenewalForStudent,
+  getRenewalRecordOrganization,
+  syncRenewalPool,
+} from "./renewals";
 import {
   STUDENT_FEEDBACK_MIN_WORDS,
   countFeedbackWords,
@@ -97,11 +103,14 @@ import {
   isScheduleDate,
   availabilityError,
   overlapsLeave,
+  isEffectiveLeave,
   isBlockingTimeRangeLeave,
   leaveAffectsLesson,
   findMatchingEffectiveLeaveForLesson,
   deriveLeaveWindowFromLessons,
   findTeacherAvailabilityChangeConflicts,
+  validateLeaveCancelAt,
+  halfMonthPeriodsInRange,
 } from "./availability";
 export { overlapsLeave };
 import { nextStudentId } from "./studentIds";
@@ -357,6 +366,22 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
   switch (command.type) {
     case "service.add":
       base.students = cloneMatching(current.students, (s) => s.id === command.studentId);
+      if (command.markNotRenewing) {
+        base.renewals = cloneMatching(
+          current.renewals ?? [],
+          (r) =>
+            r.status === "待续费" &&
+            (r.studentId === command.studentId ||
+              r.studentIds.includes(command.studentId)),
+        );
+      }
+      return base;
+    case "renewal.markNotRenewing":
+    case "renewal.restorePending":
+      base.renewals = cloneMatching(
+        current.renewals ?? [],
+        (r) => r.id === command.renewalId,
+      );
       return base;
     case "student.reminder.preview":
     case "student.courseReminder.preview":
@@ -638,6 +663,24 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       return base;
     }
 
+    case "leave.cancel": {
+      const targetLeave = current.leaves.find((l) => l.id === command.id);
+      base.leaves = cloneMatching(current.leaves, (l) => l.id === command.id);
+      if (targetLeave) {
+        base.teachers = cloneMatching(
+          current.teachers,
+          (t) => t.id === targetLeave.teacherId,
+        );
+        base.lessons = cloneMatching(
+          current.lessons,
+          (l) => l.teacherId === targetLeave.teacherId,
+        );
+        base.tasks = [...(current.tasks ?? [])];
+        base.teacherMessages = [...(current.teacherMessages ?? [])];
+      }
+      return base;
+    }
+
     case "checkin.submit":
       base.teacherCheckIns = cloneMatching(
         current.teacherCheckIns ?? [],
@@ -751,6 +794,30 @@ export function transition(
     if (outside) throw new Error("只能安排在老师可上课时间内");
   }
   const recordedAt = new Date(operationsNow()).toISOString();
+  function markRenewalRecordNotRenewing(
+    record: NonNullable<DemoState["renewals"]>[number],
+    reason: string,
+    studentId: string,
+    auditDetail: string,
+  ) {
+    const org = getRenewalRecordOrganization(data, record);
+    record.status = "不续费";
+    record.owner = org.owner;
+    record.ownerAccountId = org.ownerAccountId;
+    record.team = org.team;
+    record.group = org.group;
+    record.notRenewedAt = recordedAt;
+    record.notRenewedDate = DEMO_TODAY;
+    record.notRenewedMonth = DEMO_TODAY.slice(0, 7);
+    record.notRenewedReason = reason;
+    record.notRenewedBy = command.operator || "教务";
+    record.notRenewedByAccountId = command.operatorAccountId;
+    record.reentryAfterBalance = -1;
+    event("标记不续费", auditDetail, studentId, "", {
+      relatedType: "student",
+      relatedId: studentId,
+    });
+  }
   function pushTeacherMessage(
     teacherId: string,
     category: TeacherMessage["category"],
@@ -2114,6 +2181,34 @@ export function transition(
     case "service.add": {
       if (!command.content.trim()) throw new Error("请填写回访内容");
       const learner = student(command.studentId);
+      const pendingRenewalForVisit = command.markNotRenewing
+        ? findActivePendingRenewalForStudent(data, command.studentId)
+        : undefined;
+      const notRenewedReasonForVisit = command.notRenewedReason?.trim() || "";
+      let earlyNotRenewingRecord:
+        | ReturnType<typeof createEarlyNotRenewingRecord>
+        | undefined;
+      if (command.markNotRenewing) {
+        if (!notRenewedReasonForVisit) {
+          throw new Error("请填写不续费原因");
+        }
+        if (!pendingRenewalForVisit) {
+          if (findActiveNotRenewingForStudent(data, command.studentId)) {
+            throw new Error("当前学员本轮已标记为不续费");
+          }
+          earlyNotRenewingRecord = createEarlyNotRenewingRecord(
+            data,
+            command.studentId,
+            {
+              reason: notRenewedReasonForVisit,
+              operator: command.operator || "教务",
+              operatorAccountId: command.operatorAccountId,
+              recordedAt,
+              today: DEMO_TODAY,
+            },
+          );
+        }
+      }
       if (command.stars !== undefined) {
         if (!Number.isInteger(command.stars) || command.stars < 1 || command.stars > 5)
           throw new Error("请评 1 至 5 星");
@@ -2170,6 +2265,88 @@ export function transition(
         );
       }
       message = "回访已记录";
+      if (command.markNotRenewing && pendingRenewalForVisit) {
+        markRenewalRecordNotRenewing(
+          pendingRenewalForVisit,
+          notRenewedReasonForVisit,
+          command.studentId,
+          `回访后标记本轮不续费（原因：${notRenewedReasonForVisit}）`,
+        );
+        message = "已添加回访并标记为不续费";
+      } else if (command.markNotRenewing && earlyNotRenewingRecord) {
+        (data.renewals ??= []).unshift(earlyNotRenewingRecord);
+        event(
+          "标记不续费",
+          `回访后提前标记本轮不续费（原因：${notRenewedReasonForVisit}）`,
+          command.studentId,
+          "",
+          { relatedType: "student", relatedId: command.studentId },
+        );
+        message = "已添加回访并标记为不续费";
+      }
+      break;
+    }
+    case "renewal.markNotRenewing": {
+      const reason = command.reason.trim();
+      if (!reason) throw new Error("请填写不续费原因");
+      student(command.studentId);
+      const record = (data.renewals ?? []).find((r) => r.id === command.renewalId);
+      if (
+        !record ||
+        (record.studentId !== command.studentId &&
+          !record.studentIds.includes(command.studentId))
+      ) {
+        throw new Error("找不到对应的续费记录");
+      }
+      if (record.status !== "待续费") {
+        throw new Error("仅待续费状态的学员可标记不续费");
+      }
+      markRenewalRecordNotRenewing(
+        record,
+        reason,
+        command.studentId,
+        `第 ${record.cycleNo} 轮标记为不续费（原因：${reason}）`,
+      );
+      message = "已标记为不续费";
+      break;
+    }
+    case "renewal.restorePending": {
+      student(command.studentId);
+      const record = (data.renewals ?? []).find((r) => r.id === command.renewalId);
+      if (
+        !record ||
+        (record.studentId !== command.studentId &&
+          !record.studentIds.includes(command.studentId))
+      ) {
+        throw new Error("找不到对应的续费记录");
+      }
+      if (record.status !== "不续费") {
+        throw new Error("仅不续费状态的记录可恢复待续费");
+      }
+      const memberIds = record.studentIds.length ? record.studentIds : [record.studentId];
+      const hasActiveMember = memberIds.some((sid) => {
+        const member = data.students.find((item) => item.id === sid);
+        return Boolean(member && !["停课", "结课", "退费"].includes(member.status));
+      });
+      if (!hasActiveMember) {
+        throw new Error("当前学员已停课/结课/退费，请先恢复在读后再恢复待续费");
+      }
+      record.status = "待续费";
+      delete record.notRenewedAt;
+      delete record.notRenewedDate;
+      delete record.notRenewedMonth;
+      delete record.notRenewedReason;
+      delete record.notRenewedBy;
+      delete record.notRenewedByAccountId;
+      delete record.reentryAfterBalance;
+      event(
+        "恢复待续费",
+        `第 ${record.cycleNo} 轮从不续费恢复为待续费`,
+        command.studentId,
+        "",
+        { relatedType: "student", relatedId: command.studentId },
+      );
+      message = "已恢复为待续费";
       break;
     }
     case "lesson.plannedUnits.update": {
@@ -4372,6 +4549,199 @@ export function transition(
         leave.teacherId,
       );
       message = "申请已撤回";
+      break;
+    }
+    case "leave.cancel": {
+      const leave = required(
+        data.leaves.find((l) => l.id === command.id),
+        "找不到这条请假记录",
+      );
+      const reasonText = command.reason.trim();
+      if (!reasonText) throw new Error("请填写取消请假原因");
+      const check = validateLeaveCancelAt(
+        leave,
+        command.cancelAt,
+        operationsNow(),
+      );
+      if (!check.ok) {
+        throw new Error(check.error);
+      }
+
+      const t = teacher(leave.teacherId);
+      const isLessonsMode = (leave.mode ?? "time_range") === "lessons";
+      const prevStart = leave.start;
+      const prevEnd = leave.end;
+      const prevLessonIds = [...(leave.lessonIds ?? [])];
+      const prevAffectedLessonIds = [...(leave.affectedLessonIds ?? [])];
+
+      let finalKind: "full" | "partial" = check.kind;
+      let keptLessonIds = prevLessonIds;
+      if (isLessonsMode) {
+        const nextKept: string[] = [];
+        const released: string[] = [];
+        for (const lid of prevLessonIds) {
+          const item = data.lessons.find((l) => l.id === lid);
+          const itemStartMs = item
+            ? Date.parse(`${item.date}T${item.time}:00+08:00`)
+            : Number.NaN;
+          if (Number.isFinite(itemStartMs) && itemStartMs >= check.cancelMs) {
+            released.push(lid);
+          } else {
+            nextKept.push(lid);
+          }
+        }
+        if (!released.length) {
+          throw new Error("所选取消时间之后没有可取消的请假课节");
+        }
+        keptLessonIds = nextKept;
+        finalKind = keptLessonIds.length === 0 ? "full" : "partial";
+      }
+
+      const lockStartDate =
+        finalKind === "full"
+          ? prevStart.slice(0, 10)
+          : check.normalizedCancelAt.slice(0, 10);
+      const lockEndDate = prevEnd.slice(0, 10);
+      const coveredPeriods = halfMonthPeriodsInRange(lockStartDate, lockEndDate);
+      const lockedPayroll = (data.halfMonthPayroll ?? []).some(
+        (item) =>
+          item.teacherId === t.id &&
+          coveredPeriods.includes(item.period) &&
+          item.status !== "待确认",
+      );
+      if (lockedPayroll) {
+        throw new Error("取消时段所在的半月工资单已确认或已发放，无法取消请假");
+      }
+
+      const actorName = command.operator || "TM";
+      (leave.cancelHistory ??= []).push({
+        cancelAt: check.normalizedCancelAt,
+        previousEnd: prevEnd,
+        mode: finalKind,
+        reason: reasonText,
+        at: recordedAt,
+        by: actorName,
+        ...(command.operatorAccountId
+          ? { byAccountId: command.operatorAccountId }
+          : {}),
+      });
+      leave.cancelledAt = recordedAt;
+      leave.cancelledBy = actorName;
+      leave.cancelledByAccountId = command.operatorAccountId;
+      leave.cancelEffectiveFrom = check.normalizedCancelAt;
+      leave.cancelReason = reasonText;
+
+      if (finalKind === "full") {
+        leave.status = "已取消";
+      } else {
+        leave.originalEnd ??= prevEnd;
+        if (isLessonsMode) {
+          leave.lessonIds = keptLessonIds;
+          leave.affectedLessonIds = keptLessonIds;
+          const keptLessons = keptLessonIds
+            .map((lid) => data.lessons.find((l) => l.id === lid))
+            .filter((item): item is Lesson => Boolean(item));
+          leave.end = keptLessons.length
+            ? deriveLeaveWindowFromLessons(keptLessons).end
+            : check.normalizedCancelAt;
+        } else {
+          leave.end = check.normalizedCancelAt;
+          leave.affectedLessonIds = prevAffectedLessonIds.filter((lid) => {
+            const item = data.lessons.find((l) => l.id === lid);
+            return item ? leaveAffectsLesson(leave, item) : false;
+          });
+        }
+      }
+
+      // Clear leaveFlag only for unstarted lessons no longer covered by any effective leave.
+      const candidateLessonIds = new Set<string>([
+        ...prevAffectedLessonIds,
+        ...prevLessonIds,
+        ...data.lessons
+          .filter((l) => l.teacherId === t.id && l.status === "未开始" && l.leaveFlag)
+          .map((l) => l.id),
+      ]);
+      for (const lid of candidateLessonIds) {
+        const item = data.lessons.find((l) => l.id === lid);
+        if (!item || item.teacherId !== t.id || item.status !== "未开始" || !item.leaveFlag) {
+          continue;
+        }
+        if (!findMatchingEffectiveLeaveForLesson(data.leaves, item)) {
+          item.leaveFlag = false;
+        }
+      }
+
+      // Silently auto-complete obsolete CS tasks fully inside the cancelled segment.
+      for (const task of data.tasks) {
+        if (
+          task.sourceType !== "teacher" ||
+          task.sourceId !== `leave:${leave.id}` ||
+          task.status !== "待处理"
+        ) {
+          continue;
+        }
+        const taskLessonIds = task.lessonIds ?? [];
+        if (!taskLessonIds.length) {
+          if (finalKind === "full") {
+            task.status = "已完成";
+            task.result = "后台已取消老师请假，无需按请假处理";
+            task.completedAt = recordedAt;
+            task.completedBy = actorName;
+            task.completedByAccountId = command.operatorAccountId;
+          }
+          continue;
+        }
+        const remainingIds = taskLessonIds.filter((lid) => {
+          const item = data.lessons.find((l) => l.id === lid);
+          return (
+            Boolean(item) &&
+            item!.status === "未开始" &&
+            isEffectiveLeave(leave) &&
+            leaveAffectsLesson(leave, item!)
+          );
+        });
+        if (remainingIds.length === 0) {
+          task.status = "已完成";
+          task.result = "后台已取消老师请假，无需按请假处理";
+          task.completedAt = recordedAt;
+          task.completedBy = actorName;
+          task.completedByAccountId = command.operatorAccountId;
+        } else if (remainingIds.length < taskLessonIds.length) {
+          task.lessonIds = remainingIds;
+        }
+      }
+
+      const formatCancelClock = (value: string) =>
+        value.includes("T") ? value.replace("T", " ").slice(0, 16) : value;
+      const prevStartLabel = formatCancelClock(prevStart);
+      const prevEndLabel = formatCancelClock(prevEnd);
+      const cancelAtLabel = formatCancelClock(check.normalizedCancelAt);
+
+      pushTeacherMessage(
+        t.id,
+        "academic",
+        finalKind === "full"
+          ? "请假已取消 / Leave Cancelled"
+          : "请假已提前结束 / Leave Shortened",
+        finalKind === "full"
+          ? `原定 ${prevStartLabel} 至 ${prevEndLabel} 的${isLessonsMode ? "取消课" : "请假"}已取消（${reasonText}），对应时段已恢复排课。`
+          : `原定 ${prevStartLabel} 至 ${prevEndLabel} 的${isLessonsMode ? "取消课" : "请假"}已从 ${cancelAtLabel} 起取消（${reasonText}），后续时段已恢复排课。`,
+        "/me/attendance",
+      );
+
+      event(
+        "取消老师请假",
+        finalKind === "full"
+          ? `取消 ${prevStartLabel} 至 ${prevEndLabel} ${isLessonsMode ? "取消课" : "请假"}（${reasonText}）`
+          : `自 ${cancelAtLabel} 起取消请假（原至 ${prevEndLabel}，${reasonText}）`,
+        "",
+        t.id,
+      );
+
+      message =
+        finalKind === "full"
+          ? "请假已取消，对应时段已解锁排课"
+          : `已从 ${cancelAtLabel} 起取消请假，后续时段已解锁排课`;
       break;
     }
     case "language.set":

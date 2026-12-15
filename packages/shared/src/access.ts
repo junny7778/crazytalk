@@ -67,6 +67,8 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "credit.deduct": "credit.add",
   "student.lifecycle": "student.reschedule",
   "service.add": "student.edit",
+  "renewal.markNotRenewing": "student.edit",
+  "renewal.restorePending": "student.edit",
   "referral.add": "student.edit",
   "task.add": "student.edit",
   "task.complete": "student.edit",
@@ -292,7 +294,8 @@ export function assertCommandAccess(
   if (
     command.type === "leave.request" ||
     command.type === "leave.review" ||
-    command.type === "leave.withdraw"
+    command.type === "leave.withdraw" ||
+    command.type === "leave.cancel"
   )
     permission = "teacher.leave";
   if (command.type === "teacher.offboard.notifyStudent") {
@@ -564,7 +567,11 @@ export function assertCommandAccess(
     if (command.type === "feedback.create" || command.type === "feedback.edit")
       return command.feedback.teacherId;
     if (command.type === "leave.request") return command.leave.teacherId;
-    if (command.type === "leave.review" || command.type === "leave.withdraw")
+    if (
+      command.type === "leave.review" ||
+      command.type === "leave.withdraw" ||
+      command.type === "leave.cancel"
+    )
       return state.leaves.find((item) => item.id === command.id)?.teacherId;
     return undefined;
   };
@@ -603,6 +610,7 @@ export function assertCommandAccess(
       command.type === "leave.request" ||
       command.type === "leave.review" ||
       command.type === "leave.withdraw" ||
+      command.type === "leave.cancel" ||
       command.type.startsWith("halfPay.");
     if (teacherDirectCommand) {
       const targetTeacherId = resolveCommandTeacherId();
@@ -626,6 +634,7 @@ export function assertCommandAccess(
       command.type === "leave.request" ||
       command.type === "leave.review" ||
       command.type === "leave.withdraw" ||
+      command.type === "leave.cancel" ||
       (command.type.startsWith("halfPay.") && command.type !== "halfPay.officeRate");
     if (teamTeacherCommand) {
       const targetTeacherId = resolveCommandTeacherId();

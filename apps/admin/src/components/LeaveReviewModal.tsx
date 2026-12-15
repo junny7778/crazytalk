@@ -112,7 +112,8 @@ export function LeaveReviewModal({
             </dd>
             <dt>申请时段</dt>
             <dd>
-              {leave.start} 至 {leave.end}
+              {formatBeijingDateTime(leave.start).slice(0, 16)} 至{" "}
+              {formatBeijingDateTime(leave.end).slice(0, 16)}
             </dd>
             {leave.submittedAt && (
               <>

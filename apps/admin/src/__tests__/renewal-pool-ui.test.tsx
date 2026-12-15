@@ -127,8 +127,12 @@ describe("待续费池与续费统计 UI 验收", () => {
     ).toBeTruthy();
     expect(screen.getByText("续费测试学员甲")).toBeTruthy();
 
-    // Open renewal modal directly from row action
+    // Open renewal modal directly from row action (and verify 查看 + 速览 exist)
     const row = screen.getByText("续费测试学员甲").closest("tr")!;
+    expect(within(row).getByRole("link", { name: "查看" }).getAttribute("href")).toBe(
+      `/students/${target.id}?tab=credits`,
+    );
+    expect(within(row).getByRole("button", { name: "速览" })).toBeTruthy();
     await testAct(async () => {
       fireEvent.click(within(row).getByRole("button", { name: "登记续费" }));
     });
@@ -156,6 +160,13 @@ describe("待续费池与续费统计 UI 验收", () => {
       expect(updated?.renewedDate).toBe("2026-10-31");
       expect(updated?.renewedUnits).toBe(24);
     });
+
+    const renewedRow = screen.getByText("续费测试学员甲").closest("tr")!;
+    expect(within(renewedRow).getByText("已续费")).toBeTruthy();
+    expect(within(renewedRow).getByRole("link", { name: "查看" }).getAttribute("href")).toBe(
+      `/students/${target.id}?tab=credits`,
+    );
+    expect(within(renewedRow).getByRole("button", { name: "速览" })).toBeTruthy();
   });
 
   it("数据看板支持切换续费统计 Tab、切换队伍/组别/教务维度，并下钻到学员中心续费视图", async () => {

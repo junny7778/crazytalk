@@ -536,6 +536,19 @@ export default function StudentRenewalPool({
                     </td>
                     <td>
                       <div className="student-row-actions">
+                        <Link
+                          className="student-name"
+                          to={`/students/${record.studentId}?tab=credits`}
+                        >
+                          查看
+                        </Link>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => onQuickView(record.studentId)}
+                        >
+                          速览
+                        </Button>
                         {record.status === "待续费" && can("credit.add") && (
                           <Button
                             size="xs"
@@ -579,13 +592,6 @@ export default function StudentRenewalPool({
                             {restoringId === record.id ? "恢复中…" : "恢复待续费"}
                           </Button>
                         )}
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => onQuickView(record.studentId)}
-                        >
-                          速览
-                        </Button>
                       </div>
                     </td>
                   </tr>

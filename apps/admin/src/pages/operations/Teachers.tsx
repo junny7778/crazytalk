@@ -282,7 +282,6 @@ export default function Teachers() {
   const [trainingOnly, setTrainingOnly] = useState(false);
   const [card, setCard] = useState<ProfileCardContent | null>(null);
   const [edit, setEdit] = useState<Teacher | null>(null);
-  const [focusScheduling, setFocusScheduling] = useState(false);
   const editId = edit?.id;
   const editPayMode = params.get("edit") === "payMode";
   const canEditTeacher = can("teacher.edit");
@@ -1264,15 +1263,6 @@ export default function Teachers() {
             <div style={{ marginTop: 24 }}>
               {tab === "availability" ? (
                 <div className="stack teacher-availability-panel">
-                  {can("teacher.edit") && (
-                    <div className="row" style={{ justifyContent: "flex-end" }}>
-                      <Button variant="primary" size="sm" onClick={() => {
-                        setTrainingOnly(false);
-                        setFocusScheduling(true);
-                        setEdit({ ...teacher, ...availabilityDraft });
-                      }}>编辑排课信息</Button>
-                    </div>
-                  )}
                   <dl className="teacher-profile-grid teacher-scheduling-summary" aria-label="排课信息">
                     <div>
                       <dt>开课日期</dt>
@@ -2494,12 +2484,7 @@ export default function Teachers() {
                     </Field>
                   )}
                 </fieldset>
-                <div className="stack-sm" ref={(node) => {
-                  if (node && focusScheduling) {
-                    node.scrollIntoView({ block: "start" });
-                    setFocusScheduling(false);
-                  }
-                }}>
+                <div className="stack-sm">
                   <h3 className="teacher-form-section-title">排课信息</h3>
                   <fieldset
                     disabled={!can("teacher.edit")}

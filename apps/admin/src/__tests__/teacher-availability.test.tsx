@@ -835,31 +835,29 @@ it("新建老师默认在职，任职状态仅含在职和已离职", async () =
   expect((await screen.findAllByRole("option")).map(option=>option.textContent)).toEqual(["在职", "已离职"]);
 });
 
-it("可上课时间中的排课信息复用资料抽屉，取消不保存、保存回显且保留其他资料", async()=>{
-  const scroll = vi.fn();
-  const previousScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-  Object.defineProperty(HTMLElement.prototype,"scrollIntoView",{configurable:true,value:scroll});
-  try {
-    const before = structuredClone(demoRepository.read().teachers[0]);
-    mount("/teachers/t1");
-    await testAct(async()=>{fireEvent.click(screen.getByRole("button",{name:"编辑排课信息"}));});
-    let dialog=within(screen.getByRole("dialog",{name:"编辑老师"}));
-    expect(scroll).toHaveBeenCalledWith({block:"start"});
-    fireEvent.change(dialog.getByLabelText("开课日期"),{target:{value:"2026-12-01"}});
-    await testAct(async()=>{fireEvent.click(dialog.getByRole("button",{name:"取消"}));});
-    expect(demoRepository.read().teachers[0]).toEqual(before);
-    await testAct(async()=>{fireEvent.click(screen.getByRole("button",{name:"编辑排课信息"}));});
-    dialog=within(screen.getByRole("dialog",{name:"编辑老师"}));
-    fireEvent.change(dialog.getByLabelText("开课日期"),{target:{value:"2026-12-01"}});
-    fireEvent.click(dialog.getByRole("checkbox",{name:"排课前需要先和老师确认"}));
-    await testAct(async()=>{fireEvent.click(dialog.getByRole("button",{name:"保存老师"}));});
-    await waitFor(()=>expect(screen.queryByRole("dialog",{name:"编辑老师"})).toBeNull());
-    expect(demoRepository.read().teachers[0]).toMatchObject({...before,startDate:"2026-12-01",needConfirm:!before.needConfirm,availabilitySource:"entered"});
-    expect(within(screen.getByLabelText("排课信息")).getByText("2026-12-01")).toBeTruthy();
-  } finally {
-    if(previousScroll)Object.defineProperty(HTMLElement.prototype,"scrollIntoView",previousScroll);
-    else Reflect.deleteProperty(HTMLElement.prototype,"scrollIntoView");
-  }
+it("可上课时间 Tab 不再展示冗余的「编辑排课信息」按钮，排课信息统一通过「编辑资料」修改且保留其他资料", async()=>{
+  const before = structuredClone(demoRepository.read().teachers[0]);
+  mount("/teachers/t1");
+  expect(screen.queryByRole("button",{name:"编辑排课信息"})).toBeNull();
+  await testAct(async()=>{fireEvent.click(screen.getByRole("button",{name:"编辑资料"}));});
+  let dialog=within(screen.getByRole("dialog",{name:"编辑老师"}));
+  fireEvent.change(dialog.getByLabelText("开课日期"),{target:{value:"2026-12-01"}});
+  await testAct(async()=>{fireEvent.click(dialog.getByRole("button",{name:"取消"}));});
+  expect(demoRepository.read().teachers[0]).toEqual(before);
+  await testAct(async()=>{fireEvent.click(screen.getByRole("button",{name:"编辑资料"}));});
+  dialog=within(screen.getByRole("dialog",{name:"编辑老师"}));
+  fireEvent.change(dialog.getByLabelText("开课日期"),{target:{value:"2026-12-01"}});
+  fireEvent.click(dialog.getByRole("checkbox",{name:"排课前需要先和老师确认"}));
+  await testAct(async()=>{fireEvent.click(dialog.getByRole("button",{name:"保存老师"}));});
+  await waitFor(()=>expect(screen.queryByRole("dialog",{name:"编辑老师"})).toBeNull());
+  expect(demoRepository.read().teachers[0]).toMatchObject({
+    ...before,
+    photo: expect.any(String),
+    startDate:"2026-12-01",
+    needConfirm:!before.needConfirm,
+    availabilitySource:"entered",
+  });
+  expect(within(screen.getByLabelText("排课信息")).getByText("2026-12-01")).toBeTruthy();
 });
 
 it("老师列表可授课时间列使用摘要截断类名并悬停展示自定义 UI 气泡", async () => {

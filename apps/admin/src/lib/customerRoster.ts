@@ -45,7 +45,7 @@ export const rosterHeaders = [
   "性格",
   "孩子兴趣爱好",
   "加入体系时间",
-  "是否有接触过外教",
+  "是否有接触过语言陪伴师",
   "学员其他需求",
   "是否有坚持拍周一视频",
   "对体系了解程度",
@@ -89,6 +89,9 @@ function value(cell: Cell): string {
     return v.result.toISOString().slice(0, 10);
   return cell.text.trim();
 }
+const LEGACY_HEADER_ALIASES: Record<string, string> = {
+  是否有接触过外教: "是否有接触过语言陪伴师",
+};
 export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
   const positions = new Map<string, number>();
   const flat =
@@ -99,11 +102,12 @@ export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
     ).includes("套餐共用");
   const extraVisitHeaderPattern = /^\d{4}年\d{1,2}月回访?$/;
   for (let i = 1; i <= sheet.columnCount; i++) {
-    const header = clean(
+    const rawHeader = clean(
       flat
         ? sheet.getCell(1, i).text
         : sheet.getCell(2, i).text || sheet.getCell(1, i).text,
     );
+    const header = LEGACY_HEADER_ALIASES[rawHeader] ?? rawHeader;
     const match = rosterHeaders.find(
       (h) =>
         header === h ||
@@ -188,7 +192,7 @@ export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
       level,
       personality: get("性格"),
       interests: get("孩子兴趣爱好"),
-      foreignTeacherExperience: get("是否有接触过外教"),
+      foreignTeacherExperience: get("是否有接触过语言陪伴师"),
       preferences: get("学员其他需求"),
       renewalStatus: get("续费状态"),
     });
@@ -261,7 +265,7 @@ export function rosterValues(
     基础: normalizeStudentLevel(s.level),
     性格: s.personality,
     孩子兴趣爱好: s.interests ?? "",
-    是否有接触过外教: s.foreignTeacherExperience,
+    是否有接触过语言陪伴师: s.foreignTeacherExperience,
     学员其他需求: s.preferences,
     续费次数: renewedRecords.length || raw["续费次数"] || "",
     续费状态:

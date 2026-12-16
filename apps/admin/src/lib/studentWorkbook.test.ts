@@ -54,3 +54,30 @@ it("新建使用中文名，单填英文名会被拒绝", () => {
   const created = transition(createSeed(), {type:"student.create", student:{...student, englishName:"", chineseName:"高展豪"}}).data.students[0];
   expect(created).toMatchObject({name:"高展豪", chineseName:"高展豪", englishName:""});
 });
+
+it("D-09: 花名册导入同时兼容新表头「是否有接触过语言陪伴师」与旧表头「是否有接触过外教」", () => {
+  const legacyHeaders = rosterHeaders.map((h) =>
+    h === "是否有接触过语言陪伴师" ? "是否有接触过外教" : h,
+  );
+  const sheetLegacy = new Workbook().addWorksheet("学生旧表");
+  sheetLegacy.addRow([]);
+  sheetLegacy.addRow(legacyHeaders);
+  sheetLegacy.addRow(
+    legacyHeaders.map((h) =>
+      h === "学生" ? "旧模板学员" : h === "是否有接触过外教" ? "有" : "",
+    ),
+  );
+  const parsedLegacy = parseCustomerRoster(sheetLegacy, createSeed())!;
+  expect(parsedLegacy.rows[0].foreignTeacherExperience).toBe("有");
+
+  const sheetNew = new Workbook().addWorksheet("学生新表");
+  sheetNew.addRow([]);
+  sheetNew.addRow(rosterHeaders);
+  sheetNew.addRow(
+    rosterHeaders.map((h) =>
+      h === "学生" ? "新模板学员" : h === "是否有接触过语言陪伴师" ? "没有" : "",
+    ),
+  );
+  const parsedNew = parseCustomerRoster(sheetNew, createSeed())!;
+  expect(parsedNew.rows[0].foreignTeacherExperience).toBe("没有");
+});

@@ -149,7 +149,7 @@ describe("独立学员数字化验收", () => {
     if (!activeTeacher) throw new Error("缺少 B队 在职老师");
     await choose("上课老师", `${activeTeacher.name} · ${activeTeacher.so}`);
     await choose("性别", "女");
-    await choose("外教上课经验", "有");
+    await choose("语言陪伴师上课经验", "有");
     await choose("小孩性格", "活泼外向型（自来熟，不怯场，喜欢表达）");
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "保存学员资料" }));

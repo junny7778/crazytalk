@@ -32,7 +32,7 @@ export function studentProfileCard(student: Student, lessons: DemoState["lessons
     `Gender: ${{男:"Boy",女:"Girl"}[student.gender] || "Not provided"}\nAge: ${age || "Not provided"}`,
     `Textbook: ${student.material || "To be confirmed"}\nFirst class: ${first ? `${first.date} ${first.time}` : student.firstLessonDate || "Not scheduled"}`,
     `Oral level: ${level || "Not provided"}\n${levelNotes[level] || "Teaching guidance: to be completed by the coordinator."}`,
-    `Previous experience with foreign teachers: ${{有:"Yes",无:"None",没有:"None"}[student.foreignTeacherExperience] || "Not provided"}`,
+    `Previous experience with language companions: ${{有:"Yes",无:"None",没有:"None"}[student.foreignTeacherExperience] || "Not provided"}`,
     `Teaching notes: ${personality}`, `Interests and icebreakers:\n${interests.join("\n") || "To be completed by the coordinator."}`,
     ...(student.interests ? [`Original interests (coordinator review): ${student.interests}`] : []),
   ].join("\n\n")};

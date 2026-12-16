@@ -43,7 +43,7 @@ export const studentFieldGroups: { title: string; fields: StudentField[] }[] = [
     title: "学习特点与偏好",
     fields: [
       { key: "personality", label: "小孩性格" },
-      { key: "foreignTeacherExperience", label: "外教上课经验" },
+      { key: "foreignTeacherExperience", label: "语言陪伴师上课经验" },
       { key: "preferences", label: "喜欢的老师类型" },
     ],
   },
@@ -72,7 +72,7 @@ export const studentProfileSurveyFields: StudentField[] = [
   { key: "interests", label: "兴趣爱好" },
   { key: "membershipDuration", label: "加入体系时长" },
   { key: "listeningHours", label: "听力输入总时长" },
-  { key: "foreignTeacherExperience", label: "外教上课经验" },
+  { key: "foreignTeacherExperience", label: "语言陪伴师上课经验" },
   { key: "preferredLessonTime", label: "预选上课时段" },
   { key: "preferences", label: "喜欢的老师类型" },
   { key: "learningNotes", label: "其他备注" },

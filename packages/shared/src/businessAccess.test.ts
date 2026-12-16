@@ -714,3 +714,46 @@ it("默认财务与 TM 角色具备薪资导出权限，且 TM 可查看全部�
   expect(legacy.roles.find((r) => r.id === "finance")!.permissions).toContain("payroll.export");
   expect(migratePayrollExportPermissions(legacy)).toBe(false);
 });
+
+it("D-07: 权限与范围拒绝抛出 CommandAccessError（403），普通业务参数错误仍为普通 Error（400）", async () => {
+  const { CommandAccessError } = await import("./access");
+  const state = createSeed();
+  const ops = state.accounts.find((a) => a.roleId === "ops" && a.enabled)!;
+  const opsIdentity = { accountId: ops.id, roleId: ops.roleId, name: ops.name };
+  const admin = state.accounts.find((a) => a.roleId === "admin")!;
+  const adminIdentity = { accountId: admin.id, roleId: admin.roleId, name: admin.name };
+
+  let deniedErr: unknown;
+  try {
+    assertCommandAccess(state, opsIdentity, { type: "rules.save", rules: state.rules });
+  } catch (e) {
+    deniedErr = e;
+  }
+  expect(deniedErr).toBeInstanceOf(CommandAccessError);
+  expect((deniedErr as InstanceType<typeof CommandAccessError>).statusCode).toBe(403);
+
+  let surveyErr: unknown;
+  try {
+    assertCommandAccess(state, adminIdentity, {
+      type: "survey.submit",
+      token: "t1",
+      answers: {
+        chineseName: "测试",
+        gender: "男",
+        ageGroup: "",
+        level: "L1(入门)能自我介绍能说简单句子",
+        personality: "活泼外向型（自来熟，不怯场，喜欢表达）",
+        interests: [],
+        membership: "1-2个月",
+        listening: "200小时内",
+        experience: "",
+        times: "",
+        needs: "",
+      },
+    });
+  } catch (e) {
+    surveyErr = e;
+  }
+  expect(surveyErr).toBeInstanceOf(Error);
+  expect(surveyErr).not.toBeInstanceOf(CommandAccessError);
+});

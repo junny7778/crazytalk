@@ -40,6 +40,7 @@ export type AdminNotificationItem = {
     | "offboard_notice"
     | "offboard_rebooking"
     | "teacher_leave"
+    | "teacher_leave_resolved"
     | "leave_review"
     | "availability_conflict"
     | "student_frequent_cancel"
@@ -51,7 +52,7 @@ export type AdminNotificationItem = {
     | "feedback";
   categoryLabel: string;
   urgent?: boolean;
-  tone?: "danger" | "warning" | "info";
+  tone?: "danger" | "warning" | "info" | "success";
   title: string;
   body: string;
   studentName?: string;
@@ -385,7 +386,7 @@ export function formatLeaveReviewSummary(params: {
     : `${durationLabel} · ${lessonPart}`;
 }
 
-function formatLeaveWindowSummary(start: string, end: string): string {
+export function formatLeaveWindowSummary(start: string, end: string): string {
   const startDate = start.slice(0, 10);
   const endDate = end.slice(0, 10);
   if (startDate === endDate) {
@@ -1888,6 +1889,59 @@ export function buildAdminNotifications(
       sortAt: sortTimestamp(lv.submittedAt || lv.start),
       hasTodo: true,
       todoId: `todo:leave-review:${lv.id}`,
+      ...ackState,
+      actions,
+    });
+  }
+
+  // 2.6 Teacher leave CS-closure summary notifications (1 per leave, direct TM / admin only, no todo)
+  for (const lv of state.leaves ?? []) {
+    if ((lv.status !== "已登记" && lv.status !== "已通过") || !lv.csResolvedAt) {
+      continue;
+    }
+    const teacher = indexes.teachersById.get(lv.teacherId);
+    const targeted =
+      identity.roleId === "admin" ||
+      (identity.roleId === "tm" &&
+        (!account ||
+          (Boolean(teacher?.tmAccountId) && teacher?.tmAccountId === account.id)));
+    if (!targeted) continue;
+
+    const isLessonsMode = (lv.mode ?? "time_range") === "lessons";
+    const teacherLabel = teacher?.name || lv.teacherId;
+    const leaveWindow = formatLeaveWindowSummary(lv.start, lv.end);
+    const studentCount = lv.csResolvedStudentCount ?? 0;
+    const lessonCount = lv.csResolvedLessonCount ?? lv.affectedLessonIds?.length ?? 0;
+    const operatorsText = (lv.csResolvedOperators ?? []).join("、");
+    const id = `leave-resolved:${lv.id}`;
+    const ackState = resolveNotificationAcks(state, id, myAccountId);
+    const actions: AdminNotificationAction[] = [
+      {
+        label: "查看处理记录",
+        path: `/todos?status=done&kind=teacher_leave&q=${encodeURIComponent(teacherLabel)}`,
+        variant: "primary",
+      },
+    ];
+    if (identity.can("teacher.view")) {
+      actions.push({
+        label: "查看老师",
+        path: `/teachers/${encodeURIComponent(lv.teacherId)}?tab=availability`,
+        variant: "ghost",
+      });
+    }
+
+    items.push({
+      id,
+      kind: "teacher_leave_resolved",
+      categoryLabel: "请假处理完成",
+      tone: "success",
+      title: `${teacherLabel} ${isLessonsMode ? "取消课" : "请假"}教务已全部处理完成`,
+      body: `${teacherLabel} ${leaveWindow} ${isLessonsMode ? "取消课" : "请假"}涉及的 ${studentCount} 位学员（${lessonCount} 节课）已全部由教务处理完成${operatorsText ? `（处理人：${operatorsText}）` : ""}。`,
+      teacherName: teacherLabel,
+      detailLine: `${leaveWindow} · 共 ${studentCount} 位学员（${lessonCount} 节课）${operatorsText ? ` · ${operatorsText}` : ""}`,
+      timestamp: lv.csResolvedAt,
+      sortAt: sortTimestamp(lv.csResolvedAt),
+      hasTodo: false,
       ...ackState,
       actions,
     });

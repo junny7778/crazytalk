@@ -300,19 +300,32 @@ export default function Todos() {
       ),
     [data.adminTodos],
   );
-  const [statusTab, setStatusTab] = useState<"待处理" | "已完成">("待处理");
+  const [statusTab, setStatusTab] = useState<"待处理" | "已完成">(() => {
+    const statusParam = searchParams.get("status");
+    return statusParam === "done" || statusParam === "已完成" ? "已完成" : "待处理";
+  });
   const [viewMode, setViewMode] = useState<"all" | "mine" | "actionable">("all");
   const [ownerRoleFilter, setOwnerRoleFilter] = useState<string[]>([]);
   const [kindFilter, setKindFilter] = useState<string[]>(() =>
     parseKindParam(searchParams.get("kind")),
   );
   const [ownerFilter, setOwnerFilter] = useState("全部");
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(() => searchParams.get("q") || "");
 
   useEffect(() => {
     const nextKinds = parseKindParam(searchParams.get("kind"));
     if (nextKinds.length > 0) {
       setKindFilter(nextKinds);
+    }
+    const statusParam = searchParams.get("status");
+    if (statusParam === "done" || statusParam === "已完成") {
+      setStatusTab("已完成");
+    } else if (statusParam === "pending" || statusParam === "待处理") {
+      setStatusTab("待处理");
+    }
+    const qParam = searchParams.get("q");
+    if (qParam) {
+      setQuery(qParam);
     }
   }, [searchParams]);
 

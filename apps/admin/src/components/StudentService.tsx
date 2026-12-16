@@ -80,7 +80,7 @@ export default function StudentService({
   const activeFilter = filters.includes(filter) ? filter : "全部";
   const filtered = records.filter((item) => matches(item, activeFilter));
   function title(item: StudentActivity) {
-    if (item.type === "反馈" && ["好评", "差评"].includes(item.title))
+    if (item.type === "反馈" && ["好评", "中评", "差评"].includes(item.title))
       return "学员反馈";
     if (item.type === "回访") return "回访记录";
     if (item.type === "换老师") return "更换任课老师";
@@ -150,9 +150,15 @@ export default function StudentService({
                   <div className="row wrap">
                     <strong>{title(item)}</strong>
                     {item.type === "反馈" &&
-                      ["好评", "差评"].includes(item.title) && (
+                      ["好评", "中评", "差评"].includes(item.title) && (
                         <Badge
-                          tone={item.title === "差评" ? "danger" : "success"}
+                          tone={
+                            item.title === "差评"
+                              ? "danger"
+                              : item.title === "好评"
+                                ? "success"
+                                : "neutral"
+                          }
                         >
                           {item.title}
                         </Badge>

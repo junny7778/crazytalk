@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { bindSchedulingStaff } from "../../../tests/fixtures/scheduling";
 import { createSeed } from "./seed";
 import { isAvailable, transition } from "./domain";
 import { buildAdminNotifications, buildAdminTodos } from "./adminWork";
@@ -998,5 +999,241 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
     expect(state.leaves[0].status).toBe("已取消");
     expect(state.lessons.find((l) => l.id === "lv-mode-l1")?.leaveFlag).toBe(false);
     expect(state.tasks.filter((t) => t.sourceId === `leave:${leaveId}` && t.status === "待处理")).toHaveLength(0);
+  });
+
+  it("Rescheduling clears leaveFlag while cancelling preserves it; completing all CS leave tasks emits 1 summary notification only to direct TM", () => {
+    const { data: rawData, teacher, student } = makeOpTeacherState();
+    const data = bindSchedulingStaff(rawData);
+    data.classInAccounts = [
+      {
+        id: "login-resched",
+        phone: "13900001234",
+        uid: "101",
+        studentIds: [student.id],
+      },
+    ];
+    const student2 = data.students[1]!;
+    student2.owner = "Roma";
+    student2.ownerAccountId = "u3";
+    student2.material = student.material;
+    teacher.tmAccountId = "u4";
+    data.accounts.push({
+      id: "u-tm-other",
+      name: "OtherTM",
+      phone: "13900009999",
+      roleId: "tm",
+      scope: "全部",
+      enabled: true,
+    });
+
+    const baseLesson = data.lessons[0]!;
+    data.lessons = [
+      {
+        ...baseLesson,
+        id: "lv-resched-l1",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-02", // Monday 18:00 (regular slot)
+        time: "18:00",
+        duration: 25,
+        plannedUnits: undefined,
+        confirmedUnits: undefined,
+        cancellation: undefined,
+        incident: undefined,
+        status: "未开始",
+        deducted: false,
+        leaveFlag: false,
+      },
+      {
+        ...baseLesson,
+        id: "lv-cancel-l2",
+        studentId: student2.id,
+        teacherId: teacher.id,
+        date: "2026-11-02",
+        time: "18:30",
+        duration: 25,
+        plannedUnits: undefined,
+        confirmedUnits: undefined,
+        cancellation: undefined,
+        incident: undefined,
+        status: "未开始",
+        deducted: false,
+        leaveFlag: false,
+      },
+      {
+        ...baseLesson,
+        id: "lv-cancel-l3",
+        studentId: student2.id,
+        teacherId: teacher.id,
+        date: "2026-11-02",
+        time: "19:00",
+        duration: 25,
+        plannedUnits: undefined,
+        confirmedUnits: undefined,
+        cancellation: undefined,
+        incident: undefined,
+        status: "未开始",
+        deducted: false,
+        leaveFlag: false,
+      },
+    ];
+
+    let state = transition(data, {
+      type: "teacher.leave",
+      teacherId: teacher.id,
+      mode: "time_range",
+      start: "2026-11-02T18:00",
+      end: "2026-11-02T20:00",
+      reason: "医院复诊",
+      operator: "Tina",
+      operatorAccountId: "u4",
+    }).data;
+
+    expect(state.lessons.every((l) => l.leaveFlag)).toBe(true);
+    const leaveId = state.leaves[0]!.id;
+    const leaveTasks = state.tasks.filter((t) => t.sourceId === `leave:${leaveId}`);
+    expect(leaveTasks).toHaveLength(2);
+
+    // Reschedule l1 to Wednesday 19:00 -> clears leaveFlag
+    state = transition(state, {
+      type: "lesson.reschedule",
+      id: "lv-resched-l1",
+      date: "2026-11-04",
+      time: "19:00",
+      teacherId: teacher.id,
+      responsibility: "老师",
+      reason: "老师请假调至周三",
+      confirmedTeacher: true,
+      operator: "Rita",
+      operatorAccountId: "u2",
+    }).data;
+    expect(state.lessons.find((l) => l.id === "lv-resched-l1")?.leaveFlag).toBe(false);
+
+    // Cancel l2 -> keeps leaveFlag = true for traceability
+    state = transition(state, {
+      type: "lesson.cancel",
+      id: "lv-cancel-l2",
+      responsibility: "老师",
+      kind: "老师取消",
+      reason: "老师请假取消",
+      operator: "Roma",
+      operatorAccountId: "u3",
+    }).data;
+    expect(state.lessons.find((l) => l.id === "lv-cancel-l2")?.leaveFlag).toBe(true);
+    expect(state.lessons.find((l) => l.id === "lv-cancel-l2")?.status).toBe("已取消");
+
+    // Complete 1st of 2 CS tasks -> leave stays unresolved, no TM closure notification yet
+    const task1 = state.tasks.find((t) => t.studentId === student.id && t.sourceId === `leave:${leaveId}`)!;
+    const task2 = state.tasks.find((t) => t.studentId === student2.id && t.sourceId === `leave:${leaveId}`)!;
+    state = transition(state, {
+      type: "task.complete",
+      id: task1.id,
+      result: "已调至周三",
+      operator: "Rita",
+      operatorAccountId: "u2",
+    }).data;
+    expect(state.leaves[0]!.csResolvedAt).toBeUndefined();
+    expect(
+      buildAdminNotifications(state, { roleId: "tm", accountId: "u4", can: FULL_CAN })
+        .some((n) => n.kind === "teacher_leave_resolved"),
+    ).toBe(false);
+
+    // Complete 2nd (final) CS task -> records summary without mutating before.leaves, emits 1 notification to direct TM only
+    const beforeFinal = state;
+    const afterFinal = transition(beforeFinal, {
+      type: "task.complete",
+      id: task2.id,
+      result: "已取消并通知家长",
+      operator: "Roma",
+      operatorAccountId: "u3",
+    }).data;
+
+    expect(beforeFinal.leaves[0]!.csResolvedAt).toBeUndefined();
+    expect(afterFinal.leaves[0]!.csResolvedAt).toBeTruthy();
+    expect(afterFinal.leaves[0]!.csResolvedStudentCount).toBe(2);
+    expect(afterFinal.leaves[0]!.csResolvedLessonCount).toBe(3);
+    expect(afterFinal.leaves[0]!.csResolvedOperators).toEqual(["Roma", "Rita"]);
+
+    // Direct TM sees 1 aggregated summary notification (no new todo); other TM & CS see 0
+    const directTmNotifs = buildAdminNotifications(afterFinal, {
+      roleId: "tm",
+      accountId: "u4",
+      can: FULL_CAN,
+    }).filter((n) => n.kind === "teacher_leave_resolved");
+    expect(directTmNotifs).toHaveLength(1);
+    expect(directTmNotifs[0]!.hasTodo).toBe(false);
+    expect(directTmNotifs[0]!.tone).toBe("success");
+    expect(directTmNotifs[0]!.categoryLabel).toBe("请假处理完成");
+    expect(directTmNotifs[0]!.body).toContain("2 位学员（3 节课）");
+    expect(directTmNotifs[0]!.body).toContain("Roma、Rita");
+    expect(directTmNotifs[0]!.actions[0]!.path).toBe(
+      `/todos?status=done&kind=teacher_leave&q=${encodeURIComponent(teacher.name)}`,
+    );
+
+    expect(
+      buildAdminTodos(afterFinal, { roleId: "tm", accountId: "u4", can: FULL_CAN })
+        .some((t) => t.id.includes("leave-resolved")),
+    ).toBe(false);
+    expect(
+      buildAdminNotifications(afterFinal, {
+        roleId: "tm",
+        accountId: "u-tm-other",
+        can: FULL_CAN,
+      }).some((n) => n.kind === "teacher_leave_resolved"),
+    ).toBe(false);
+    expect(
+      buildAdminNotifications(afterFinal, {
+        roleId: "ops",
+        accountId: "u2",
+        can: FULL_CAN,
+      }).some((n) => n.kind === "teacher_leave_resolved"),
+    ).toBe(false);
+  });
+
+  it("Full leave.cancel auto-closing CS tasks does not trigger teacher_leave_resolved", () => {
+    const { data, teacher, student } = makeOpTeacherState();
+    const baseLesson = data.lessons[0]!;
+    data.lessons = [
+      {
+        ...baseLesson,
+        id: "lv-autocancel-l1",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-11-02",
+        time: "18:00",
+        duration: 25,
+        plannedUnits: undefined,
+        confirmedUnits: undefined,
+        cancellation: undefined,
+        incident: undefined,
+        status: "未开始",
+        deducted: false,
+        leaveFlag: false,
+      },
+    ];
+    let state = transition(data, {
+      type: "teacher.leave",
+      teacherId: teacher.id,
+      mode: "time_range",
+      start: "2026-11-02T18:00",
+      end: "2026-11-02T19:00",
+      reason: "测试取消请假不误发结案通知",
+      operator: "Tina",
+      operatorAccountId: "u4",
+    }).data;
+    const leaveId = state.leaves[0]!.id;
+    state = transition(state, {
+      type: "leave.cancel",
+      id: leaveId,
+      cancelAt: "2026-11-02T18:00",
+      reason: "事务取消恢复上课",
+      operator: "Tina",
+      operatorAccountId: "u4",
+    }).data;
+    expect(state.leaves[0]!.csResolvedAt).toBeUndefined();
+    expect(
+      buildAdminNotifications(state, { roleId: "tm", accountId: "u4", can: FULL_CAN })
+        .some((n) => n.kind === "teacher_leave_resolved"),
+    ).toBe(false);
   });
 });

@@ -1864,7 +1864,7 @@ export default function Teachers() {
               </div>
             )}
             <div className="table-wrap">
-              <table>
+              <table className="teachers-list-table">
                 <thead>
                   <tr>
                     {visibleColumns.map((column) => (
@@ -1881,7 +1881,16 @@ export default function Teachers() {
                       onClick={() => navigate(`/teachers/${t.id}`)}
                     >
                       {visibleColumns.map((column) => (
-                        <td key={column.key}>{column.render(t)}</td>
+                        <td
+                          key={column.key}
+                          className={
+                            column.key === "categories"
+                              ? "teachers-categories-cell"
+                              : undefined
+                          }
+                        >
+                          {column.render(t)}
+                        </td>
                       ))}
                       <td>
                         <ArrowRight size={16} />

@@ -643,4 +643,67 @@ describe("detectFeishuNotificationEvents 全量 1~8 + 9-A + 9-B 事件识别", (
     ).filter((e) => e.eventType === "renewal_due");
     expect(restoredEvents).toHaveLength(0);
   });
+
+  it("teacher_leave_resolved 仅在全部请假待办完成时向直属 TM 个人私信推送 1 条汇总（不发群且不重复触发）", () => {
+    const cfg = baseConfig({
+      groups: { ops: "oc_ops", tm: "oc_tm", tech: "oc_tech", all: "oc_all" },
+    });
+    const route = resolveEventRoute(cfg, "teacher_leave_resolved");
+    expect(route.enabled).toBe(true);
+    expect(route.personal).toBe(true);
+    expect(route.chatIds).toEqual([]);
+
+    const before = createSeed();
+    const teacher = before.teachers[0]!;
+    teacher.tmAccountId = "u4";
+    before.leaves = [
+      {
+        id: "lv-feishu-1",
+        teacherId: teacher.id,
+        mode: "time_range",
+        start: "2026-11-02T18:00",
+        end: "2026-11-02T20:00",
+        affectedLessonIds: ["l-1", "l-2", "l-3"],
+        reason: "医院复诊",
+        status: "已通过",
+        submittedAt: "2026-11-01T09:00:00+08:00",
+      },
+    ];
+
+    // Partial completion -> csResolvedAt still unset -> 0 events
+    const afterPartial = structuredClone(before);
+    expect(
+      detectFeishuNotificationEvents(before, afterPartial, Date.parse("2026-11-01T10:00:00+08:00"))
+        .filter((e) => e.eventType === "teacher_leave_resolved"),
+    ).toHaveLength(0);
+
+    // Final completion -> emits 1 event targeted only to direct TM ("u4")
+    const afterDone = structuredClone(before);
+    afterDone.leaves[0]!.csResolvedAt = "2026-11-01T11:30:00.000Z";
+    afterDone.leaves[0]!.csResolvedBy = "Rita";
+    afterDone.leaves[0]!.csResolvedStudentCount = 2;
+    afterDone.leaves[0]!.csResolvedLessonCount = 3;
+    afterDone.leaves[0]!.csResolvedOperators = ["Rita", "Roma"];
+
+    const events = detectFeishuNotificationEvents(
+      before,
+      afterDone,
+      Date.parse("2026-11-01T11:30:00.000Z"),
+    ).filter((e) => e.eventType === "teacher_leave_resolved");
+    expect(events).toHaveLength(1);
+    expect(events[0]!.sourceKey).toBe("lv-feishu-1");
+    expect(events[0]!.severity).toBe("success");
+    expect(events[0]!.recipientAccountIds).toEqual(["u4"]);
+    expect(events[0]!.summary).toContain("2 位学员（3 节课）");
+    expect(events[0]!.summary).toContain("Rita、Roma");
+    expect(events[0]!.actionPath).toBe(
+      `/todos?status=done&kind=teacher_leave&q=${encodeURIComponent(teacher.name)}`,
+    );
+
+    // Subsequent transitions do not re-emit
+    expect(
+      detectFeishuNotificationEvents(afterDone, structuredClone(afterDone))
+        .filter((e) => e.eventType === "teacher_leave_resolved"),
+    ).toHaveLength(0);
+  });
 });

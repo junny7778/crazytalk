@@ -11,6 +11,7 @@ import {
 import { operationsNow } from "../../../../packages/shared/src/clock";
 import {
   formatLeaveReviewSummary,
+  formatLeaveWindowSummary,
   isTeacherLeaveWithin24h,
 } from "../../../../packages/shared/src/adminWork";
 import {
@@ -29,7 +30,7 @@ export interface DetectedFeishuEvent {
   sourceKey: string;
   title: string;
   categoryLabel: string;
-  severity: "danger" | "warning" | "info";
+  severity: "danger" | "warning" | "info" | "success";
   summary: string;
   studentName?: string;
   teacherName?: string;
@@ -581,6 +582,37 @@ export function detectFeishuNotificationEvents(
       recipientAccountIds: cs.accountIds,
       actionPath: `/students?mode=renewal&openRenewal=${encodeURIComponent(r.studentId)}`,
       occurredAt: r.enteredAt || nowIso,
+    });
+  }
+
+  // 13. Teacher leave CS-closure summary (1 personal DM to direct TM when all affected student tasks close)
+  for (const lv of after.leaves ?? []) {
+    if ((lv.status !== "已登记" && lv.status !== "已通过") || !lv.csResolvedAt) {
+      continue;
+    }
+    if (beforeLeavesById.get(lv.id)?.csResolvedAt) continue;
+
+    const teacher = afterTeachersById.get(lv.teacherId);
+    const tm = resolveTmRecipients(after, teacher);
+    const isLessonsMode = (lv.mode ?? "time_range") === "lessons";
+    const teacherLabel = teacher?.name || lv.teacherId;
+    const leaveWindow = formatLeaveWindowSummary(lv.start, lv.end);
+    const studentCount = lv.csResolvedStudentCount ?? 0;
+    const lessonCount = lv.csResolvedLessonCount ?? lv.affectedLessonIds?.length ?? 0;
+    const operatorsText = (lv.csResolvedOperators ?? []).join("、");
+
+    events.push({
+      eventType: "teacher_leave_resolved",
+      sourceKey: lv.id,
+      title: `${isLessonsMode ? "取消课" : "请假"}教务已全部处理：${teacherLabel}`,
+      categoryLabel: "请假处理完成",
+      severity: "success",
+      summary: `${leaveWindow} ${isLessonsMode ? "取消课" : "请假"}涉及的 ${studentCount} 位学员（${lessonCount} 节课）已全部由教务处理完成${operatorsText ? `（处理人：${operatorsText}）` : ""}。`,
+      teacherName: teacherLabel,
+      ownerLabel: tm.ownerLabel,
+      recipientAccountIds: tm.accountIds,
+      actionPath: `/todos?status=done&kind=teacher_leave&q=${encodeURIComponent(teacherLabel)}`,
+      occurredAt: lv.csResolvedAt || nowIso,
     });
   }
 

@@ -72,6 +72,7 @@ import {
 import { teacherOffboardPreview } from "../../../packages/shared/src/teacherOffboard";
 import { parseCommand } from "../../../packages/shared/src/commandSchema";
 import {
+  CommandAccessError,
   assertCommandAccess,
   scopeState,
   canBusiness,
@@ -1015,12 +1016,18 @@ export class BusinessController {
           throw new BadRequestException("撤销时间已过，请在上课记录中更正");
         const before = await readState(tx);
         const snapshot = undoSchema.parse(record.undo);
-        assertCommandAccess(before, identity, {
-          type: "lesson.resolve",
-          ids: snapshot.before.map((lesson) => lesson.id),
-          decision: "不扣",
-          reason: "撤销确认",
-        });
+        try {
+          assertCommandAccess(before, identity, {
+            type: "lesson.resolve",
+            ids: snapshot.before.map((lesson) => lesson.id),
+            decision: "不扣",
+            reason: "撤销确认",
+          });
+        } catch (error) {
+          if (error instanceof CommandAccessError)
+            throw new ForbiddenException(error.message);
+          throw error;
+        }
         configureBusinessClock();
         const state = undoConfirmation(
           before,
@@ -1575,10 +1582,14 @@ export class BusinessController {
       };
     } catch (error) {
       if (
+        error instanceof BadRequestException ||
+        error instanceof ForbiddenException ||
         error instanceof ConflictException ||
         error instanceof ServiceUnavailableException
       )
         throw error;
+      if (error instanceof CommandAccessError)
+        throw new ForbiddenException(error.message);
       if (
         error instanceof Prisma.PrismaClientKnownRequestError ||
         error instanceof Prisma.PrismaClientUnknownRequestError

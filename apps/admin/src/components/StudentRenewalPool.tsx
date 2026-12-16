@@ -459,7 +459,7 @@ export default function StudentRenewalPool({
 
       {pageRows.length ? (
         <div className="table-wrap">
-          <table className="students-table">
+          <table className="students-table renewal-pool-table">
             <thead>
               <tr>
                 <th>学员</th>

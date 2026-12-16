@@ -152,6 +152,19 @@ describe("HorizontalScrollDock", () => {
       expect(screen.queryByRole("region", { name: "列表横向滚动条" })).toBeNull();
     });
 
+    // 若仅表头露出在视口底部 120px 内，不展示悬浮条以免遮压表头或首行
+    setupScrollableDimensions(mainWrap, {
+      clientWidth: 600,
+      scrollWidth: 1200,
+      rect: { left: 208, width: 600, top: 720, bottom: 1320 },
+    });
+    await act(async () => {
+      fireEvent(window, new Event("scroll"));
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: "列表横向滚动条" })).toBeNull();
+    });
+
     // 若移出视口但无横向溢出，同样不展示
     setupScrollableDimensions(mainWrap, {
       clientWidth: 600,

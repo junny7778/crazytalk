@@ -658,15 +658,31 @@ export default function LessonDetailView({
                                 {isClassIn ? "ClassIn 课后评价" : "CS 反馈"}
                               </Badge>
                               {starLabel && (
-                                <Badge tone={fb.rating === "差评" ? "danger" : "success"}>
+                                <Badge
+                                  tone={
+                                    fb.rating === "差评"
+                                      ? "danger"
+                                      : fb.rating === "好评"
+                                        ? "success"
+                                        : "neutral"
+                                  }
+                                >
                                   {starLabel}
                                 </Badge>
                               )}
-                              <Badge tone={fb.rating === "好评" ? "success" : "danger"}>
+                              <Badge
+                                tone={
+                                  fb.rating === "好评"
+                                    ? "success"
+                                    : fb.rating === "差评"
+                                      ? "danger"
+                                      : "neutral"
+                                }
+                              >
                                 {fb.rating}
                               </Badge>
                               <Badge tone={fb.status === "已完成" ? "success" : "warning"}>
-                                {fb.autoArchived ? "自动归档" : fb.status}
+                                {fb.status}
                               </Badge>
                             </div>
                             {fb.id !== currentFeedbackId && (

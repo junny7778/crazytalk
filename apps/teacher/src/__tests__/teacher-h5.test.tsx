@@ -897,8 +897,8 @@ describe("Teacher H5 Portal V2", () => {
     expect(pendingFbCard!.querySelector(".th5-profile-fb-desc")?.textContent).toBe("不少于 80 词，每周期提交一次");
     expect(pendingFbCard!.querySelector(".th5-profile-fb-cta")?.textContent).toContain("填写本期反馈");
     expect(s1View.container.querySelector(".th5-profile-idline")?.textContent).not.toContain("A2");
-    expect(screen.getByText("外教课经验")).toBeTruthy();
-    expect(screen.getByText("有外教课经验")).toBeTruthy();
+    expect(screen.getByText("语言陪伴师上课经验")).toBeTruthy();
+    expect(screen.getByText("有语言陪伴师上课经验")).toBeTruthy();
     expect(screen.queryByText("有")).toBeNull();
     const lessonRow = s1View.container.querySelector(".th5-profile-list-row");
     expect(lessonRow).toBeTruthy();

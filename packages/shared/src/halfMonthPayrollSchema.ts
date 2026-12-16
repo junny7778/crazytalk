@@ -38,6 +38,7 @@ const payEntry = z.object({
   title: z.string(),
   detail: z.string(),
   source: z.string(),
+  studentId: z.string().optional(),
   lessonId: z.string().optional(),
   dependsOn: z.array(z.string()).optional(),
   nextChangeAt: z.number().optional(),

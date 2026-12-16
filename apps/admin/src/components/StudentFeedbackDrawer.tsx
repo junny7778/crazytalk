@@ -55,7 +55,15 @@ export default function StudentFeedbackDrawer({
       >
         <div className="stack">
           <div className="row wrap">
-            <Badge tone={record.rating === "好评" ? "success" : "warning"}>
+            <Badge
+              tone={
+                record.rating === "好评"
+                  ? "success"
+                  : record.rating === "差评"
+                    ? "warning"
+                    : "neutral"
+              }
+            >
               {record.rating}
             </Badge>
             <Badge>{record.status}</Badge>

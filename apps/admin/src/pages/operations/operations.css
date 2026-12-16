@@ -816,6 +816,21 @@
   min-width: 240px;
   max-width: 320px;
 }
+.teachers-list-table :is(th, td) {
+  padding: 10px 10px;
+}
+.teachers-list-table .row.gap-12 {
+  gap: 8px;
+}
+.teachers-list-table .teacher-availability-summary {
+  min-width: 150px;
+  max-width: 200px;
+}
+.teachers-categories-cell {
+  white-space: normal;
+  max-width: 116px;
+  line-height: 1.4;
+}
 .teacher-availability-tooltip-list {
   display: flex;
   flex-direction: column;
@@ -1181,12 +1196,14 @@
 .payroll-column-options { margin-bottom: 16px; }
 .payroll-ledger-scroll { overflow-x: auto; overflow-y: visible; }
 .payroll-ledger table { width: 100%; min-width: 100%; }
-.payroll-ledger :is(th, td) { padding: 12px; text-align: left; font-size: 13px; vertical-align: middle; }
-.payroll-ledger th { white-space: nowrap; background: var(--ct-gray-100); }
-.payroll-ledger :is(.payroll-date, .payroll-class-time, .payroll-students, .payroll-type, .payroll-item, .payroll-qty, .payroll-ratio, .payroll-state, .payroll-amount, .payroll-entry-actions) { white-space: nowrap; }
-.payroll-ledger .payroll-basis { white-space: normal; min-width: 240px; max-width: 380px; line-height: 1.45; word-break: break-word; }
+.payroll-ledger :is(th, td) { padding: 10px 8px; text-align: left; font-size: 13px; vertical-align: middle; }
+.payroll-ledger th { white-space: nowrap; font-size: 12px; background: var(--ct-gray-100); }
+.payroll-ledger :is(.payroll-date, .payroll-type, .payroll-item, .payroll-qty, .payroll-ratio, .payroll-state, .payroll-amount, .payroll-entry-actions) { white-space: nowrap; }
+.payroll-ledger .payroll-class-time { white-space: normal; min-width: 78px; max-width: 104px; line-height: 1.35; }
+.payroll-ledger .payroll-students { white-space: normal; max-width: 104px; line-height: 1.35; }
+.payroll-ledger .payroll-basis { white-space: normal; min-width: 140px; max-width: 220px; line-height: 1.45; word-break: break-word; }
 .payroll-students-more { cursor: help; border-bottom: 1px dashed var(--ct-gray-300); }
-.payroll-entry-action-list { display: inline-flex; align-items: center; gap: 12px; white-space: nowrap; }
+.payroll-entry-action-list { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; max-width: 118px; white-space: normal; }
 .payroll-ledger .payroll-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .payroll-amount-tip { display: inline-block; cursor: help; border-bottom: 1px dashed var(--ct-gray-300); }
 .payroll-formula-tooltip { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1196,6 +1213,7 @@
   right: 0;
   background: var(--ct-white);
   border-left: 1px solid var(--ct-gray-200);
+  box-shadow: -6px 0 10px -6px var(--ct-feedback-shadow);
   z-index: 1;
 }
 .payroll-ledger thead th:last-child {

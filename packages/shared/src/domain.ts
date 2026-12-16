@@ -391,9 +391,20 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
     case "task.add":
       base.tasks = [...(current.tasks ?? [])];
       return base;
-    case "task.complete":
+    case "task.complete": {
+      const targetTask = (current.tasks ?? []).find((t) => t.id === command.id);
       base.tasks = cloneMatching(current.tasks ?? [], (t) => t.id === command.id);
+      if (
+        targetTask?.sourceType === "teacher" &&
+        targetTask.sourceId?.startsWith("leave:")
+      ) {
+        const leaveKey = targetTask.sourceId.slice("leave:".length).split(":")[0] || "";
+        if (leaveKey) {
+          base.leaves = cloneMatching(current.leaves ?? [], (lv) => lv.id === leaveKey);
+        }
+      }
       return base;
+    }
 
     case "referral.add":
       base.referrals = [...(current.referrals ?? [])];
@@ -2077,6 +2088,57 @@ export function transition(
       task.completedBy = command.operator || "教务";
       task.completedByAccountId = command.operatorAccountId;
       task.completedByRoleId = actorAccount?.roleId;
+      if (task.sourceType === "teacher" && task.sourceId?.startsWith("leave:")) {
+        const leaveId = task.sourceId.slice("leave:".length).split(":")[0] || "";
+        const leaveRecord = leaveId
+          ? data.leaves.find(
+              (lv) =>
+                lv.id === leaveId &&
+                (lv.status === "已登记" || lv.status === "已通过"),
+            )
+          : undefined;
+        if (leaveRecord && !leaveRecord.csResolvedAt) {
+          const siblingTasks = data.tasks.filter(
+            (item) =>
+              item.sourceType === "teacher" &&
+              item.sourceId === `leave:${leaveRecord.id}`,
+          );
+          if (
+            siblingTasks.length > 0 &&
+            siblingTasks.every((item) => item.status === "已完成")
+          ) {
+            const csHandledTasks = siblingTasks.filter(
+              (item) => item.result !== "后台已取消老师请假，无需按请假处理",
+            );
+            if (csHandledTasks.length > 0) {
+              const handledStudentIds = new Set(
+                csHandledTasks.map((item) => item.studentId).filter(Boolean),
+              );
+              const handledLessonIds = new Set(
+                csHandledTasks
+                  .flatMap((item) => item.lessonIds ?? [])
+                  .filter(Boolean),
+              );
+              const operators = [
+                ...new Set(
+                  csHandledTasks
+                    .map((item) => item.completedBy?.trim())
+                    .filter((name): name is string => Boolean(name)),
+                ),
+              ];
+              leaveRecord.csResolvedAt = recordedAt;
+              leaveRecord.csResolvedBy = command.operator || "教务";
+              leaveRecord.csResolvedStudentCount =
+                handledStudentIds.size || csHandledTasks.length;
+              leaveRecord.csResolvedLessonCount =
+                handledLessonIds.size || leaveRecord.affectedLessonIds?.length || 0;
+              if (operators.length > 0) {
+                leaveRecord.csResolvedOperators = operators;
+              }
+            }
+          }
+        }
+      }
       event(
         "完成待办",
         `${task.title}${task.result ? `：${task.result}` : ""}`,
@@ -2544,11 +2606,13 @@ export function transition(
       if (isLessonInClassInChangeLockWindow({ date: command.date, time: command.time }, nowMs)) {
         throw new Error(`新上课时间距离当前不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（或已过时），请选择更晚的时间`);
       }
-      const before = `${l.date} ${l.time}`;
+      const prevDate = l.date;
+      const prevTime = l.time;
+      const before = `${prevDate} ${prevTime}`;
       if (l.kind === "固定课" && !l.fixedOrigin)
-        l.fixedOrigin = { date: l.date, time: l.time };
+        l.fixedOrigin = { date: prevDate, time: prevTime };
       if (command.responsibility === "老师")
-        l.teacherRescheduleDates = [...new Set([...(l.teacherRescheduleDates ?? []), l.date])];
+        l.teacherRescheduleDates = [...new Set([...(l.teacherRescheduleDates ?? []), prevDate])];
       l.date = command.date;
       l.time = command.time;
       l.teacherId = command.teacherId;
@@ -2556,6 +2620,9 @@ export function transition(
         l.confirmation = confirmation(command.confirmationNote);
       else delete l.confirmation;
       l.conflict = false;
+      if (l.leaveFlag && (command.date !== prevDate || command.time !== prevTime)) {
+        l.leaveFlag = false;
+      }
       l.sync = "已同步";
       l.note = `${before} 调至 ${command.date} ${command.time}，${command.reason}`;
       event("调课", l.note, l.studentId, l.teacherId, {

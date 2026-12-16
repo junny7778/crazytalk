@@ -7,7 +7,7 @@ export function FeedbackPage() {
   const { data, teacher, students, feedback, go, t } = useTeacherPortal();
 
   const positive = feedback.filter((item) => item.rating === "好评");
-  const improvement = feedback.filter((item) => item.rating !== "好评");
+  const improvement = feedback.filter((item) => item.rating === "差评");
 
   return (
     <SubpageShell title={t("feedbackTitle")} fallback="/me">
@@ -57,7 +57,11 @@ export function FeedbackPage() {
                   </div>
                   <span
                     className={`th5-tag ${
-                      item.rating === "好评" ? "good" : "warn"
+                      item.rating === "好评"
+                        ? "good"
+                        : item.rating === "差评"
+                          ? "warn"
+                          : "info"
                     }`}
                   >
                     {item.rating}

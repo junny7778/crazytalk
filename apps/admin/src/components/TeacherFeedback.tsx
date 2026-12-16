@@ -42,6 +42,7 @@ export default function TeacherFeedback({ teacherId }: { teacherId: string }) {
         >
           <option value="">全部评价</option>
           <option>好评</option>
+          <option>中评</option>
           <option>差评</option>
         </Select>
         <Select
@@ -83,7 +84,15 @@ export default function TeacherFeedback({ teacherId }: { teacherId: string }) {
                   {indexes.studentsById.get(f.studentId)?.name || "—"}
                 </td>
                 <td>
-                  <Badge tone={f.rating === "好评" ? "success" : "danger"}>
+                  <Badge
+                    tone={
+                      f.rating === "好评"
+                        ? "success"
+                        : f.rating === "差评"
+                          ? "danger"
+                          : "neutral"
+                    }
+                  >
                     {f.rating}
                   </Badge>
                 </td>

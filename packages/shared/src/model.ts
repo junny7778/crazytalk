@@ -548,7 +548,7 @@ export const feedbackDetailsInputSchema = z.object({
   stage: z.string(),
   grade: z.string(),
   categories: z.array(z.string()).max(8, "最多选择 8 个问题分类"),
-  rating: z.enum(["好评", "差评"]),
+  rating: z.enum(["好评", "中评", "差评"]),
   content: z.string(),
   screenshots: feedbackScreenshotsSchema,
 });
@@ -560,7 +560,7 @@ export const feedbackSchema = z.object({
   teacherId: z.string(),
   lessonId: z.string(),
   date: z.string(),
-  rating: z.enum(["好评", "差评"]),
+  rating: z.enum(["好评", "中评", "差评"]),
   category: z.string(),
   content: z.string(),
   status: z.enum(["待处理", "处理中", "等待判定", "已完成"]),
@@ -1063,6 +1063,11 @@ export const leaveSchema = z.object({
   cancelledByAccountId: z.string().optional(),
   cancelReason: z.string().optional(),
   cancelHistory: z.array(leaveCancelRecordSchema).optional(),
+  csResolvedAt: z.string().optional(),
+  csResolvedBy: z.string().optional(),
+  csResolvedStudentCount: z.number().int().nonnegative().optional(),
+  csResolvedLessonCount: z.number().int().nonnegative().optional(),
+  csResolvedOperators: z.array(z.string()).optional(),
 });
 export const payTermsSchema=z.object({
   teacherId:z.string(),month:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),so:z.string().min(1),mode:z.enum(["OP","NP"]), hourly:z.number().positive(),soHourly:z.number().nonnegative(), paidMinutes:z.number().positive(),

@@ -10,6 +10,7 @@ import {
   addDays,
   teacherName,
   adminCancellationAbsenceTag,
+  attendanceLabels,
   isAwaitingAttendanceReceipt,
   lessonConflictLabel,
   type Student,
@@ -499,7 +500,9 @@ export default function StudentCourses({
                               );
                             })()
                           ) : (
-                            isAwaitingAttendanceReceipt(lesson) ? "待回传" : lesson.attendance
+                            isAwaitingAttendanceReceipt(lesson)
+                              ? "待回传"
+                              : attendanceLabels(lesson).join("、") || lesson.attendance
                           )}
                         </td>
                         <td>{lessonCharge(lesson)}</td>

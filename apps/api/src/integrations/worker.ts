@@ -184,7 +184,7 @@ async function executeSingleJob(
               progress.classinStep === "lesson.create" &&
               ["failed", "superseded"].includes(item.status) &&
               typeof item.error === "string" &&
-              /^ClassIn (?:v2 code|errno) \d+$/.test(item.error)
+              /^ClassIn (?:v2 code|errno) \d+(?:: [\s\S]+)?$/.test(item.error)
             ) {
               return true;
             }

@@ -230,7 +230,7 @@ function SurveyForm({ token }: { token?: string }) {
             <span className="survey-check"><Check size={26} strokeWidth={3} /></span>
           </div>
           <h1 id="survey-received">已收到学员资料</h1>
-          <p>感谢填写！教务将根据学员的情况匹配合适的外教。</p>
+          <p>感谢填写！教务将根据学员的情况匹配合适的语言陪伴师。</p>
         </section>
       </main>
     );
@@ -239,8 +239,8 @@ function SurveyForm({ token }: { token?: string }) {
       <article className="survey-sheet">
         <img className="survey-cover" src="/survey-cover.webp" alt="" width="2848" height="1600" />
         <header className="survey-heading">
-          <h1>外教匹配信息收集问卷</h1>
-          <p>为了给学员匹配到合适的外教，请如实填写哦！</p>
+          <h1>语言陪伴师匹配信息收集问卷</h1>
+          <p>为了给学员匹配到合适的语言陪伴师，请如实填写哦！</p>
         </header>
         <form className="matching-survey-form" onSubmit={async event => {
           event.preventDefault();

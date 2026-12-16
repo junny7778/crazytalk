@@ -697,11 +697,16 @@
   }
 }
 
+.students-table :is(th, td) {
+  padding: 10px 12px;
+}
 .students-table th:last-child,
 .students-table td:last-child {
   position: sticky;
   right: 0;
   background: var(--ct-white);
+  border-left: 1px solid var(--ct-gray-200);
+  box-shadow: -6px 0 10px -6px var(--ct-feedback-shadow);
   z-index: 2;
 }
 .students-table th:last-child {
@@ -712,10 +717,32 @@
   position: sticky;
   left: 0;
   background: var(--ct-white);
+  border-right: 1px solid var(--ct-gray-200);
   z-index: 1;
 }
 .students-table th:nth-child(2) {
   background: var(--ct-gray-100);
+}
+.renewal-pool-table th:nth-child(2),
+.renewal-pool-table td:nth-child(2) {
+  position: static;
+  left: auto;
+  background: transparent;
+  border-right: 0;
+  z-index: auto;
+}
+.renewal-pool-table th:nth-child(2) {
+  background: var(--ct-gray-100);
+}
+.renewal-pool-table :is(th, td) {
+  padding: 10px 10px;
+}
+.renewal-pool-table .student-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  width: auto;
+  max-width: 184px;
 }
 
 .dashboard-hero {

@@ -216,7 +216,7 @@ describe("学生反馈表数字化专项", () => {
     ).toBe("已完成");
   });
 
-  it("默认聚焦 CS 发起与 ClassIn 1–2 星反馈、折叠 3–5 星归档记录，支持展开全部与详情手动结单", async () => {
+  it("D-08: 反馈列表默认展示全部 1–5 星与 CS 反馈、无折叠条且不显示「自动归档」标签，支持详情手动结单", async () => {
     const base = demoRepository.read();
     const lesson = base.lessons[0];
     const student = base.students.find((s) => s.id === lesson.studentId)!;
@@ -260,25 +260,32 @@ describe("学生反馈表数字化专项", () => {
         stage: "",
         grade: "四星",
         categories: [],
-        rating: "好评",
-        content: "ClassIn 四星自动归档评语",
+        rating: "中评",
+        content: "ClassIn 四星测试评语",
         screenshots: [],
       },
       entrySource: "classin",
       autoArchived: true,
       classInScore: 4,
-      classInComment: "ClassIn 四星自动归档评语",
+      classInComment: "ClassIn 四星测试评语",
     });
 
     mount();
     expect(screen.getByText("ClassIn 二星测试评语")).toBeTruthy();
-    expect(screen.queryByText("ClassIn 四星自动归档评语")).toBeNull();
-    expect(screen.getByText(/已折叠 1 条 ClassIn 3–5 星自动归档评价/)).toBeTruthy();
+    expect(screen.getByText("ClassIn 四星测试评语")).toBeTruthy();
+    expect(screen.queryByText(/已折叠/)).toBeNull();
+    expect(screen.queryByText("自动归档")).toBeNull();
 
-    await testAct(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "查看全部 1–5 星" }));
-    });
-    expect(screen.getByText("ClassIn 四星自动归档评语")).toBeTruthy();
+    // 点进 4 星反馈详情，确认无「自动归档」和「3–5星自动归档」文字标签
+    const midStarId = demoRepository
+      .read()
+      .feedback.find((f) => f.content === "ClassIn 四星测试评语")!.id;
+    cleanup();
+    mount(`/feedback/${midStarId}`);
+    expect(screen.getByText("ClassIn 四星测试评语")).toBeTruthy();
+    expect(screen.getByText("中评")).toBeTruthy();
+    expect(screen.queryByText("自动归档")).toBeNull();
+    expect(screen.queryByText("3–5星自动归档")).toBeNull();
 
     // 点进 2 星反馈详情，点击「确认结单」
     const lowStarId = demoRepository
@@ -363,6 +370,8 @@ describe("学生反馈表数字化专项", () => {
     expect(screen.getByRole("region", { name: "学员课后评价与反馈" })).toBeTruthy();
     expect(screen.getByText("课堂氛围非常好")).toBeTruthy();
     expect(screen.getByText(/★★★★★ 五星/)).toBeTruthy();
+    expect(screen.getByText("已完成")).toBeTruthy();
+    expect(screen.queryByText("自动归档")).toBeNull();
     expect(screen.getByRole("link", { name: "查看处理 →" })).toBeTruthy();
 
     cleanup();

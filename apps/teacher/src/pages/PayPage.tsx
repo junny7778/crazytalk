@@ -7,6 +7,7 @@ import {
 import {
   canEditReportInPayPeriod,
   DEMO_TODAY,
+  formatBeijingDateTime,
   hasPostClassPhoto,
   lessonPayPeriod,
   requiresPostClassPhoto,
@@ -26,6 +27,20 @@ function formatPayNumber(v: number) {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   });
+}
+
+function formatEntryDateKey(rawDate: string): string {
+  const trimmed = rawDate.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  return formatBeijingDateTime(trimmed).slice(0, 10) || trimmed;
+}
+
+function formatEntryShortDate(rawDate: string): string {
+  const ymd = formatEntryDateKey(rawDate);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+    return ymd.slice(5).replace("-", "/");
+  }
+  return rawDate.trim().slice(5).replace("-", "/");
 }
 
 function formatHeroAmount(v: number) {
@@ -419,7 +434,7 @@ export function PayPage() {
   };
 
   const findEntryContext = (entry: PayEntry) => {
-    const dateShort = entry.date.slice(5).replace("-", "/");
+    const dateShort = formatEntryShortDate(entry.date);
     const lesson = findEntryLesson(entry);
     let timeText = "";
     let studentName = "";
@@ -438,8 +453,9 @@ export function PayPage() {
       entry.key.startsWith("complaint:")
     ) {
       const fb = feedbackById.get(entry.source);
-      if (fb) {
-        studentName = studentDisplayName(studentById.get(fb.studentId), language);
+      const targetStudentId = fb?.studentId || entry.studentId;
+      if (targetStudentId) {
+        studentName = studentDisplayName(studentById.get(targetStudentId), language);
       }
     } else if (entry.key.startsWith("renewal:")) {
       const credit = data.credits.find(
@@ -461,7 +477,9 @@ export function PayPage() {
     return rows
       .slice()
       .sort((a, b) => {
-        const byDate = a.date.localeCompare(b.date);
+        const byDate = formatEntryDateKey(a.date).localeCompare(
+          formatEntryDateKey(b.date),
+        );
         if (byDate !== 0) return byDate;
         const ctxA = findEntryContext(a).timeSort;
         const ctxB = findEntryContext(b).timeSort;

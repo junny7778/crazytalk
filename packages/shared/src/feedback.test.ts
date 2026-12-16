@@ -406,11 +406,12 @@ describe("学生反馈原表数据数字化", () => {
     ).toThrow("直接扣款");
   });
 
-  it("ClassIn 自动归档 3–5 星不触发薪资好评奖、不进待办铃铛且对老师端不可见；编辑升级差评后恢复活跃处理", () => {
+  it("R-01: ClassIn 3–4 星为中评不发奖，5 星自动发 +50 好评奖（同学员单半月限1次，无老师上限），3–5 星均不进待办铃铛；升级差评后恢复活跃处理", () => {
     const base = createSeed();
     base.feedback = [];
     const t1 = base.teachers.find((t) => t.id === "t1")!;
     const s1 = base.students[0];
+    const s2 = base.students[1];
     base.accounts.push({
       id: "acc-t1-isolation",
       name: t1.name,
@@ -421,7 +422,108 @@ describe("学生反馈原表数据数字化", () => {
       enabled: true,
     });
 
+    // 1. ClassIn 3 星 & 4 星（中评）-> 不触发好评奖、不进待办和通知、对老师反馈页不可见
     let data = transition(base, {
+      type: "feedback.create",
+      feedback: {
+        studentId: s1.id,
+        teacherId: t1.id,
+        lessonId: "",
+        date: "2026-10-14",
+        owner: s1.owner,
+        source: s1.project,
+        teacherName: t1.name,
+        so: t1.so,
+        stage: "",
+        grade: "三星",
+        categories: [],
+        rating: "中评",
+        content: "ClassIn 3 星评价",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: true,
+      classInScore: 3,
+      classInComment: "",
+    }).data;
+    const midThree = newest(data);
+    data = transition(data, {
+      type: "feedback.create",
+      feedback: {
+        studentId: s1.id,
+        teacherId: t1.id,
+        lessonId: "",
+        date: "2026-10-14",
+        owner: s1.owner,
+        source: s1.project,
+        teacherName: t1.name,
+        so: t1.so,
+        stage: "",
+        grade: "四星",
+        categories: [],
+        rating: "中评",
+        content: "ClassIn 4 星评价",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: true,
+      classInScore: 4,
+      classInComment: "",
+    }).data;
+    const midFour = newest(data);
+    expect(midThree.autoArchived).toBe(true);
+    expect(midThree.status).toBe("已完成");
+    expect(
+      halfMonthStatement(data, t1, "2026-10-1").rows.some(
+        (r) => r.key === `praise:${midThree.id}` || r.key === `praise:${midFour.id}`,
+      ),
+    ).toBe(false);
+    expect(
+      buildAdminTodos(data, { roleId: "admin", accountId: "u1", can: () => true }).some(
+        (t) => t.feedbackId === midThree.id || t.feedbackId === midFour.id,
+      ),
+    ).toBe(false);
+    expect(
+      buildAdminNotifications(data, { roleId: "admin", accountId: "u1", can: () => true }).some(
+        (n) => n.id === `feedback:${midThree.id}` || n.id === `feedback:${midFour.id}`,
+      ),
+    ).toBe(false);
+    expect(
+      scopeState(data, {
+        accountId: "acc-t1-isolation",
+        roleId: "teacher",
+        teacherId: t1.id,
+        name: t1.name,
+      }).feedback.some((f) => f.id === midThree.id || f.id === midFour.id),
+    ).toBe(false);
+
+    // 2. ClassIn 5 星自动发放 +50 好评奖；同学员同半月第二条 5 星不重复发奖；多学员 5 星各自发奖（无总上限）
+    data = transition(data, {
+      type: "feedback.create",
+      feedback: {
+        studentId: s1.id,
+        teacherId: t1.id,
+        lessonId: "",
+        date: "2026-10-14",
+        owner: s1.owner,
+        source: s1.project,
+        teacherName: t1.name,
+        so: t1.so,
+        stage: "",
+        grade: "五星",
+        categories: [],
+        rating: "好评",
+        content: "ClassIn 5 星评价 A",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: true,
+      classInScore: 5,
+      classInComment: "很好",
+    }).data;
+    const fiveStarS1First = newest(data);
+
+    data = transition(data, {
       type: "feedback.create",
       feedback: {
         studentId: s1.id,
@@ -433,60 +535,80 @@ describe("学生反馈原表数据数字化", () => {
         teacherName: t1.name,
         so: t1.so,
         stage: "",
-        grade: "三星",
+        grade: "五星",
         categories: [],
         rating: "好评",
-        content: "ClassIn 3 星评价",
+        content: "ClassIn 5 星评价 A-2",
         screenshots: [],
       },
       entrySource: "classin",
       autoArchived: true,
-      classInScore: 3,
-      classInComment: "",
+      classInScore: 5,
+      classInComment: "依然很好",
     }).data;
+    const fiveStarS1Second = newest(data);
 
-    const archived = newest(data);
-    expect(archived.autoArchived).toBe(true);
-    expect(archived.status).toBe("已完成");
-    expect(archived.tmResult).toBe("");
+    data = transition(data, {
+      type: "feedback.create",
+      feedback: {
+        studentId: s2.id,
+        teacherId: t1.id,
+        lessonId: "",
+        date: "2026-10-15",
+        owner: s2.owner,
+        source: s2.project,
+        teacherName: t1.name,
+        so: t1.so,
+        stage: "",
+        grade: "五星",
+        categories: [],
+        rating: "好评",
+        content: "ClassIn 5 星评价 B",
+        screenshots: [],
+      },
+      entrySource: "classin",
+      autoArchived: true,
+      classInScore: 5,
+      classInComment: "B 同学好评",
+    }).data;
+    const fiveStarS2 = newest(data);
 
-    // 不触发薪资好评奖
-    const statement = halfMonthStatement(data, t1, "2026-10-1");
-    expect(statement.rows.some((r) => r.key === `praise:${archived.id}`)).toBe(false);
-
-    // 不进待办和通知
+    // 5 星仍不进待办和通知
     expect(
       buildAdminTodos(data, { roleId: "admin", accountId: "u1", can: () => true }).some(
-        (t) => t.feedbackId === archived.id,
+        (t) => t.feedbackId === fiveStarS1First.id || t.feedbackId === fiveStarS2.id,
       ),
     ).toBe(false);
     expect(
       buildAdminNotifications(data, { roleId: "admin", accountId: "u1", can: () => true }).some(
-        (n) => n.id === `feedback:${archived.id}`,
+        (n) => n.id === `feedback:${fiveStarS1First.id}` || n.id === `feedback:${fiveStarS2.id}`,
       ),
     ).toBe(false);
 
-    // 对老师端不可见
-    expect(
-      scopeState(data, {
-        accountId: "acc-t1-isolation",
-        roleId: "teacher",
-        teacherId: t1.id,
-        name: t1.name,
-      }).feedback.some((f) => f.id === archived.id),
-    ).toBe(false);
+    const praiseRows = halfMonthStatement(data, t1, "2026-10-1").rows.filter((r) =>
+      r.key.startsWith("praise:"),
+    );
+    expect(praiseRows).toHaveLength(2);
+    expect(praiseRows.map((r) => r.source)).toEqual(
+      expect.arrayContaining([fiveStarS1First.id, fiveStarS2.id]),
+    );
+    expect(praiseRows.map((r) => r.studentId)).toEqual(
+      expect.arrayContaining([s1.id, s2.id]),
+    );
+    expect(praiseRows.every((r) => r.teacher === 50)).toBe(true);
+    expect(praiseRows.some((r) => r.source === fiveStarS1Second.id)).toBe(false);
 
-    // 人工编辑升级为差评后恢复活跃处理与待办
+    // 3. 人工编辑将 3 星记录升级为差评后恢复活跃处理与待办
     data = transition(data, {
       type: "feedback.edit",
-      id: archived.id,
+      id: midThree.id,
       feedback: {
-        ...archived,
+        ...midThree,
         rating: "差评",
         content: "家长随后微信补充反馈体验欠佳",
       },
     }).data;
-    const upgraded = newest(data);
+    const upgraded = data.feedback.find((f) => f.id === midThree.id)!;
     expect(upgraded.autoArchived).toBe(false);
     expect(upgraded.status).toBe("待处理");
     expect(

@@ -108,7 +108,7 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   const identity = await loginResponse.json();
   const customerHeaders = { ...headers, cookie: loginResponse.headers.get("set-cookie")!.split(";")[0], "x-csrf-token": identity.csrfToken };
   const feedback = (await read()).feedback[0];
-  for (const [type, expectedStatus] of [["feedback.customer", 201], ["feedback.tm", 400]]) {
+  for (const [type, expectedStatus] of [["feedback.customer", 201], ["feedback.tm", 403]]) {
     const response = await fetch(origin + "/api/commands", { method: "POST", headers: customerHeaders, body: JSON.stringify({ requestId: randomUUID(), command: { type, id: feedback.id, progress: "待TM判定", result: "处理成功", note: "跨权限专项", jointVerdict: "二星", date: "2026-11-18" } }) });
     assert.equal(response.status, expectedStatus, await response.text());
   }
@@ -136,7 +136,7 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   const own: DemoState = await read(teacherHeaders);
   const ownTeacher = own.teachers[0];
   const savedAvailability = await fetch(origin + "/api/commands", { method: "POST", headers: teacherHeaders, body: JSON.stringify({ requestId: randomUUID(), command: { type: "teacher.save", teacher: { ...ownTeacher, availabilityNote: "老师自助提交专项" } } }) });
-  assert.equal(savedAvailability.status, 400);
+  assert.equal(savedAvailability.status, 403);
   assert.ok((await savedAvailability.text()).includes("可上课时间由教务维护"));
   assert.ok(own.payroll.every(p => p.teacherId === ownTeacher.id && p.status !== "待确认"));
   assert.ok((own.settlements ?? []).every(p => p.teacherId === ownTeacher.id));

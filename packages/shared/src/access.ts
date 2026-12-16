@@ -26,6 +26,14 @@ export type BusinessIdentity = {
   name: string;
 };
 
+export class CommandAccessError extends Error {
+  readonly statusCode = 403;
+  constructor(message: string) {
+    super(message);
+    this.name = "CommandAccessError";
+  }
+}
+
 export function canBusiness(
   state: DemoState,
   identity: BusinessIdentity,
@@ -122,13 +130,13 @@ export function assertCommandAccess(
     (item) => item.id === identity.accountId && item.enabled,
   );
   if (!account || account.roleId !== identity.roleId)
-    throw new Error("账号已停用或权限已变化");
+    throw new CommandAccessError("账号已停用或权限已变化");
   if (
     identity.roleId === "teacher" &&
     (!identity.teacherId ||
       !state.teachers.some((item) => item.id === identity.teacherId))
   )
-    throw new Error("老师登录账号尚未关联档案");
+    throw new CommandAccessError("老师登录账号尚未关联档案");
   const can = (permission: string) => canBusiness(state, identity, permission);
   if (command.type === "role.save") {
     const known = new Set(permissionGroups.flatMap((group) => group.keys));
@@ -146,30 +154,30 @@ export function assertCommandAccess(
           command.report.teacherId !== identity.teacherId ||
           command.report.studentId !== lesson.studentId
         )
-          throw new Error("只能为本人课程提交报告");
+          throw new CommandAccessError("只能为本人课程提交报告");
         return;
       }
       case "checkin.submit":
         if (command.teacherId !== identity.teacherId)
-          throw new Error("只能提交本人上班打卡");
+          throw new CommandAccessError("只能提交本人上班打卡");
         return;
       case "teacherMessage.read": {
         const msg = state.teacherMessages?.find((item) => item.id === command.id);
         if (!msg || msg.teacherId !== identity.teacherId)
-          throw new Error("只能标记本人消息为已读");
+          throw new CommandAccessError("只能标记本人消息为已读");
         return;
       }
       case "teacherMessage.readAll":
         if (command.teacherId !== identity.teacherId)
-          throw new Error("只能操作本人收件箱");
+          throw new CommandAccessError("只能操作本人收件箱");
         return;
       case "training.attempt.submit":
         if (command.teacherId !== identity.teacherId)
-          throw new Error("只能提交本人培训测验");
+          throw new CommandAccessError("只能提交本人培训测验");
         return;
       case "studentFeedback.save": {
         if (command.feedback.teacherId !== identity.teacherId)
-          throw new Error("只能以本人身份提交学员反馈");
+          throw new CommandAccessError("只能以本人身份提交学员反馈");
         const s = state.students.find((item) => item.id === command.feedback.studentId);
         const teachesStudent =
           s?.teacherId === identity.teacherId ||
@@ -179,18 +187,18 @@ export function assertCommandAccess(
               l.studentId === command.feedback.studentId,
           );
         if (!s || !teachesStudent)
-          throw new Error("只能为本人名下或授课学员提交反馈");
+          throw new CommandAccessError("只能为本人名下或授课学员提交反馈");
         return;
       }
       case "leave.request": {
         if (command.leave.teacherId !== identity.teacherId) {
-          throw new Error("只能为本人提交请假或取消课申请");
+          throw new CommandAccessError("只能为本人提交请假或取消课申请");
         }
         const selfTeacher = state.teachers.find(
           (item) => item.id === identity.teacherId,
         );
         if (!selfTeacher || selfTeacher.status === "已离职") {
-          throw new Error("当前老师账号不可提交请假申请");
+          throw new CommandAccessError("当前老师账号不可提交请假申请");
         }
         if ((command.leave.mode ?? "time_range") === "lessons") {
           const ids = command.leave.lessonIds ?? [];
@@ -202,7 +210,7 @@ export function assertCommandAccess(
             return !target || target.teacherId !== identity.teacherId;
           });
           if (invalidLesson) {
-            throw new Error("只能选择本人名下的课程");
+            throw new CommandAccessError("只能选择本人名下的课程");
           }
         }
         return;
@@ -210,20 +218,20 @@ export function assertCommandAccess(
       case "leave.withdraw": {
         const targetLeave = state.leaves.find((item) => item.id === command.id);
         if (!targetLeave || targetLeave.teacherId !== identity.teacherId) {
-          throw new Error("只能撤回本人的请假申请");
+          throw new CommandAccessError("只能撤回本人的请假申请");
         }
         return;
       }
       case "teacher.save":
-        throw new Error("可上课时间由教务维护，如需修改请联系 TM");
+        throw new CommandAccessError("可上课时间由教务维护，如需修改请联系 TM");
       case "language.set":
         return;
       default:
-        throw new Error("老师账号没有执行此操作的权限");
+        throw new CommandAccessError("老师账号没有执行此操作的权限");
     }
   }
   if (command.type.startsWith("halfPay.") && (!can("payroll.view") || !can("field.pay_amount")))
-    throw new Error("没有操作薪资金额的权限");
+    throw new CommandAccessError("没有操作薪资金额的权限");
   if (command.type === "survey.submit")
     throw new Error("请通过专属问卷链接提交");
   if (
@@ -240,7 +248,7 @@ export function assertCommandAccess(
       identity.roleId === "tm" ||
       isOpsRole(identity.roleId) ||
       record.alertRecipientIds.includes(account.id);
-    if (!allowed) throw new Error("你没有处理这条未打卡提醒的权限");
+    if (!allowed) throw new CommandAccessError("你没有处理这条未打卡提醒的权限");
     return;
   }
   if (command.type === "lesson.attendanceFollowUp.resolve") {
@@ -252,13 +260,13 @@ export function assertCommandAccess(
         identity.roleId === "admin" ||
         identity.roleId === "tm" ||
         (Boolean(student) && isOpsRole(identity.roleId));
-      if (!allowed) throw new Error("仅 TM、CS 或管理员可处理老师未到堂提醒");
+      if (!allowed) throw new CommandAccessError("仅 TM、CS 或管理员可处理老师未到堂提醒");
     } else {
       const student = state.students.find((item) => item.id === lesson.studentId);
       const allowed =
         identity.roleId === "admin" ||
         (Boolean(student) && isOpsRole(identity.roleId));
-      if (!allowed) throw new Error("你没有处理该学员未到堂提醒的权限");
+      if (!allowed) throw new CommandAccessError("你没有处理该学员未到堂提醒的权限");
     }
     return;
   }
@@ -271,7 +279,7 @@ export function assertCommandAccess(
       identity.roleId === "admin" ||
       (Boolean(student) && isOpsRole(identity.roleId)) ||
       (includesTeacher && identity.roleId === "tm");
-    if (!allowed) throw new Error("你没有处理这条课中网络异常提醒的权限");
+    if (!allowed) throw new CommandAccessError("你没有处理这条课中网络异常提醒的权限");
     return;
   }
   let permission = commandPermissions[command.type];
@@ -302,7 +310,7 @@ export function assertCommandAccess(
     const targetStudent = state.students.find((item) => item.id === command.studentId);
     if (!targetStudent) throw new Error("找不到这位学员");
     if (!canNotifyOffboardStudent(state, account, targetStudent)) {
-      throw new Error("只有负责教务、教务组长或管理员可勾选老师离职通知");
+      throw new CommandAccessError("只有负责教务、教务组长或管理员可勾选老师离职通知");
     }
     return;
   }
@@ -310,7 +318,7 @@ export function assertCommandAccess(
     command.type !== "language.set" &&
     (!permission || !can(permission))
   )
-    throw new Error("你没有执行这个操作的权限");
+    throw new CommandAccessError("你没有执行这个操作的权限");
   if (
     (command.type === "feedback.measures" ||
       command.type === "feedback.verdict") &&
@@ -321,26 +329,26 @@ export function assertCommandAccess(
         ? !can("teacher_action.deduct")
         : !can("teacher_action.create") && !can("teacher_action.deduct")
     )
-      throw new Error("你没有执行此扣款操作的权限");
+      throw new CommandAccessError("你没有执行此扣款操作的权限");
   }
   if (
     command.type === "credit.add" &&
     ["补偿", "赠送"].includes(command.kind) &&
     !can("credit.compensate")
   )
-    throw new Error("你没有补偿或赠送课时的权限");
+    throw new CommandAccessError("你没有补偿或赠送课时的权限");
   if (
     command.type === "order.join" &&
     command.bindAccountId &&
     !can("classin_account.link")
   )
-    throw new Error("你没有关联 ClassIn 账号的权限");
+    throw new CommandAccessError("你没有关联 ClassIn 账号的权限");
   const inScope = (student: Student) =>
     studentInScope(state, student, account.scope, account);
   const checkStudent = (studentId: string | undefined) => {
     const student = state.students.find((item) => item.id === studentId);
     if (!student || !inScope(student))
-      throw new Error("学员不在当前数据范围内");
+      throw new CommandAccessError("学员不在当前数据范围内");
   };
   if ("studentId" in command) checkStudent(command.studentId);
   if ("id" in command && command.type.startsWith("student."))
@@ -380,12 +388,12 @@ export function assertCommandAccess(
         );
         if (command.waiverMode === "leader_override") {
           if (!can("lesson.waive_extra"))
-            throw new Error("二次及以上免扣课时仅教务组长或管理员可特批");
+            throw new CommandAccessError("二次及以上免扣课时仅教务组长或管理员可特批");
         } else if (entitlement.remaining <= 0) {
           if (command.waiverMode === "entitlement")
             throw new Error("当前学员没有可用的新购免扣权益");
           if (!can("lesson.waive_extra"))
-            throw new Error(
+            throw new CommandAccessError(
               "当前学员新购免扣权益已用完，二次及以上免扣需教务组长特批",
             );
         }
@@ -448,7 +456,7 @@ export function assertCommandAccess(
     const successor = state.accounts.find(a => a.id === command.handoverTo);
     for (const student of state.students.filter(s => s.ownerAccountId === command.account.id)) {
       checkStudent(student.id);
-      if (successor && !inScope({...student,ownerAccountId:successor.id,owner:successor.name})) throw new Error("接手教务超出当前数据范围");
+      if (successor && !inScope({...student,ownerAccountId:successor.id,owner:successor.name})) throw new CommandAccessError("接手教务超出当前数据范围");
     }
   }
   if (command.type === "credit.add" || command.type === "credit.deduct") {
@@ -474,7 +482,7 @@ export function assertCommandAccess(
   }, existing?: Student) => {
     const ownerAccountId = existing && profile.owner !== existing.owner && profile.ownerAccountId === existing.ownerAccountId ? undefined : profile.ownerAccountId;
     if (!studentInScope(state, {...profile,ownerAccountId}, account.scope, account))
-      throw new Error("资料归属超出当前数据范围");
+      throw new CommandAccessError("资料归属超出当前数据范围");
   };
   if (command.type === "student.create") checkProfile(command.student);
   if (command.type === "student.profile") checkProfile(command.profile,state.students.find(s=>s.id===command.id));
@@ -501,7 +509,7 @@ export function assertCommandAccess(
       command.teacher.rate !== original.rate &&
       !(!can("field.pay_amount") && command.teacher.rate === 0)
     )
-      throw new Error("你没有修改老师单价的权限");
+      throw new CommandAccessError("你没有修改老师单价的权限");
   }
   if (!can("field.student_phone")) {
     const changedPhone =
@@ -517,7 +525,7 @@ export function assertCommandAccess(
       changedPhone !==
         state.students.find((item) => item.id === command.id)?.phone
     )
-      throw new Error("你没有修改学员手机号的权限");
+      throw new CommandAccessError("你没有修改学员手机号的权限");
     const changedEmail =
       command.type === "student.details.update"
         ? command.patch.email
@@ -529,7 +537,7 @@ export function assertCommandAccess(
       "id" in command &&
       changedEmail !== state.students.find((item) => item.id === command.id)?.email
     )
-      throw new Error("你没有修改学员邮箱的权限");
+      throw new CommandAccessError("你没有修改学员邮箱的权限");
   }
   if (command.type === "teacher.save" && !can("availability.edit")) {
     const existing = state.teachers.find(
@@ -549,7 +557,7 @@ export function assertCommandAccess(
           JSON.stringify(selected(command.teacher))
         : command.teacher.availability.length > 0
     )
-      throw new Error("你没有修改老师可用时间的权限");
+      throw new CommandAccessError("你没有修改老师可用时间的权限");
   }
   const role = state.roles.find((item) => item.id === account.roleId);
   const resolveCommandTeacherId = (): string | undefined => {
@@ -578,7 +586,7 @@ export function assertCommandAccess(
   if (isSoaScope(account, role)) {
     const targetSo = (account.so ?? "").trim();
     if (command.type === "halfPay.officeRate" && command.so !== targetSo)
-      throw new Error("只能操作所属 SO 的单价");
+      throw new CommandAccessError("只能操作所属 SO 的单价");
     const targetTeacherId = resolveCommandTeacherId();
     if (
       targetTeacherId &&
@@ -586,9 +594,9 @@ export function assertCommandAccess(
         state.teachers.find((item) => item.id === targetTeacherId)?.so !==
           targetSo)
     )
-      throw new Error("只能操作所属 SO 的老师");
+      throw new CommandAccessError("只能操作所属 SO 的老师");
     if (command.type === "teacher.save" && command.teacher.so !== targetSo)
-      throw new Error("只能保存所属 SO 的老师");
+      throw new CommandAccessError("只能保存所属 SO 的老师");
     if (command.type === "lesson.resolve") {
       for (const id of command.ids) {
         const lesson = state.lessons.find((item) => item.id === id);
@@ -597,7 +605,7 @@ export function assertCommandAccess(
           state.teachers.find((item) => item.id === lesson?.teacherId)?.so !==
             targetSo
         )
-          throw new Error("只能操作所属 SO 的老师");
+          throw new CommandAccessError("只能操作所属 SO 的老师");
       }
     }
   } else if (isChannelScope(account, role)) {
@@ -616,7 +624,7 @@ export function assertCommandAccess(
       const targetTeacherId = resolveCommandTeacherId();
       const vis = resolveAccountVisibility(state, account);
       if (targetTeacherId && !vis.teacherIds.has(targetTeacherId))
-        throw new Error("老师不在当前渠道数据范围内");
+        throw new CommandAccessError("老师不在当前渠道数据范围内");
     }
   } else if (
     identity.roleId !== "admin" &&
@@ -645,13 +653,13 @@ export function assertCommandAccess(
         existingTeacher &&
         (!account.team || existingTeacher.team !== account.team)
       )
-        throw new Error("只能操作同队老师");
+        throw new CommandAccessError("只能操作同队老师");
       if (
         command.type === "teacher.save" &&
         account.team &&
         command.teacher.team !== account.team
       )
-        throw new Error("只能保存同队老师");
+        throw new CommandAccessError("只能保存同队老师");
     }
   }
 }
@@ -743,13 +751,13 @@ export function scopeState(
     (item) => item.id === identity.accountId && item.enabled,
   );
   if (!account || account.roleId !== identity.roleId)
-    throw new Error("账号已停用或权限已变化");
+    throw new CommandAccessError("账号已停用或权限已变化");
   if (
     identity.roleId === "teacher" &&
     (!identity.teacherId ||
       !state.teachers.some((item) => item.id === identity.teacherId))
   )
-    throw new Error("老师登录账号尚未关联档案");
+    throw new CommandAccessError("老师登录账号尚未关联档案");
   const can = (permission: string) => canBusiness(state, identity, permission);
   const teacherId = identity.teacherId;
   const vis = resolveAccountVisibility(state, account, teacherId);

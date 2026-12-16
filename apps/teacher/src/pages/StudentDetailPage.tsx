@@ -407,7 +407,11 @@ export function StudentDetailPage() {
               <div className="th5-spread">
                 <span
                   className={`th5-tag ${
-                    fb.rating === "好评" ? "good" : "warn"
+                    fb.rating === "好评"
+                      ? "good"
+                      : fb.rating === "差评"
+                        ? "warn"
+                        : "info"
                   }`}
                 >
                   {fb.rating}

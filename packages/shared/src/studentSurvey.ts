@@ -121,7 +121,7 @@ export const matchingSurveyQuestions: readonly Question[] = [
   {key: "interests", title: "学员兴趣爱好？", hint: "老师围绕孩子喜欢话题破冰", options: interests},
   {key: "membership", title: "学员加入体系多久了？", options: membership, required: true},
   {key: "listening", title: "学员坚持听力输入总时长", options: listening, required: true},
-  {key: "experience", title: "是否有接触过外教？", options: experience},
+  {key: "experience", title: "是否有接触过语言陪伴师？", options: experience},
   {key: "times", title: "预选上课时段", options: times},
   {key: "needs", title: "其他备注项", hint: "若有其他需要特别注意的点，上面没有询问到的，可以描述一下"},
 ];

@@ -693,4 +693,37 @@ describe("学员课程列表、日历与详情", () => {
     expect(items[1].querySelector(".sc-change-tag")?.textContent).toBe("时间调整");
     expect(items[1].querySelector(".sc-change-time")?.textContent).toBe("2026-10-28 10:15");
   });
+
+  it("D-02: 学员详情课表出勤列优先展示 attendanceLabels，teacherAttendance=迟到时不误显为正常", () => {
+    const state = demoRepository.read();
+    const studentId = state.students[0].id;
+    const base = state.lessons[0];
+    state.lessons = [
+      {
+        ...base,
+        id: "sc-late-sync",
+        studentId,
+        teacherId: "t1",
+        date: "2026-10-29",
+        time: "19:30",
+        duration: 25,
+        material: "Wonders G1",
+        kind: "临时课",
+        status: "已完成",
+        attendance: "正常",
+        teacherAttendance: ["迟到"],
+        studentAttendance: ["正常"],
+        teacherIn: "19:36",
+        teacherOut: "19:55",
+        studentIn: "19:29",
+        studentOut: "19:55",
+        deducted: true,
+        confirmedUnits: 1,
+      },
+    ];
+    mount();
+    const row = course("2026-10-29").closest("tr")!;
+    expect(within(row).getByText("老师迟到")).toBeTruthy();
+    expect(within(row).queryByText("正常")).toBeNull();
+  });
 });

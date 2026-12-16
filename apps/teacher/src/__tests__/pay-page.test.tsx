@@ -25,6 +25,7 @@ function mountPay(initialEntry = "/me/pay") {
 beforeEach(() => {
   localStorage.clear();
   configureDemoClock();
+  demoRepository.reset();
   demoRepository.initializeDemoSamples();
   demoRepository.execute({ type: "language.set", language: "zh" });
   window.scrollTo = vi.fn();
@@ -189,5 +190,80 @@ describe("Teacher PayPage", () => {
     expect(view.container.textContent).toContain("已批请假时段扣回 · 2 课时 × 180");
     expect(view.container.textContent).not.toContain("SO");
     expect(view.container.textContent).not.toContain("₱60");
+  });
+
+  it("D-06: 人工调整条目的 UTC ISO 时间按北京时间格式化为 MM/DD 且正确排序", () => {
+    const state = structuredClone(demoRepository.read());
+    const t1 = state.teachers.find((t) => t.id === "t1") ?? state.teachers[0]!;
+    const sample = state.halfMonthPayroll!.find((r) => r.teacherId === t1.id)!;
+    sample.snapshot = {
+      ...sample.snapshot!,
+      rows: [
+        ...sample.snapshot!.rows,
+        {
+          key: "adjustment:utc-iso-1",
+          date: "2026-10-14T16:40:09.879Z",
+          category: "人工调整",
+          title: "人工加款",
+          detail: "跨零点时区补贴",
+          source: "1",
+          teacher: 20,
+          office: 0,
+        },
+      ],
+    };
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    const view = mountPay("/me/pay");
+    const items = Array.from(view.container.querySelectorAll(".th5-pay-item"));
+    const adjustItem = items.find((node) =>
+      node.textContent?.includes("跨零点时区补贴"),
+    );
+    expect(adjustItem).toBeTruthy();
+    expect(adjustItem!.textContent).toContain("10/15");
+    expect(adjustItem!.textContent).not.toContain("T16:40");
+    expect(adjustItem!.textContent).not.toContain("Z");
+  });
+
+  it("R-01: ClassIn 五星自动好评奖即使未返回对应反馈记录，仍通过 entry.studentId 正常显示学员名", () => {
+    const state = structuredClone(demoRepository.read());
+    const t1 = state.teachers.find((t) => t.id === "t1") ?? state.teachers[0]!;
+    const student = state.students.find(
+      (s) =>
+        s.teacherId === t1.id ||
+        state.lessons.some((l) => l.teacherId === t1.id && l.studentId === s.id),
+    )!;
+    state.feedback = [];
+    const sample = state.halfMonthPayroll!.find((r) => r.teacherId === t1.id)!;
+    sample.snapshot = {
+      ...sample.snapshot!,
+      rows: [
+        {
+          key: "praise:FB-auto-5star",
+          date: "2026-10-15",
+          category: "奖金",
+          title: "好评奖",
+          detail: "本期该学员首条 ClassIn 五星好评",
+          source: "FB-auto-5star",
+          studentId: student.id,
+          teacher: 50,
+          office: 0,
+          quantity: 1,
+          quantityUnit: "次",
+          teacherUnitPrice: 50,
+        },
+      ],
+    };
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    const view = mountPay("/me/pay");
+    const items = Array.from(view.container.querySelectorAll(".th5-pay-item"));
+    const fiveStarItem = items.find((node) =>
+      node.textContent?.includes("好评奖") && node.textContent?.includes("+50"),
+    );
+    expect(fiveStarItem).toBeTruthy();
+    expect(fiveStarItem!.textContent).toContain(student.chineseName || student.name);
   });
 });

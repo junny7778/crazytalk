@@ -348,9 +348,9 @@ export default function StudentProfileEditor({
                 onChange={(value) => patch({ listeningHours: value })}
               />
             </Field>
-            <Field label="外教上课经验">
+            <Field label="语言陪伴师上课经验">
               <Choice
-                label="外教上课经验"
+                label="语言陪伴师上课经验"
                 options={matchingSurveyOptions.experience}
                 value={draft.foreignTeacherExperience === "无" ? "没有" : draft.foreignTeacherExperience}
                 onChange={(experience) => patch({ foreignTeacherExperience: experience === "没有" ? "无" : experience })}

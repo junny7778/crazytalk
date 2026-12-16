@@ -445,11 +445,12 @@ export default function FeedbackEditor({
                 <Select
                   value={draft.rating}
                   onValueChange={(value) => {
-                    if (value === "好评" || value === "差评")
+                    if (value === "好评" || value === "中评" || value === "差评")
                       patch({ rating: value });
                   }}
                 >
                   <option>差评</option>
+                  <option>中评</option>
                   <option>好评</option>
                 </Select>
               </Field>

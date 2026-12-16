@@ -937,14 +937,6 @@ export default function Feedback() {
   const gradesParam = params.get("grades");
   const legacyGradeParam = params.get("grade") || "";
   const entryParam = params.get("entry") || "";
-  const isExplicitGradeScope =
-    gradesParam !== null ||
-    Boolean(legacyGradeParam) ||
-    Boolean(entryParam) ||
-    params.has("from") ||
-    params.get("rating") === "好评" ||
-    view === "已完成";
-  const isDefaultFocus = !isExplicitGradeScope;
   const selectedGrades =
     gradesParam && gradesParam !== "all"
       ? gradesParam.split(",").filter(Boolean)
@@ -952,13 +944,7 @@ export default function Feedback() {
         ? [legacyGradeParam]
         : [];
   const gradeFilterValue =
-    gradesParam === "all"
-      ? ["all"]
-      : selectedGrades.length > 0
-        ? selectedGrades
-        : isDefaultFocus
-          ? ["default"]
-          : ["all"];
+    selectedGrades.length > 0 ? selectedGrades : ["all"];
   const feedback = data.feedback.find((item) => item.id === id);
   const student = (studentId: string) => indexes.studentsById.get(studentId);
   const teacher = (teacherId: string) => indexes.teachersById.get(teacherId);
@@ -979,11 +965,6 @@ export default function Feedback() {
     if (
       nextSelection.includes("all") &&
       !gradeFilterValue.includes("all")
-    ) {
-      next.set("grades", "all");
-    } else if (
-      nextSelection.includes("default") &&
-      !gradeFilterValue.includes("default")
     ) {
       next.delete("grades");
     } else {
@@ -1013,26 +994,8 @@ export default function Feedback() {
   };
   const matchesGradeScope = (item: FeedbackRecord) => {
     if (selectedGrades.length > 0) return selectedGrades.includes(item.grade);
-    if (gradesParam === "all") return true;
-    if (isDefaultFocus) {
-      return (
-        item.entrySource !== "classin" ||
-        !item.autoArchived ||
-        item.grade === "一星" ||
-        item.grade === "二星"
-      );
-    }
     return true;
   };
-  const hiddenArchivedCount = isDefaultFocus
-    ? data.feedback.filter(
-        (item) =>
-          item.entrySource === "classin" &&
-          Boolean(item.autoArchived) &&
-          item.grade !== "一星" &&
-          item.grade !== "二星",
-      ).length
-    : 0;
   const filtered = data.feedback
     .filter(
       (item) =>
@@ -1154,7 +1117,7 @@ export default function Feedback() {
             action={
               <>
                 <Badge tone={feedback.status === "已完成" ? "success" : "warning"}>
-                  {feedback.autoArchived ? "自动归档" : feedback.status}
+                  {feedback.status}
                 </Badge>
                 {feedback.status !== "已完成" && can("feedback.process") && (
                   <Button
@@ -1210,11 +1173,16 @@ export default function Feedback() {
               <Panel title="反馈内容">
                 <div className="row wrap feedback-detail-tags">
                   <Badge
-                    tone={feedback.rating === "好评" ? "success" : "danger"}
+                    tone={
+                      feedback.rating === "好评"
+                        ? "success"
+                        : feedback.rating === "差评"
+                          ? "danger"
+                          : "neutral"
+                    }
                   >
                     {feedback.rating}
                   </Badge>
-                  {feedback.autoArchived && <Badge tone="neutral">3–5星自动归档</Badge>}
                   {feedback.stage && <span>反馈阶段：{feedback.stage}</span>}
                   {feedback.grade && <span>反馈等级：{feedback.grade}</span>}
                   {feedback.repeat && <Badge tone="warning">重复反馈</Badge>}
@@ -1365,7 +1333,6 @@ export default function Feedback() {
                     value={gradeFilterValue}
                     onValueChange={applyGradeSelection}
                   >
-                    <option value="default">默认（1–2星及CS发起）</option>
                     <option value="all">全部星级（1–5星）</option>
                     {feedbackGrades.map((g) => (
                       <option key={g} value={g}>
@@ -1379,7 +1346,7 @@ export default function Feedback() {
                     label="评价分类筛选"
                     value={params.get("rating") || ""}
                     onChange={(value) => update("rating", value)}
-                    options={["好评", "差评"]}
+                    options={["好评", "中评", "差评"]}
                     placeholder="全部评价"
                   />
                 </Field>
@@ -1505,47 +1472,16 @@ export default function Feedback() {
                   ))}
                 </div>
               )}
-              {(isDefaultFocus || gradesParam === "all" || (activeFilters && !params.has("from"))) && (
+              {activeFilters && !params.has("from") && (
                 <div className="feedback-list-summary">
-                  {isDefaultFocus && (
-                    <div className="row wrap">
-                      <small className="muted">
-                        当前默认展示：CS 发起反馈 + ClassIn 1–2 星评价
-                        {hiddenArchivedCount > 0
-                          ? `（已折叠 ${hiddenArchivedCount} 条 ClassIn 3–5 星自动归档评价）`
-                          : ""}
-                      </small>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => update("grades", "all")}
-                      >
-                        查看全部 1–5 星
-                      </Button>
-                    </div>
-                  )}
-                  {!isDefaultFocus && gradesParam === "all" && (
-                    <div className="row wrap">
-                      <small className="muted">当前已展开全部 1–5 星评价</small>
-                      <Button
-                        size="xs"
-                        variant="ghost"
-                        onClick={() => update("grades", "")}
-                      >
-                        仅看 1–2 星及 CS 发起
-                      </Button>
-                    </div>
-                  )}
-                  {activeFilters && !params.has("from") && (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      onClick={() => setParams({ view: "全部" })}
-                    >
-                      <X size={12} />
-                      清除筛选
-                    </Button>
-                  )}
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setParams({ view: "全部" })}
+                  >
+                    <X size={12} />
+                    清除筛选
+                  </Button>
                 </div>
               )}
               <div className="table-wrap">
@@ -1582,22 +1518,17 @@ export default function Feedback() {
                           .map((column) => {
                             const values: Record<string, ReactNode> = {
                               entrySource: (
-                                <div className="row wrap">
-                                  <Badge
-                                    tone={
-                                      item.entrySource === "classin"
-                                        ? "info"
-                                        : "neutral"
-                                    }
-                                  >
-                                    {item.entrySource === "classin"
-                                      ? "ClassIn 评价"
-                                      : "CS 发起"}
-                                  </Badge>
-                                  {item.autoArchived && (
-                                    <Badge tone="neutral">自动归档</Badge>
-                                  )}
-                                </div>
+                                <Badge
+                                  tone={
+                                    item.entrySource === "classin"
+                                      ? "info"
+                                      : "neutral"
+                                  }
+                                >
+                                  {item.entrySource === "classin"
+                                    ? "ClassIn 评价"
+                                    : "CS 发起"}
+                                </Badge>
                               ),
                               studentId: item.studentId,
                               source: source(item),
@@ -1610,7 +1541,9 @@ export default function Feedback() {
                                   tone={
                                     item.rating === "好评"
                                       ? "success"
-                                      : "danger"
+                                      : item.rating === "差评"
+                                        ? "danger"
+                                        : "neutral"
                                   }
                                 >
                                   {item.rating}

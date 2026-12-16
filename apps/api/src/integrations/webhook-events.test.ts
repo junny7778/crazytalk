@@ -423,7 +423,7 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
 });
 
 describe("ClassIn Rating webhook 1-5 星课后评价与覆盖更新", () => {
-  it("1–2 星写入待处理差评并关联课节，3–5 星自动归档为好评，T2S 被过滤不误入库", async () => {
+  it("1–2 星写入待处理差评并关联课节，3–4 星为中评、5 星为好评且均 autoArchived=true，T2S 被过滤不误入库", async () => {
     // 1. T2S（老师评学生）被忽略返回错误提示
     {
       const { tx, end } = makeLessonAndTx();
@@ -472,8 +472,12 @@ describe("ClassIn Rating webhook 1-5 星课后评价与覆盖更新", () => {
       expect(currentState.feedback[0].autoArchived).toBeFalsy();
     }
 
-    // 3. 3/4/5 星 -> 好评 + 已完成 + autoArchived=true，Comment 为 null/空时回退默认文案
-    for (const [score, grade] of [[3, "三星"], [4, "四星"], [5, "五星"]] as const) {
+    // 3. 3/4 星 -> 中评，5 星 -> 好评，且均已完成 + autoArchived=true，Comment 为 null/空时回退默认文案
+    for (const [score, grade, expectedRating] of [
+      [3, "三星", "中评"],
+      [4, "四星", "中评"],
+      [5, "五星", "好评"],
+    ] as const) {
       const { tx, end } = makeLessonAndTx();
       currentState.feedback = [];
       const err = await applyClassInEvent(tx, {
@@ -490,7 +494,7 @@ describe("ClassIn Rating webhook 1-5 星课后评价与覆盖更新", () => {
       expect(currentState.feedback).toHaveLength(1);
       expect(currentState.feedback[0]).toMatchObject({
         lessonId: "wh-lesson-1",
-        rating: "好评",
+        rating: expectedRating,
         grade,
         entrySource: "classin",
         autoArchived: true,
@@ -502,7 +506,7 @@ describe("ClassIn Rating webhook 1-5 星课后评价与覆盖更新", () => {
     }
   });
 
-  it("同课节多次提交 Rating 覆盖更新同一记录：4 星改 2 星激活待办，2 星改 5 星保留处理中", async () => {
+  it("同课节多次提交 Rating 覆盖更新同一记录：4 星改 2 星激活待办，2 星改 5 星变好评且保留处理中", async () => {
     const { tx, end } = makeLessonAndTx();
     currentState.feedback = [];
 

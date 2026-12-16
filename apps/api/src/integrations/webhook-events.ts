@@ -452,7 +452,11 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
     if (!comment) return "评价未包含本节学员对老师的评分";
     const grade = ["", "一星", "二星", "三星", "四星", "五星"][comment.Score];
     const isLowStar = comment.Score <= 2;
-    const ratingLabel: "好评" | "差评" = isLowStar ? "差评" : "好评";
+    const ratingLabel: "好评" | "中评" | "差评" = isLowStar
+      ? "差评"
+      : comment.Score === 5
+        ? "好评"
+        : "中评";
     const trimmedComment = comment.Comment.trim();
     const content = trimmedComment || `ClassIn ${comment.Score} 星评价`;
     const feedbackDate = event.ActionTime
@@ -515,7 +519,7 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
         } else {
           updated = {
             ...updated,
-            rating: "好评",
+            rating: ratingLabel,
             status: "已完成",
             autoArchived: true,
           };

@@ -299,4 +299,53 @@ describe("S1: ClassIn 建课明确失败后取消课次与后续换老师闭环"
     expect(stateRef.state!.lessons[0].sync).toBe("已同步");
     expect(stateRef.state!.lessons[0].syncState).toBe("completed");
   });
+
+  it("D-01: 带 result.msg 说明的建课失败记录在取消课节时仍识别为未创建并直接完结", async () => {
+    const lesson = setupLesson("已取消");
+    stateRef.mappings.push({
+      lessonId: lesson.id,
+      classLocalId: "cls-1",
+      courseId: "3170001",
+      classId: null,
+      activityId: null,
+      teacherUid: null,
+      studentUid: "s-uid",
+    });
+    const jobs = stateRef.jobs;
+    jobs.push(
+      {
+        id: "job-old-create-msg",
+        operationId: "op-1",
+        lessonId: lesson.id,
+        classLocalId: "cls-1",
+        operation: "create",
+        status: "superseded",
+        attempts: 1,
+        retryAt: null,
+        createdAt: new Date("2026-12-07T10:00:00Z"),
+        error: "ClassIn v2 code 767: 机构余额不足",
+        payload: { ...lesson, classinStep: "lesson.create" },
+      },
+      {
+        id: "job-cancel-msg",
+        operationId: "op-2",
+        lessonId: lesson.id,
+        classLocalId: "cls-1",
+        operation: "cancel",
+        status: "pending",
+        attempts: 0,
+        retryAt: null,
+        createdAt: new Date("2026-12-07T10:02:00Z"),
+        error: null,
+        payload: { ...lesson },
+      },
+    );
+
+    const cancelLesson = vi.fn();
+    await processClassInJob(async () => ({ cancelLesson }) as never);
+    expect(cancelLesson).not.toHaveBeenCalled();
+    expect(jobs[1].status).toBe("completed");
+    expect(stateRef.state!.lessons[0].sync).toBe("已同步");
+    expect(stateRef.state!.lessons[0].syncState).toBe("completed");
+  });
 });

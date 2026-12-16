@@ -48,7 +48,7 @@ function findActiveDockMetrics(): DockMetrics | null {
 
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) continue;
-    if (rect.top >= viewportHeight - 64) continue;
+    if (rect.top >= viewportHeight - 120) continue;
     if (rect.bottom <= viewportHeight + 2) continue;
 
     const visibleHeight =

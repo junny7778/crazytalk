@@ -1,5 +1,5 @@
 import { operationsNow } from "./clock";
-import { addDays, type DemoState, type Lesson, type Teacher } from "./model";
+import { addDays, type DemoState, type Feedback, type Lesson, type Teacher } from "./model";
 import {
   defaultPayRules,
   type HalfMonthCommand,
@@ -618,17 +618,23 @@ function calculateStatement(
           .map((row) => row.source) ?? [],
     ),
   );
+  const isClassInFiveStarPraise = (f: Feedback) =>
+    f.entrySource === "classin" &&
+    f.rating === "好评" &&
+    (f.classInScore === 5 || (f.classInScore === undefined && f.grade === "五星")) &&
+    (!f.tmResult || f.tmResult === "处理成功");
   const feedback = data.feedback
     .filter(
       (f) =>
         f.teacherId === teacher.id &&
-        f.tmResult === "处理成功" &&
+        (f.tmResult === "处理成功" || isClassInFiveStarPraise(f)) &&
         !bookedFeedback.has(f.id) &&
         includes(f.tmDate || f.date),
     )
     .sort(
       (a, b) =>
         (a.tmDate || a.date).localeCompare(b.tmDate || b.date) ||
+        (a.createdAt || "").localeCompare(b.createdAt || "") ||
         a.id.localeCompare(b.id),
     );
   const praised = new Set<string>();
@@ -636,36 +642,46 @@ function calculateStatement(
     const date = (f.tmDate || f.date).slice(0, 10);
     const rules = eventRules(data, f.tmPayRuleVersion, endOfPayDay(date));
     if (f.rating === "好评") {
-      if (!praised.has(f.studentId))
-        add(
+      if (!praised.has(f.studentId)) {
+        const entry = add(
           "奖金",
           "praise:" + f.id,
           date,
           "好评奖",
-          "本期该学员首条 TM 确认好评",
+          f.tmResult === "处理成功"
+            ? "本期该学员首条 TM 确认好评"
+            : "本期该学员首条 ClassIn 五星好评",
           f.id,
           rules.praise,
           0,
           { quantity: 1, quantityUnit: "次", teacherUnitPrice: rules.praise },
-        ).lessonId = f.lessonId;
+        );
+        entry.lessonId = f.lessonId;
+        entry.studentId = f.studentId;
+      }
       praised.add(f.studentId);
       continue;
     }
+    if (f.rating !== "差评") continue;
     if (record?.seriousComplaints?.includes(f.id)) {
-      pending(
+      const entry = pending(
         "serious:" + f.id,
         date,
         "严重违规待核",
         "请核定本半月处理金额并登记人工调整",
         f.id,
-      ).lessonId = f.lessonId;
+      );
+      entry.lessonId = f.lessonId;
+      entry.studentId = f.studentId;
       continue;
     }
     const l = data.lessons.find(
       (item) => item.id === f.lessonId && item.teacherId === teacher.id,
     );
-    if (!l)
-      pending("complaint:" + f.id, date, "差评待核", "未关联涉事课程", f.id);
+    if (!l) {
+      const entry = pending("complaint:" + f.id, date, "差评待核", "未关联涉事课程", f.id);
+      entry.studentId = f.studentId;
+    }
     else {
       const lessonPeriod = periodOf(l.date);
       let source = sourcePeriods.get(lessonPeriod);
@@ -724,7 +740,7 @@ function calculateStatement(
         );
         courseFee = Math.max(0, roundPay(paidFee) + (reversal?.teacher ?? 0));
       }
-      add(
+      const entry = add(
         "扣款",
         "complaint:" + f.id,
         date,
@@ -734,7 +750,9 @@ function calculateStatement(
         -courseFee * rules.complaintRatio,
         0,
         { quantity: 1, quantityUnit: "次", teacherUnitPrice: courseFee, payRatio: rules.complaintRatio },
-      ).lessonId = l.id;
+      );
+      entry.lessonId = l.id;
+      entry.studentId = f.studentId;
     }
   }
   const attendanceRules = rulesAt(data, Math.min(now, endOfPayDay(last)));

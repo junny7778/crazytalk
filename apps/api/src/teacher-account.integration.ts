@@ -463,7 +463,7 @@ export async function verifyTeacherAccounts(
         tmHeaders,
       )
     ).status,
-    400,
+    403,
   );
   assert.equal(
     (

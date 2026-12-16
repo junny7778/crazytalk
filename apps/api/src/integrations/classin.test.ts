@@ -109,4 +109,14 @@ describe("ClassIn boundary", () => {
     expect(err).not.toBeInstanceOf(ClassInUncertainError);
     expect((err as Error).message).toBe("ClassIn v2 code 767");
   });
+  it("D-01: callV2 preserves non-empty result.msg alongside error code for troubleshooting", async () => {
+    const request: typeof fetch = async () =>
+      new Response(JSON.stringify({ code: 122301031, msg: "  机构服务已到期  " }));
+    const err = await new ClassInClient(config, request)
+      .callV2("/lms/activity/createClass", { courseId: 1, teacherUid: 2 })
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ClassInApiError);
+    expect((err as ClassInApiError).code).toBe(122301031);
+    expect((err as Error).message).toBe("ClassIn v2 code 122301031: 机构服务已到期");
+  });
 });

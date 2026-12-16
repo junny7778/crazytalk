@@ -17,6 +17,7 @@ import { useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
   type Lesson,
+  attendanceLabels,
   cancellationCharge,
   canChangeStudentLesson,
   isDemoClockEnabled,
@@ -1023,7 +1024,7 @@ export function StudentLessonDrawer({
               <h3>更正本节记录</h3>
               <p className="sc-caption">
                 原记录：{lessonStatusLabel(lesson.status)} ·{" "}
-                {lesson.incident?.reason || lesson.attendance}
+                {lesson.incident?.reason || attendanceLabels(lesson).join("、") || lesson.attendance}
               </p>
               <Field label="考勤 / 异常结论" required>
                 <Select

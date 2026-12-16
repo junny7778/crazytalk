@@ -79,11 +79,14 @@ export class ClassInClient {
       body: JSON.stringify(body),
     }).catch(() => { throw new ClassInTransportError("ClassIn 请求结果未知，请核对外部记录"); });
     if (!response.ok) throw new (response.status >= 500 || response.status === 429 ? ClassInTransportError : ClassInUncertainError)("ClassIn v2 HTTP " + response.status + "，执行结果待核实");
-    const parsed = z.object({ code: z.coerce.number(), data: z.unknown().optional() }).safeParse(await response.json().catch(() => null));
+    const parsed = z.object({ code: z.coerce.number(), msg: z.unknown().optional(), data: z.unknown().optional() }).safeParse(await response.json().catch(() => null));
     if (!parsed.success) throw new ClassInUncertainError("ClassIn v2 响应格式异常，执行结果待核实");
     const result = parsed.data;
     if ([267, 398, 451, 824].includes(result.code)) throw new ClassInUncertainError("ClassIn v2 部分执行或唯一标识已存在，请核对外部记录");
-    if (result.code !== 1) throw new ClassInApiError(result.code, "ClassIn v2 code " + result.code);
+    if (result.code !== 1) {
+      const msg = typeof result.msg === "string" ? result.msg.trim() : "";
+      throw new ClassInApiError(result.code, msg ? `ClassIn v2 code ${result.code}: ${msg}` : `ClassIn v2 code ${result.code}`);
+    }
     return result.data;
   }
 

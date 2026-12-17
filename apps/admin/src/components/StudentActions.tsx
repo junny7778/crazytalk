@@ -416,7 +416,7 @@ export function StudentActionModal({
           };
           break;
         case "reschedule":
-          if (!ack) throw new Error("请确认已与家长和老师沟通本次调整");
+          if (!ack) throw new Error("请确认已与学员和老师沟通本次调整");
           cmd = {
             type: "lesson.reschedule",
             id: lessonId,
@@ -429,7 +429,7 @@ export function StudentActionModal({
           };
           break;
         case "changeTeacher":
-          if (!ack) throw new Error("请确认已与家长和老师沟通本次调整");
+          if (!ack) throw new Error("请确认已与学员和老师沟通本次调整");
           cmd = {
             type: "lesson.changeTeacher",
             studentId: student.id,
@@ -440,7 +440,7 @@ export function StudentActionModal({
           };
           break;
         default:
-          if (!ack) throw new Error("请先确认已与家长沟通本次变更");
+          if (!ack) throw new Error("请先确认已与学员沟通本次变更");
           cmd = {
             type: "student.lifecycle",
             studentId: student.id,
@@ -939,7 +939,7 @@ export function StudentActionModal({
                   rows={2}
                   value={notRenewedReason}
                   onChange={(e) => setNotRenewedReason(e.target.value)}
-                  placeholder="请填写家长明确不续费的原因"
+                  placeholder="请填写学员明确不续费的原因"
                 />
               </Field>
             )}
@@ -1012,7 +1012,7 @@ export function StudentActionModal({
                 checked={ack}
                 onChange={(e) => setAck(e.target.checked)}
               />
-              我已与家长和老师确认本次变更
+              我已与学员和老师确认本次变更
             </label>
           </>
         )}

@@ -22,7 +22,7 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagCategory": "口音",
     "tagColor": "green",
     "tagMeaning": "B+～A发音清晰标准，无明显口音",
-    "tagExample": "发音准确，适合对口音有高要求的家长",
+    "tagExample": "发音准确，适合对口音有高要求的学员",
     "tagAdvice": "优先匹配对口音有要求的学员"
   },
   {
@@ -58,8 +58,8 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagCategory": "教学风格",
     "tagColor": "green",
     "tagMeaning": "出勤极其稳定，从不随意请假取消",
-    "tagExample": "课表固定，能长期陪伴学员，家长最放心",
-    "tagAdvice": "优先匹配长期固定学员、高要求家长"
+    "tagExample": "课表固定，能长期陪伴学员，学习更安心",
+    "tagAdvice": "优先匹配长期固定学员、高要求学员"
   },
   {
     "id": "tt-22",
@@ -107,7 +107,7 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagColor": "green",
     "tagMeaning": "灵活度高，会引导，会拓展",
     "tagExample": "课堂应变强，能承接二次更换学员",
-    "tagAdvice": "高要求家长、二次更换学员首选"
+    "tagAdvice": "高要求学员、二次更换学员首选"
   },
   {
     "id": "tt-26",
@@ -166,7 +166,7 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagCategory": "教学风格",
     "tagColor": "green",
     "tagMeaning": "能敏锐察觉并接住孩子情绪，课堂温暖",
-    "tagExample": "孩子不开心能哄好，课堂充满欢声笑语，家长极度放心",
+    "tagExample": "孩子不开心能哄好，课堂充满欢声笑语，学员体验极佳",
     "tagAdvice": "优先匹配容易挫败、需要陪伴的学员"
   },
   {
@@ -227,7 +227,7 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagColor": "green",
     "tagMeaning": "教学风格稳重，节奏平缓",
     "tagExample": "适合偏好稳重风格的学员",
-    "tagAdvice": "匹配前确认家长偏好（如大童/青少年）"
+    "tagAdvice": "匹配前确认学员偏好（如大童/青少年）"
   },
   {
     "id": "tt-37",
@@ -239,7 +239,7 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagColor": "green",
     "tagMeaning": "形象好，上镜效果好",
     "tagExample": "画面养眼，提升第一印象",
-    "tagAdvice": "适合注重老师形象的家长"
+    "tagAdvice": "适合注重老师形象的学员"
   },
   {
     "id": "tt-38",
@@ -431,7 +431,7 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagColor": "yellow",
     "tagMeaning": "性别为男",
     "tagExample": "无性别要求的学员优先安排",
-    "tagAdvice": "匹配前确认家长无性别偏好"
+    "tagAdvice": "匹配前确认学员无性别偏好"
   },
   {
     "id": "tt-54",
@@ -442,8 +442,8 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagCategory": "需关注项",
     "tagColor": "yellow",
     "tagMeaning": "中年男性，沉稳成熟",
-    "tagExample": "偏好经验丰富老师的家长",
-    "tagAdvice": "匹配前确认家长偏好"
+    "tagExample": "偏好经验丰富老师的学员",
+    "tagAdvice": "匹配前确认学员偏好"
   },
   {
     "id": "tt-55",
@@ -454,8 +454,8 @@ export const standardTeacherTags: CatalogEntry[] = [
     "tagCategory": "需关注项",
     "tagColor": "yellow",
     "tagMeaning": "老师年龄偏大",
-    "tagExample": "经验丰富，但部分家长介意",
-    "tagAdvice": "匹配前确认家长偏好"
+    "tagExample": "经验丰富，但部分学员介意",
+    "tagAdvice": "匹配前确认学员偏好"
   },
   {
     "id": "tt-57",
@@ -489,8 +489,8 @@ export const standardTeacherTags: CatalogEntry[] = [
     "enabled": true,
     "tagCategory": "需关注项",
     "tagColor": "yellow",
-    "tagMeaning": "老师不接受过度挑剔的家长",
-    "tagExample": "家长要求多不要派",
+    "tagMeaning": "老师不接受过度挑剔的学员",
+    "tagExample": "要求过多的学员不要派",
     "tagAdvice": "不匹配要求过多的学员"
   },
   {

@@ -14,6 +14,7 @@ export * from "./scheduling";
 export * from "./feedbackCatalog";
 
 export * from "./fixedPlans";
+export * from "./teacherFixedExpansion";
 
 export * from "./studentProgress";
 

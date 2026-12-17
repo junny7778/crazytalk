@@ -525,7 +525,7 @@ export default function FeedbackEditor({
                 rows={4}
                 value={draft.content}
                 onChange={(event) => patch({ content: event.target.value })}
-                placeholder="记录学员或家长的原始反馈"
+                placeholder="记录学员的原始反馈"
               />
             </Field>
             <Field label="截图">

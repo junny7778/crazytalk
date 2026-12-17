@@ -100,7 +100,7 @@ export class IntakeController {
         data: { answers, nameEdited, submittedAt, revisionOpen: false },
       });
       if (result.count !== 1) throw new ConflictException("问卷已提交或作废");
-      const next = transition(state, { type: "survey.submit", token, answers, nameEdited, submittedAt, revision: entry.revisionOpen, operator: "家长问卷" });
+      const next = transition(state, { type: "survey.submit", token, answers, nameEdited, submittedAt, revision: entry.revisionOpen, operator: "学员问卷" });
       await writeState(tx, next.data, state);
     });
     return {};

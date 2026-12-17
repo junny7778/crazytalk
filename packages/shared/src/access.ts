@@ -236,7 +236,8 @@ export function assertCommandAccess(
     throw new Error("请通过专属问卷链接提交");
   if (
     command.type === "notification.ack" ||
-    command.type === "notification.ackAll"
+    command.type === "notification.ackAll" ||
+    command.type === "account.avatar.update"
   ) {
     return;
   }

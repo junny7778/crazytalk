@@ -52,7 +52,7 @@ import {
   refreshPackageBalances,
   getStudentCancelEntitlement,
 } from "./packageBalances";
-import {studentSurveyAnswers} from "./model";
+import {accountAvatarSchema, studentSurveyAnswers} from "./model";
 import { getScheduleCredits, scheduleUnits } from "./scheduleCredits";
 import {
   formatMaterialProgress,
@@ -725,6 +725,13 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       base.teachers = cloneMatching(current.teachers, (t) => t.id === command.teacherId);
       return base;
 
+    case "account.avatar.update":
+      base.accounts = cloneMatching(
+        current.accounts,
+        (a) => a.id === command.operatorAccountId,
+      );
+      return base;
+
     case "notification.ack":
     case "notification.ackAll":
       base.notificationAcks = current.notificationAcks
@@ -961,7 +968,7 @@ export function transition(
         sourceId,
         teacherId: t.id,
         lessonIds: courses.map((item) => item.id),
-        note: `涉及 ${courses.length} 节课，请核对安排并联系家长。`,
+        note: `涉及 ${courses.length} 节课，请核对安排并联系学员。`,
       });
     }
   }
@@ -2173,7 +2180,7 @@ export function transition(
         sourceType: "reminder",
         sourceId: `course:${command.kind}:${course.id}`,
         lessonIds: [course.id],
-        note: `${course.date} ${course.time} · ${tutor.name}${course.material ? ` · ${course.material}` : ""}。${command.kind === "before" ? "请核对教材与上课安排。" : "请核对教学反馈并跟进家长。"}`,
+        note: `${course.date} ${course.time} · ${tutor.name}${course.material ? ` · ${course.material}` : ""}。${command.kind === "before" ? "请核对教材与上课安排。" : "请核对教学反馈并跟进学员。"}`,
       });
       if (task)
         event("课程服务提醒", task.note, learner.id, tutor.id, {
@@ -4298,6 +4305,9 @@ export function transition(
       }
       if (a && a.classInUid && command.account.classInUid !== a.classInUid) throw new Error("已关联的团队 ClassIn UID 不能直接更换，请先核实班级成员");
       for (const learner of data.students.filter(s => s.ownerAccountId === command.account.id)) learner.owner = command.account.name;
+      if (a && command.account.avatar === undefined && a.avatar) {
+        command.account.avatar = a.avatar;
+      }
       if (a) Object.assign(a, command.account);
       else data.accounts.push(command.account);
       event("管理账号", `更新账号 ${command.account.name}`);
@@ -5123,6 +5133,18 @@ export function transition(
         { relatedType: "student", relatedId: s.id },
       );
       message = existing ? "Student feedback updated" : "Student feedback submitted";
+      break;
+    }
+    case "account.avatar.update": {
+      const avatar = accountAvatarSchema.parse(command.avatar);
+      const target = data.accounts.find(
+        (item) => item.id === command.operatorAccountId,
+      );
+      if (!target) throw new Error("找不到当前账号");
+      if (isTeacherAccount(target))
+        throw new Error("老师端账号请在老师资料中修改头像");
+      target.avatar = avatar;
+      message = "头像已更新";
       break;
     }
     case "notification.ack": {

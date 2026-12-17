@@ -110,6 +110,22 @@ function useLocalDemo() {
   function act(command: Command) {
     if (access.preview) throw new Error("正在预览角色，退出预览后才能提交操作");
     if (access.accountId && !activeAccount) throw new Error("团队账号已停用");
+    if (command.type === "account.avatar.update") {
+      const targetAccountId = activeAccount?.id || access.accountId || "u2";
+      const targetAccount = data.accounts.find((a) => a.id === targetAccountId);
+      const operator =
+        activeAccount?.name ||
+        targetAccount?.name ||
+        role?.name ||
+        "管理员";
+      const result = demoRepository.execute({
+        ...command,
+        operator,
+        operatorAccountId: targetAccountId,
+      });
+      queryClient.setQueryData(["demo"], demoRepository.read());
+      return result;
+    }
     if (
       command.type === "notification.ack" ||
       command.type === "notification.ackAll"

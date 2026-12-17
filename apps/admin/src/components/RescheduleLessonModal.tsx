@@ -230,7 +230,7 @@ export function RescheduleLessonModal({
           <input
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="例如：家长临时有事"
+            placeholder="例如：学员临时有事"
           />
         </Field>
         {moveTeacher && <small>常规时间：{availabilitySummary(moveTeacher)}</small>}

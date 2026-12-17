@@ -111,5 +111,5 @@ export function useScheduleCredits(
       {error && <p role="alert">{error}</p>}
     </section>
   );
-  return { units, error: summary.error, node };
+  return { units, error: summary.error, node, summary };
 }

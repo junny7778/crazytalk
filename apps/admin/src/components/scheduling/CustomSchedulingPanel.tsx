@@ -5,6 +5,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
+  expandTeacherFixedRemainingSlots,
   isAvailable,
   getScheduleCredits,
   scheduleUnits,
@@ -58,6 +59,8 @@ export function CustomSchedulingPanel({
   const teacherReview = !!teacher && !!student && !adjusting;
   const [repeatWeeks, setRepeatWeeks] = useState(1);
   const [lessonKind, setLessonKind] = useState<"固定课" | "临时课">(defaultKind);
+  const [fillRemaining, setFillRemaining] = useState(false);
+  const [removedSlotKeys, setRemovedSlotKeys] = useState<string[]>([]);
   const books = student ? studentMaterials(data, student) : [];
   const [materialId, setMaterialId] = useState(() => books[0]?.id ?? "");
   const [bindingBookId, setBindingBookId] = useState("");
@@ -89,6 +92,8 @@ export function CustomSchedulingPanel({
     const apply = () => {
       setTime(undefined);
       setPickedTimes([]);
+      setFillRemaining(false);
+      setRemovedSlotKeys([]);
       action();
     };
     const commit = () => {
@@ -102,6 +107,8 @@ export function CustomSchedulingPanel({
   function selectStudent(id: string) {
     setPickerOpen(false);
     setAdjusting(false);
+    setFillRemaining(false);
+    setRemovedSlotKeys([]);
     setStudent(id);
     const next = data.students.find((s) => s.id === id)!;
     const common = studentMaterials(data, next)
@@ -130,6 +137,105 @@ export function CustomSchedulingPanel({
   );
   const choosingStudent = !!teacher && pickerOpen;
   const units = scheduleUnits(duration, Number(manualUnits) || undefined);
+  const teacherCredits = useMemo(
+    () =>
+      teacherReview && student
+        ? getScheduleCredits(data, student.id, 0, units ?? NaN)
+        : null,
+    [teacherReview, student, data, units],
+  );
+  const expansion = useMemo(() => {
+    if (
+      !teacherReview ||
+      !fillRemaining ||
+      lessonKind !== "固定课" ||
+      !teacher ||
+      !student ||
+      !units ||
+      units <= 0
+    ) {
+      return null;
+    }
+    return expandTeacherFixedRemainingSlots(data, {
+      teacherId: teacher.id,
+      studentId: student.id,
+      baseSlots: pickedTimes,
+      duration,
+      unitsPerLesson: units,
+    });
+  }, [
+    teacherReview,
+    fillRemaining,
+    lessonKind,
+    teacher,
+    student,
+    units,
+    data,
+    pickedTimes,
+    duration,
+  ]);
+  const reviewTimes = useMemo(() => {
+    const source = expansion ? expansion.slots : pickedTimes;
+    if (!removedSlotKeys.length) return source;
+    const removed = new Set(removedSlotKeys);
+    return source.filter((s) => !removed.has(`${s.date}/${s.time}`));
+  }, [expansion, pickedTimes, removedSlotKeys]);
+  const teacherFillRemaining = useMemo(() => {
+    if (!teacherReview || !teacher || !student || lessonKind !== "固定课") {
+      return undefined;
+    }
+    const affordableLessons =
+      teacherCredits && !teacherCredits.error
+        ? teacherCredits.affordableLessons
+        : 0;
+    const canEnable = Boolean(
+      teacherCredits &&
+        !teacherCredits.error &&
+        affordableLessons > pickedTimes.length,
+    );
+    let disabledHint = "";
+    if (!fillRemaining && !canEnable && teacherCredits) {
+      if (teacherCredits.error) {
+        disabledHint = teacherCredits.error;
+      } else if (units && units > 0) {
+        const usedNow = pickedTimes.length * units;
+        const leftover = Math.max(
+          0,
+          Number((teacherCredits.available - usedNow).toFixed(8)),
+        );
+        disabledHint =
+          leftover > 0 && leftover < units
+            ? `剩余 ${leftover} 课时不足以再约一节（需 ${units} 课时）`
+            : "当前已选时段已用完剩余可用课时";
+      }
+    }
+    return {
+      available: true,
+      active: fillRemaining,
+      canEnable,
+      disabledHint,
+      affordableLessons,
+      expansion,
+      onToggle: () => {
+        setFillRemaining((prev) => !prev);
+        setRemovedSlotKeys([]);
+      },
+      onRemoveSlot: (slotDate: string, slotTime: string) => {
+        const key = `${slotDate}/${slotTime}`;
+        setRemovedSlotKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
+      },
+    };
+  }, [
+    teacherReview,
+    teacher,
+    student,
+    lessonKind,
+    teacherCredits,
+    pickedTimes.length,
+    fillRemaining,
+    units,
+    expansion,
+  ]);
   const candidates = useMemo(() => {
     if (!choosingStudent || !teacher) return [];
     return data.students
@@ -225,7 +331,14 @@ export function CustomSchedulingPanel({
             <Select
               aria-label="课程类型"
               value={lessonKind}
-              onValueChange={(value) => setLessonKind(value === "临时课" ? "临时课" : "固定课")}
+              onValueChange={(value) => {
+                const nextKind = value === "临时课" ? "临时课" : "固定课";
+                setLessonKind(nextKind);
+                if (nextKind === "临时课") {
+                  setFillRemaining(false);
+                  setRemovedSlotKeys([]);
+                }
+              }}
             >
               <option value="固定课">固定课</option>
               <option value="临时课">临时课</option>
@@ -313,7 +426,14 @@ export function CustomSchedulingPanel({
               aria-label="课程类型"
               value={lessonKind}
               disabled={busy || preview || !can("schedule.create")}
-              onValueChange={(value) => setLessonKind(value === "临时课" ? "临时课" : "固定课")}
+              onValueChange={(value) => {
+                const nextKind = value === "临时课" ? "临时课" : "固定课";
+                setLessonKind(nextKind);
+                if (nextKind === "临时课") {
+                  setFillRemaining(false);
+                  setRemovedSlotKeys([]);
+                }
+              }}
             >
               <option value="固定课">固定课</option>
               <option value="临时课">临时课</option>
@@ -338,10 +458,19 @@ export function CustomSchedulingPanel({
               key={`${studentId}-${adjusting}-${revision}`}
               studentId={adjusting ? "" : studentId}
               teacherUnits={teacher ? units : undefined}
-              onAdjustTeacherTimes={teacherReview ? () => setAdjusting(true) : undefined}
+              onAdjustTeacherTimes={
+                teacherReview
+                  ? () => {
+                      setFillRemaining(false);
+                      setRemovedSlotKeys([]);
+                      setAdjusting(true);
+                    }
+                  : undefined
+              }
               teacherId={teacherId}
               initialTime={time}
-              initialTimes={pickedTimes}
+              initialTimes={teacherReview ? reviewTimes : pickedTimes}
+              teacherFillRemaining={teacherFillRemaining}
               onConfirmTimes={(slots) => {
                 setTime(slots[0]);
                 setPickedTimes(slots);

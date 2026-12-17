@@ -1,9 +1,9 @@
 import { ScheduleTeacherPicker } from "./ScheduleTeacherPicker";
 import { schedulingBookingIssue, teacherSchedulingAccountIssue } from "@crazytalk/shared";
 import { TeacherSchedulingAccountNotice } from "./SchedulingAccountNotice";
-import { addDays,compareTeacherFit,DEMO_TODAY,getStudentScheduleProgress,isAvailable,matchesScheduleWindow,materialMatchIssue,minutes,studentMaterials,studentOrganization,teacherFit,teacherTeamMatchIssue,type ScheduleIntent } from "@crazytalk/shared";
+import { addDays,compareTeacherFit,DEMO_TODAY,getStudentScheduleProgress,isAvailable,matchesScheduleWindow,materialMatchIssue,minutes,studentMaterials,studentOrganization,teacherFit,teacherTeamMatchIssue,type ScheduleIntent,type TeacherFixedExpansionResult } from "@crazytalk/shared";
 import { useDemo } from "@crazytalk/shared/react";
-import { Button,useToast } from "@crazytalk/ui";
+import { Button,Tabs,useToast } from "@crazytalk/ui";
 import { ChevronLeft,ChevronRight } from "lucide-react";
 import { useEffect,useLayoutEffect,useMemo,useRef,useState } from "react";
 import ClassInOperationFeedback from "../ClassInOperationFeedback";
@@ -24,6 +24,7 @@ export function FlexStudentCalendar({
   initialTimes = [],
   onConfirmTimes,
   onAdjustTeacherTimes,
+  teacherFillRemaining,
   teacherUnits,
   lessonKind,
   repeatWeeks = 1,
@@ -36,6 +37,16 @@ export function FlexStudentCalendar({
 }: {
   teacherId?: string;
   onAdjustTeacherTimes?: () => void;
+  teacherFillRemaining?: {
+    available: boolean;
+    active: boolean;
+    canEnable: boolean;
+    disabledHint: string;
+    affordableLessons: number;
+    expansion: TeacherFixedExpansionResult | null;
+    onToggle: () => void;
+    onRemoveSlot: (date: string, time: string) => void;
+  };
   teacherUnits?: number;
   lessonKind?: "固定课" | "临时课";
   initialTime?: {date: string; time: string};
@@ -70,6 +81,17 @@ export function FlexStudentCalendar({
   const [multiSelect, setMultiSelect] = useState(false);
   const [selectedTimes, setSelectedTimes] = useState<{date: string; time: string}[]>(!teacherReview && initialTimes.length > (studentId ? 1 : 0) ? initialTimes : !studentId && initialTime ? [initialTime] : []);
   const [reviewing, setReviewing] = useState(teacherReview);
+  const [reviewView, setReviewView] = useState<"calendar" | "list">("calendar");
+  const [showAllSkipped, setShowAllSkipped] = useState(false);
+  useEffect(() => {
+    if (!teacherReview) {
+      setReviewView("calendar");
+      setShowAllSkipped(false);
+    }
+  }, [teacherReview]);
+  useEffect(() => {
+    setShowAllSkipped(false);
+  }, [teacherFillRemaining?.active]);
   useEffect(() => { onStageChange?.(reviewing ? "preview" : "setup"); }, [reviewing, onStageChange]);
   useEffect(() => { onDirtyChange?.(slots.length > 0 || (selectedTimes.length > 0)); }, [slots.length, studentId, selectedTimes.length, onDirtyChange]);
   const [editor, setEditor] = useState<{
@@ -307,18 +329,90 @@ export function FlexStudentCalendar({
         </button>
       )}
       <div className={`fixed-plan-week-nav schedule-week-navigation${teacherReview ? " schedule-review-navigation" : ""}`}>
-        <Button size="sm" aria-label="上一周" onClick={() => setWeek(addDays(week, -7))}><ChevronLeft size={18}/></Button>
-        <strong>{week.replaceAll("-", "/")} - {addDays(week, 6).replaceAll("-", "/")}</strong>
-        <Button size="sm" aria-label="下一周" onClick={() => setWeek(addDays(week, 7))}><ChevronRight size={18}/></Button>
-        <Button size="sm" onClick={() => {
-          const currentWeek = calendarWeekStart(DEMO_TODAY);
-          if (week === currentWeek) scrollToAvailable();
-          else setWeek(currentWeek);
-        }}>本周</Button>
-        {teacherReview && <strong className="schedule-review-summary">
-          本次安排 {new Set(slots.map(slot => calendarWeekStart(slot.date))).size} 周，共 {slots.length} 节课待确认
-        </strong>}
+        {(!teacherReview || reviewView === "calendar") && (
+          <>
+            <Button size="sm" aria-label="上一周" onClick={() => setWeek(addDays(week, -7))}><ChevronLeft size={18}/></Button>
+            <strong>{week.replaceAll("-", "/")} - {addDays(week, 6).replaceAll("-", "/")}</strong>
+            <Button size="sm" aria-label="下一周" onClick={() => setWeek(addDays(week, 7))}><ChevronRight size={18}/></Button>
+            <Button size="sm" onClick={() => {
+              const currentWeek = calendarWeekStart(DEMO_TODAY);
+              if (week === currentWeek) scrollToAvailable();
+              else setWeek(currentWeek);
+            }}>本周</Button>
+          </>
+        )}
+        {teacherReview && (
+          <>
+            <div className="schedule-review-view-toggle">
+              <Tabs
+                variant="segment"
+                value={reviewView}
+                onChange={(next) =>
+                  setReviewView(next === "list" ? "list" : "calendar")
+                }
+                items={[
+                  { value: "calendar", label: "周历" },
+                  { value: "list", label: "课次清单", count: slots.length },
+                ]}
+              />
+            </div>
+            <strong className="schedule-review-summary">
+              本次安排 {new Set(slots.map(slot => calendarWeekStart(slot.date))).size} 周，共 {slots.length} 节课待确认
+            </strong>
+          </>
+        )}
       </div>
+      {teacherReview && reviewView === "list" ? (
+        <div className="schedule-lessons-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>序号</th>
+                <th>日期</th>
+                <th>星期</th>
+                <th>时间段</th>
+                <th>学员</th>
+                <th>教材</th>
+                <th>课程类型</th>
+                <th>时长</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              {slots.map((slot, i) => (
+                <tr key={`${slot.date}-${slot.time}`}>
+                  <td>{i + 1}</td>
+                  <td>{slot.date}</td>
+                  <td>{days[dayOf(slot.date)]}</td>
+                  <td>{slot.time}–{clock(minutes(slot.time) + intent.duration)}</td>
+                  <td>{student?.name}</td>
+                  <td>{slot.material}</td>
+                  <td>{lessonKind ?? "固定课"}</td>
+                  <td>{intent.duration} 分钟</td>
+                  <td>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      disabled={submitting || preview}
+                      onClick={() => teacherFillRemaining?.onRemoveSlot(slot.date, slot.time)}
+                    >
+                      移除
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+              {!slots.length && (
+                <tr>
+                  <td colSpan={9} className="muted">
+                    已移除所有待确认课次，请点击「返回调整」或「恢复仅约已选时段」。
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+      <>
       <div className="fixed-calendar-scroll" ref={scroll}>
         <div
           className="fixed-calendar"
@@ -545,6 +639,8 @@ export function FlexStudentCalendar({
           </span>
         ))}
       </div>
+      </>
+      )}
       {((selectingStudentTimes && selectedTimes.length > 0) || studentBatchSelected) && <div className="batch-bar students-batch-bar" role="group" aria-label="已选排课时段">
         <span>已选 {selectedTimes.length} 个时段</span>
         <div className="row">
@@ -630,6 +726,49 @@ export function FlexStudentCalendar({
       {data.teachers.filter(t=>slots.some(s=>s.teacherId===t.id) && teacherSchedulingAccountIssue(t)).map(t=><TeacherSchedulingAccountNotice key={t.id} teacher={t}/>)}
       {student && !teacherReview && <ClassInBookingPreview studentId={studentId} teacherIds={slots.map(row => row.teacherId)}/>}
       {student && !teacherReview && credits.node}
+      {teacherReview && teacherFillRemaining?.active && teacherFillRemaining.expansion && (teacherFillRemaining.expansion.skipped.length > 0 || teacherFillRemaining.expansion.unfilledLessons > 0) && (
+        <div className="schedule-expansion-notice stack" role="status">
+          <div className="row between wrap">
+            <strong>
+              {teacherFillRemaining.expansion.skipped.length > 0
+                ? `已自动跳过 ${teacherFillRemaining.expansion.skipped.length} 个冲突时段并向后顺延`
+                : "部分剩余课时暂无法排满"}
+              {teacherFillRemaining.expansion.unfilledLessons > 0
+                ? `（受后续冲突或扫描范围限制，本次排入 ${teacherFillRemaining.expansion.slots.length}/${teacherFillRemaining.expansion.affordableLessons} 节）`
+                : ""}
+            </strong>
+            {teacherFillRemaining.expansion.skipped.length > 5 && (
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setShowAllSkipped((prev) => !prev)}
+              >
+                {showAllSkipped ? "收起明细" : `查看全部 ${teacherFillRemaining.expansion.skipped.length} 条`}
+              </Button>
+            )}
+          </div>
+          {teacherFillRemaining.expansion.skipped.length > 0 && (
+            <ul className="schedule-expansion-skipped-list">
+              {(showAllSkipped
+                ? teacherFillRemaining.expansion.skipped
+                : teacherFillRemaining.expansion.skipped.slice(0, 5)
+              ).map((item) => (
+                <li key={`${item.date}/${item.time}`}>
+                  {item.date}（{days[dayOf(item.date)]}）{item.time} · {item.reasons.join("；")}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      {teacherReview && student && !credits.error && (
+        <div className="schedule-teacher-credits-summary muted">
+          可用 {credits.summary.available} 课时（总剩余 {credits.summary.balance}，已排占用 {credits.summary.reserved}） · 本次 {slots.length} 节占用{" "}
+          {Number.isFinite(credits.summary.required) ? credits.summary.required : 0} 课时 · 排后剩余{" "}
+          {Math.max(0, Number((credits.summary.available - (Number.isFinite(credits.summary.required) ? credits.summary.required : 0)).toFixed(8)))} 课时
+        </div>
+      )}
+      {teacherReview && student && <ClassInBookingPreview studentId={studentId} teacherIds={slots.map(row => row.teacherId)} />}
       {teacherReview && credits.error && <p role="alert">{credits.error}</p>}
       </fieldset>
       <div className="fixed-plan-footer schedule-flow-actions" style={{display: !student || studentBatchSelected ? "none" : undefined}}>
@@ -650,6 +789,27 @@ export function FlexStudentCalendar({
         </Button></>}
         {!reviewing && onClose && <Button disabled={submitting} onClick={onClose}>返回概况</Button>}
         {reviewing && <Button disabled={submitting} onClick={onAdjustTeacherTimes ?? (()=>setReviewing(false))}>返回调整</Button>}
+        {teacherReview && teacherFillRemaining?.available && (
+          <>
+            <Button
+              variant="secondary"
+              disabled={
+                submitting ||
+                preview ||
+                !can("schedule.create") ||
+                (!teacherFillRemaining.active && !teacherFillRemaining.canEnable)
+              }
+              onClick={teacherFillRemaining.onToggle}
+            >
+              {teacherFillRemaining.active ? "恢复仅约已选时段" : "按剩余课时约完"}
+            </Button>
+            {!teacherFillRemaining.active &&
+              !teacherFillRemaining.canEnable &&
+              teacherFillRemaining.disabledHint && (
+                <small className="muted">{teacherFillRemaining.disabledHint}</small>
+              )}
+          </>
+        )}
         <Button
           variant="primary"
           disabled={

@@ -303,7 +303,7 @@ describe("学生原表表单与客户操作", () => {
     await change("备注 / 原因", "家长已确认停止服务");
     await testAct(async () => {
       fireEvent.click(
-        screen.getByRole("checkbox", { name: "我已与家长和老师确认本次变更" }),
+        screen.getByRole("checkbox", { name: "我已与学员和老师确认本次变更" }),
       );
     });
     await testAct(async () => {

@@ -269,7 +269,7 @@ const zh: Record<keyof typeof en, string> = {
   studentFeedbackGuide3Title: "3. Areas for Improvement",
   studentFeedbackGuide3Desc: "互动、听力或口语表达中仍需提升的方面（请附课堂实例）。",
   studentFeedbackGuide4Title: "4. Suggestions",
-  studentFeedbackGuide4Desc: "给学员和家长的配合建议。请勿在建议中布置课后作业，也不要要求家长配合刷题操练。",
+  studentFeedbackGuide4Desc: "给学员的课后配合建议。请勿在建议中布置课后作业，也不要要求课后刷题操练。",
   studentFeedbackTextareaPlaceholder: "请输入学员反馈",
   studentFeedbackWordsUnit: "词",
   studentFeedbackMinWordsErrorPre: "还差 ",

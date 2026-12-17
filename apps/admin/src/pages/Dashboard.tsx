@@ -371,8 +371,8 @@ export default function Dashboard() {
     {
       id: "feedback",
       label: "待处理反馈",
-      description: `有 ${feedbackPending} 条家长反馈尚未处理完成，需要跟进问题或完成判定。`,
-      emptyDescription: "暂无待处理反馈，当前家长反馈均已处理完成。",
+      description: `有 ${feedbackPending} 条学员反馈尚未处理完成，需要跟进问题或完成判定。`,
+      emptyDescription: "暂无待处理反馈，当前学员反馈均已处理完成。",
       action: "去处理反馈",
       count: feedbackPending,
       unit: "条",
@@ -395,7 +395,7 @@ export default function Dashboard() {
     {
       id: "balance",
       label: "课时即将用完",
-      description: `当前待续费池有 ${low} 笔待跟进（剩余课时 ≤ ${data.rules.lowBalance}），需联系家长确认续费或后续安排。`,
+      description: `当前待续费池有 ${low} 笔待跟进（剩余课时 ≤ ${data.rules.lowBalance}），需联系学员确认续费或后续安排。`,
       emptyDescription: "暂无待续费学员，后续可继续留意学员课时余额。",
       action: "去跟进学员",
       count: low,
@@ -449,13 +449,17 @@ export default function Dashboard() {
       .filter((item) => ["org", "material", "so"].includes(item.key))
       .some((item) => !item.ready) &&
     (can("org.manage") || can("basics.manage"));
+  const displayAccount =
+    data.accounts.find((a) => a.id === accountId) ??
+    (!businessMode() ? data.accounts.find((a) => a.id === "u2") : undefined);
+  const displayName = displayAccount?.name || (businessMode() ? "" : "Rita");
   return (
     <div className="stack dashboard-page">
       <header className="dashboard-hero">
         <div className="dashboard-welcome">
-          <Avatar name={businessMode() ? data.accounts.find(a => a.id === accountId)?.name || "" : "Rita"} size={64} />
+          <Avatar name={displayName} src={displayAccount?.avatar} size={64} />
           <div className="dashboard-greeting">
-            <h1>{weekday.replace("星期", "周")}好，{businessMode() ? data.accounts.find(a => a.id === accountId)?.name : "Rita"}</h1>
+            <h1>{weekday.replace("星期", "周")}好，{displayAccount?.name || (businessMode() ? undefined : "Rita")}</h1>
             <p>今天也一起照顾好学员的学习旅程吧</p>
           </div>
         </div>
@@ -1173,14 +1177,14 @@ export default function Dashboard() {
                   <div className="dashboard-data-note">
                     <DataExplanation title="服务质量">
                       <p>
-                        统计{period}登记的家长反馈数量、差评数量及当前处理状态。
+                        统计{period}登记的学员反馈数量、差评数量及当前处理状态。
                       </p>
                       <p>
                         下方展示差评反馈最多的 4
                         类问题，条形长度表示该类问题占本期差评的比例。
                       </p>
                       <p>
-                        家长反馈与责任判定分别记录，差评不直接代表老师有责。
+                        学员反馈与责任判定分别记录，差评不直接代表老师有责。
                       </p>
                     </DataExplanation>
                   </div>

@@ -360,7 +360,7 @@ export function VerifyExternalCancelModal({
               rows={2}
               value={reason}
               onChange={(event) => setReason(event.target.value)}
-              placeholder="例如：与家长及老师核对确认为学员临时有事外部取消，按规则结算课时"
+              placeholder="例如：与学员及老师核对确认为临时有事外部取消，按规则结算课时"
             />
           </Field>
 

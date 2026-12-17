@@ -8,6 +8,7 @@ import {
 import { lessonRecordStatus } from "./lib/lessonStatus";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
 import { useSurveyPrefill } from "./lib/surveyPrefill";
+import AccountAvatarModal from "./components/AccountAvatarModal";
 import AccountPasswordModal from "./components/AccountPasswordModal";
 import FeishuBindingModal from "./components/FeishuBindingModal";
 import HorizontalScrollDock from "./components/HorizontalScrollDock";
@@ -161,6 +162,7 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [quick, setQuick] = useState<string | null>(null);
   const [userMenu, setUserMenu] = useState(false);
+  const [avatarOpen, setAvatarOpen] = useState(false);
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [feishuOpen, setFeishuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement>(null);
@@ -270,6 +272,10 @@ export default function App() {
     "audit.view",
   ].some(can);
   const currentAccount = data.accounts.find((a) => a.id === accountId);
+  const displayAccount =
+    currentAccount ??
+    (!businessMode() ? data.accounts.find((a) => a.id === "u2") : undefined);
+  const displayName = displayAccount?.name || (businessMode() ? "" : "Rita");
   const currentRole = data.roles.find((r) => r.id === roleId);
   const externalRole = isExternalScope(
     currentAccount ?? { roleId, scope: currentRole?.scope ?? "" },
@@ -450,6 +456,13 @@ export default function App() {
                 <Settings size={18} />
               </button>
             )}
+            {avatarOpen && (
+              <AccountAvatarModal
+                name={displayName}
+                currentAvatar={displayAccount?.avatar}
+                onClose={() => setAvatarOpen(false)}
+              />
+            )}
             {passwordOpen && <AccountPasswordModal id={accountId || "u2"} name={data.accounts.find(a => a.id === accountId)?.name || "Rita"} personal onClose={() => setPasswordOpen(false)} />}
             {feishuOpen && <FeishuBindingModal onClose={() => setFeishuOpen(false)} />}
             <div className="relative" ref={userMenuRef}>
@@ -458,17 +471,18 @@ export default function App() {
                 className="user-button"
                 onClick={() => setUserMenu(!userMenu)}
               >
-                <Avatar name={businessMode() ? data.accounts.find(a => a.id === accountId)?.name || "" : "Rita"} size={42} />
+                <Avatar name={displayName} src={displayAccount?.avatar} size={42} />
                 <span>
                   {preview
                     ? roleName
-                    : data.accounts.find(a => a.id === accountId)?.name || "Rita"}
+                    : displayAccount?.name || (businessMode() ? undefined : "Rita")}
                   <small>{preview ? "角色预览" : roleName}</small>
                 </span>
                 <ChevronDown size={12} />
               </button>
               {userMenu && (
                 <div className="dropdown user-dropdown">
+                  <button disabled={preview} onClick={() => { setUserMenu(false); setAvatarOpen(true); }}>修改头像</button>
                   <button onClick={() => { setUserMenu(false); setPasswordOpen(true); }}>修改密码</button>
                   <button onClick={() => { setUserMenu(false); setFeishuOpen(true); }}>关联飞书账号</button>
                   {!businessMode() && <><small>切换角色</small>

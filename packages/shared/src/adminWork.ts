@@ -1496,7 +1496,7 @@ export function buildAdminTodos(
       title: `待续费跟进：${displayName}`,
       summary:
         r.status === "待续费"
-          ? `剩余 ${currentBalance} 课时（${r.enteredDate} 入池，入池时 ${r.enteredBalance} 课时），请及时联系家长跟进续费`
+          ? `剩余 ${currentBalance} 课时（${r.enteredDate} 入池，入池时 ${r.enteredBalance} 课时），请及时联系学员跟进续费`
           : r.status === "已续费"
             ? `已续费 +${r.renewedUnits ?? 0} 课时（续费日期 ${r.renewedDate || ""}）`
             : r.status === "不续费"
@@ -2561,7 +2561,7 @@ export function buildAdminNotifications(
       categoryLabel: "待续费提醒",
       tone: "warning",
       title: `学员进入待续费池：${displayName}`,
-      body: `${r.owner || "待分配"} · 当前剩余 ${currentBalance} 课时（入池日期 ${r.enteredDate}），请及时联系家长确认续费。`,
+      body: `${r.owner || "待分配"} · 当前剩余 ${currentBalance} 课时（入池日期 ${r.enteredDate}），请及时联系学员确认续费。`,
       studentName: primaryName,
       detailLine: `剩余 ${currentBalance} 课时 · ${r.enteredDate} 入池`,
       timestamp: r.enteredAt,

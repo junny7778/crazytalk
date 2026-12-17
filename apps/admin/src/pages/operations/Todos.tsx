@@ -1134,7 +1134,7 @@ export default function Todos() {
                 rows={3}
                 value={resultNote}
                 onChange={(e) => setResultNote(e.target.value)}
-                placeholder="例如：已电话联系家长并协调后续安排"
+                placeholder="例如：已电话联系学员并协调后续安排"
               />
             </Field>
           </div>

@@ -111,7 +111,7 @@ export default function TeacherFixedFreeView({
               <Badge tone="success">剩余 {totalSlots} 个 30 分钟可固定时段</Badge>
             </div>
             <small className="muted">
-              起始周 {week}（已校验连续 4 周均空闲，隐藏已约学员信息，可直接截图发给家长/学员；50 分钟课程需选连续两格）
+              起始周 {week}（已校验连续 4 周均空闲，隐藏已约学员信息，可直接截图发给学员；50 分钟课程需选连续两格）
             </small>
           </div>
         </div>

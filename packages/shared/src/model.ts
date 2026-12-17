@@ -991,11 +991,20 @@ export const roleSchema = z.object({
   permissions: z.array(z.string()),
   scope: z.string(),
 });
+export const DEFAULT_ACCOUNT_AVATARS = [
+  "/avatars/avatar-1.webp",
+  "/avatars/avatar-2.webp",
+  "/avatars/avatar-3.webp",
+  "/avatars/avatar-4.webp",
+] as const;
+export const accountAvatarSchema = z.enum(DEFAULT_ACCOUNT_AVATARS);
+export type AccountAvatar = z.infer<typeof accountAvatarSchema>;
 export const accountSchema = z.object({
   id: z.string(),
   name: z.string(),
   phone: z.string(),
   roleId: z.string(),
+  avatar: accountAvatarSchema.optional(),
   teacherId: z.string().optional(),
   group: z.string().optional(),
   team: z.string().optional(),
@@ -1525,6 +1534,7 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
   | { type: "role.save"; role: Role }
   | { type: "role.delete"; id: string }
   | { type: "account.save"; account: Account; handoverTo?: string; initialPassword?: string }
+  | { type: "account.avatar.update"; avatar: AccountAvatar }
   | { type: "catalog.save"; entry: CatalogEntry; projectIds?: string[] }
   | { type: "feedback-category.delete"; id: string }
   | { type: "rules.save"; rules: DemoState["rules"] }

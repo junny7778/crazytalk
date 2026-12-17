@@ -539,7 +539,7 @@ export function Processing({
               rows={3}
               value={customerNote}
               onChange={(event) => setCustomerNote(event.target.value)}
-              placeholder="记录核实情况、与家长的沟通及后续安排"
+              placeholder="记录核实情况、与学员的沟通及后续安排"
             />
           </Field>
           <div className="row wrap">
@@ -1760,7 +1760,7 @@ export default function Feedback() {
               rows={3}
               value={closeNote}
               onChange={(event) => setCloseNote(event.target.value)}
-              placeholder="例如：已与家长沟通确认方案，学员无异议"
+              placeholder="例如：已与学员沟通确认方案，无异议"
             />
           </Field>
         </div>

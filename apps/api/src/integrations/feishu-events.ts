@@ -576,7 +576,7 @@ export function detectFeishuNotificationEvents(
       title: `待续费提醒：${displayName}`,
       categoryLabel: "待续费池",
       severity: "warning",
-      summary: `当前剩余 ${currentBalance} 课时（${r.enteredDate} 自动入池），请及时联系家长确认续费。`,
+      summary: `当前剩余 ${currentBalance} 课时（${r.enteredDate} 自动入池），请及时联系学员确认续费。`,
       studentName: displayName,
       ownerLabel: cs.ownerLabel,
       recipientAccountIds: cs.accountIds,

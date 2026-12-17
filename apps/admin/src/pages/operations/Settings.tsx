@@ -1,4 +1,5 @@
-import { useToast } from "@crazytalk/ui";
+import { Avatar, defaultAvatarSource, useToast } from "@crazytalk/ui";
+import DefaultAvatarPicker from "../../components/DefaultAvatarPicker";
 import ClassInOperationFeedback from "../../components/ClassInOperationFeedback";
 import ClassInHandoverPreview from "../../components/ClassInHandoverPreview";
 import ClassInLinkForm from "../../components/ClassInLinkForm";
@@ -307,7 +308,7 @@ export default function Settings() {
     !!account &&
     (savedAccount
       ? JSON.stringify(account) !== JSON.stringify(savedAccount)
-      : !!(account.name || account.phone || initialPassword || confirmPassword));
+      : !!(account.name || account.phone || account.avatar || initialPassword || confirmPassword));
   const categoryPath =
     entry?.type === "反馈分类" ? feedbackCategoryPath(data.catalog, entry) : [];
   const categoryLevel = ["一", "二", "三"][categoryPath.length - 1] || "一";
@@ -547,7 +548,10 @@ export default function Settings() {
                         return (
                           <tr key={a.id}>
                             <td>
-                              <strong>{a.name}</strong>
+                              <span className="settings-account-name">
+                                <Avatar name={a.name} src={a.avatar} size={28} />
+                                <strong>{a.name}</strong>
+                              </span>
                             </td>
                             <td>
                               {maskLoginIdentifier(a.phone)}
@@ -1424,6 +1428,13 @@ export default function Settings() {
                 />
               </Field>
             </div>
+            <Field label="头像">
+              <DefaultAvatarPicker
+                value={account.avatar || defaultAvatarSource(account.name)}
+                disabled={passwordSaving}
+                onChange={(avatar) => setAccount({ ...account, avatar })}
+              />
+            </Field>
             {!savedAccount && <>
               <AccountPasswordField label="初始密码" hint={accountPasswordHint} error={initialPassword ? passwordError(initialPassword, initialPassword) : undefined} value={initialPassword} onChange={setInitialPassword} />
               <AccountPasswordField label="确认密码" error={confirmPassword && initialPassword !== confirmPassword ? "两次输入的密码不一致" : undefined} value={confirmPassword} onChange={setConfirmPassword} />

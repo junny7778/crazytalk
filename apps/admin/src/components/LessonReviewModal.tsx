@@ -430,7 +430,7 @@ export function LessonReviewDrawer({
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder={
-                  creditOnly ? "免扣课时请填写原因" : "例如：老师未到场，已与家长确认"
+                  creditOnly ? "免扣课时请填写原因" : "例如：老师未到场，已与学员确认"
                 }
               />
             </Field>

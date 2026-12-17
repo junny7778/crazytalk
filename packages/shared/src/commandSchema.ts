@@ -14,6 +14,7 @@ import {
   feedbackScreenshotsSchema,
   lessonSchema,
   roleSchema,
+  accountAvatarSchema,
   accountSchema,
   catalogSchema,
   reportSchema,
@@ -470,6 +471,10 @@ export const commandSchema = z.discriminatedUnion("type", [
     account: accountSchema,
     handoverTo: id.optional(),
     initialPassword: accountPasswordSchema.optional(),
+  }),
+  z.object({
+    type: z.literal("account.avatar.update"),
+    avatar: accountAvatarSchema,
   }),
   z.object({ type: z.literal("catalog.save"), entry: catalogSchema, projectIds: z.array(z.string()).optional() }),
   z.object({ type: z.literal("feedback-category.delete"), id }),

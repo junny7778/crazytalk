@@ -267,7 +267,7 @@ const en = {
   studentFeedbackGuide3Title: "3. Areas for Improvement",
   studentFeedbackGuide3Desc: "Participation, listening & speaking areas to improve (include specific examples).",
   studentFeedbackGuide4Title: "4. Suggestions",
-  studentFeedbackGuide4Desc: "Advice for student & parents. Please do NOT assign homework or ask parents to drill the student.",
+  studentFeedbackGuide4Desc: "Post-class advice for the student. Please do NOT assign homework or ask for extra test-drilling practice.",
   studentFeedbackTextareaPlaceholder: "Enter student feedback",
   studentFeedbackWordsUnit: "words",
   studentFeedbackMinWordsErrorPre: "Need ",

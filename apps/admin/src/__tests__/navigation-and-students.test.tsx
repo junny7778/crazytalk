@@ -380,7 +380,7 @@ describe("后台导航和学员建档", () => {
     const pending = within(screen.getByRole("region", { name: "待处理事项" }));
     expect(
       pending.getByRole("article", { name: "待处理反馈" }).textContent,
-    ).toContain("3 条家长反馈");
+    ).toContain("3 条学员反馈");
     await testAct(async () => {
       fireEvent.click(
         pending.getByRole("button", { name: "去处理反馈：待处理反馈" }),

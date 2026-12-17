@@ -1627,7 +1627,7 @@ describe("通知「我已知晓」与全局「待办事项」页面", () => {
     const modal = await screen.findByRole("dialog", { name: "核实外部取消" });
     expect(within(modal).getByText(student.name)).toBeTruthy();
     fireEvent.change(
-      within(modal).getByPlaceholderText(/与家长及老师核对确认/),
+      within(modal).getByPlaceholderText(/与学员及老师核对确认/),
       { target: { value: "已电话联系家长，确认学员临时有事提前4小时取消" } },
     );
     await testAct(async () => {

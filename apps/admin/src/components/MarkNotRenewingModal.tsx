@@ -96,7 +96,7 @@ export default function MarkNotRenewingModal({
             rows={3}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="请填写家长明确不续费的原因（如课程安排、预算、切换机构等）"
+            placeholder="请填写学员明确不续费的原因（如课程安排、预算、切换机构等）"
           />
         </Field>
         {error && (

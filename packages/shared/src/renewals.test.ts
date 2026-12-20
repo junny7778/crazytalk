@@ -408,6 +408,7 @@ describe("待续费池与续费统计核心引擎", () => {
     expect(ritaTodos).toHaveLength(1);
     expect(ritaTodos[0].status).toBe("待处理");
     expect(ritaTodos[0].completionMode).toBe("auto");
+    expect(ritaTodos[0].summary).toBe("剩余 4 课时，请及时联系学员跟进续费");
 
     const ritaNotifs = buildAdminNotifications(state, {
       roleId: "ops",

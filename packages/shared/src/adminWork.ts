@@ -1496,7 +1496,7 @@ export function buildAdminTodos(
       title: `待续费跟进：${displayName}`,
       summary:
         r.status === "待续费"
-          ? `剩余 ${currentBalance} 课时（${r.enteredDate} 入池，入池时 ${r.enteredBalance} 课时），请及时联系学员跟进续费`
+          ? `剩余 ${currentBalance} 课时，请及时联系学员跟进续费`
           : r.status === "已续费"
             ? `已续费 +${r.renewedUnits ?? 0} 课时（续费日期 ${r.renewedDate || ""}）`
             : r.status === "不续费"

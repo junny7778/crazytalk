@@ -452,7 +452,7 @@ describe("待续费池与续费统计 UI 验收", () => {
     demoRepository.refresh();
 
     mount(<Todos />, "/todos?kind=renewal_due");
-    const summaryNode = screen.getByText(/剩余 7 课时.*入池/);
+    const summaryNode = screen.getByText("剩余 7 课时，请及时联系学员跟进续费");
     expect(summaryNode).toBeTruthy();
     // Auto completion mode: should offer 去续费 and NO manual 完成 button on that row
     const todoRow = summaryNode.closest("tr")!;

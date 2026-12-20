@@ -15,6 +15,7 @@ import { transferableAbortController } from "node:util";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
+import { resolveLessonOutcome } from "@crazytalk/shared";
 import { demoRepository } from "../../../../packages/shared/src/repository";
 import App from "../App";
 class RenderWatchdog extends Component<
@@ -688,17 +689,24 @@ describe("上课记录统计卡", () => {
           name: `课程记录数 ${lessons.length} 节`,
         }),
       ).toBeTruthy();
-      for (const [label, status] of [
-        ["待上课数", "未开始"],
-        ["已完成数", "已完成"],
-        ["已取消数", "已取消"],
-      ]) {
-        expect(
-          within(stats).getByRole("article", {
-            name: `${label} ${lessons.filter((lesson) => lesson.status === status).length} 节`,
-          }),
-        ).toBeTruthy();
-      }
+      const outcomes = lessons.map((lesson) =>
+        resolveLessonOutcome(lesson, undefined, data.tasks),
+      );
+      expect(
+        within(stats).getByRole("article", {
+          name: `待上课 ${outcomes.filter((o) => o.primary === "待上课").length} 节`,
+        }),
+      ).toBeTruthy();
+      expect(
+        within(stats).getByRole("article", {
+          name: `已完课 ${outcomes.filter((o) => o.primary === "完课").length} 节`,
+        }),
+      ).toBeTruthy();
+      expect(
+        within(stats).getByRole("article", {
+          name: `取消与异常 ${outcomes.filter((o) => o.primary === "课前取消" || o.primary === "课中异常" || o.primary === "课后异常").length} 节`,
+        }),
+      ).toBeTruthy();
     };
     assertCounts(data.lessons);
     const search = screen.getByPlaceholderText("搜索学员或老师姓名");
@@ -721,13 +729,13 @@ describe("上课记录统计卡", () => {
       within(stats).getByRole("article", { name: `课程记录数 ${count} 节` }),
     ).toBeTruthy();
     expect(
-      within(stats).getByRole("article", { name: `已取消数 ${count} 节` }),
+      within(stats).getByRole("article", { name: `取消与异常 ${count} 节` }),
     ).toBeTruthy();
     expect(
-      within(stats).getByRole("article", { name: "待上课数 0 节" }),
+      within(stats).getByRole("article", { name: "待上课 0 节" }),
     ).toBeTruthy();
     expect(
-      within(stats).getByRole("article", { name: "已完成数 0 节" }),
+      within(stats).getByRole("article", { name: "已完课 0 节" }),
     ).toBeTruthy();
   });
 });

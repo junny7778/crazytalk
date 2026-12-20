@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Clock3, ShieldAlert } from "lucide-react";
 import {
+  LESSON_OUTCOME_META,
   cancellationCharge,
+  deriveCancelOutcomeCode,
   getStudentCancelEntitlement,
   operationsNow,
   scheduleUnits,
@@ -11,6 +12,7 @@ import {
 import { useDemo } from "@crazytalk/shared/react";
 import { Badge, Button, Field, Modal, Select } from "@crazytalk/ui";
 import { useBusinessAction } from "../pages/operations/common";
+import { StudentWaiverCard } from "./StudentWaiverCard";
 import "./student-courses.css";
 
 function cancelKindsFor(responsibility: "学员" | "老师" | "平台"): string[] {
@@ -18,18 +20,9 @@ function cancelKindsFor(responsibility: "学员" | "老师" | "平台"): string[
     return ["学员请假", "换老师", "换时间", "停课"];
   }
   if (responsibility === "老师") {
-    return ["老师取消", "老师缺席", "教材错误或重复"];
+    return ["老师取消", "老师离职"];
   }
   return ["误操作", "其他"];
-}
-
-function formatEntitlementUsage(
-  entitlement: ReturnType<typeof getStudentCancelEntitlement>,
-) {
-  const totalWaived = entitlement.used + entitlement.overrideCount;
-  return entitlement.overrideCount > 0
-    ? `累计已免扣 ${totalWaived} 次，含组长特批 ${entitlement.overrideCount} 次`
-    : `累计已免扣 ${totalWaived} 次`;
 }
 
 export function VerifyExternalCancelModal({
@@ -71,7 +64,7 @@ export function VerifyExternalCancelModal({
     : undefined;
   const canExtraWaive = can("lesson.waive_extra");
   const entitlement = lesson
-    ? getStudentCancelEntitlement(data, lesson.studentId)
+    ? getStudentCancelEntitlement(data, lesson.studentId, lesson.id)
     : null;
 
   const cancelAtIso = cancelledAt
@@ -106,6 +99,16 @@ export function VerifyExternalCancelModal({
   const plannedCancelUnits = lesson
     ? (lesson.plannedUnits ?? scheduleUnits(lesson.duration) ?? 1)
     : 1;
+
+  const derivedOutcomeMeta = lesson
+    ? LESSON_OUTCOME_META[
+        deriveCancelOutcomeCode(lesson, {
+          responsibility,
+          kind: cancelKind,
+          at: cancelAtIso,
+        })
+      ]
+    : null;
 
   const expectedCharge = lesson
     ? (cancellationCharge(
@@ -244,103 +247,29 @@ export function VerifyExternalCancelModal({
             </Field>
           </div>
 
+          {derivedOutcomeMeta && (
+            <div className="inset">
+              <div className="row between wrap" style={{ marginBottom: 4 }}>
+                <strong>归类状态：{derivedOutcomeMeta.uiLabel}</strong>
+                <Badge tone={derivedOutcomeMeta.tone}>{derivedOutcomeMeta.primary}</Badge>
+              </div>
+              <small style={{ display: "block" }}>
+                老师端：{derivedOutcomeMeta.teacherRuleText}
+              </small>
+            </div>
+          )}
+
           {responsibility === "学员" &&
             cancelKind === "学员请假" &&
             entitlement && (
-              <div
-                className={`sc-entitlement-card ${
-                  !isStudentLeaveWithin3h
-                    ? "is-free"
-                    : entitlement.remaining > 0
-                      ? "is-within"
-                      : "is-exhausted"
-                }`}
-              >
-                {!isStudentLeaveWithin3h ? (
-                  <>
-                    <div className="sc-entitlement-head">
-                      <CheckCircle2 size={16} />
-                      <strong>提前 3 小时以上取消 · 不扣学员课时</strong>
-                    </div>
-                    <p className="sc-entitlement-desc">
-                      不消耗免扣课时权益，当前剩余 {entitlement.remaining} /{" "}
-                      {entitlement.granted} 次（
-                      {formatEntitlementUsage(entitlement)}）。
-                    </p>
-                  </>
-                ) : entitlement.remaining > 0 ? (
-                  <>
-                    <div className="sc-entitlement-head">
-                      <Clock3 size={16} />
-                      <strong>
-                        课前 3 小时内取消 · 默认扣除 {plannedCancelUnits} 课时
-                      </strong>
-                    </div>
-                    <p className="sc-entitlement-desc">
-                      免扣课时权益剩余 {entitlement.remaining} /{" "}
-                      {entitlement.granted} 次（
-                      {formatEntitlementUsage(entitlement)}）
-                      {entitlement.shared ? "，共享订单共用" : ""}。
-                    </p>
-                    <label className="sc-waiver-check">
-                      <input
-                        type="checkbox"
-                        checked={effectiveWaiverMode === "entitlement"}
-                        onChange={(event) =>
-                          setWaiverMode(
-                            event.target.checked ? "entitlement" : "none",
-                          )
-                        }
-                      />
-                      <span>
-                        使用 1 次免扣课时权益（本节不扣课时，使用后剩余{" "}
-                        {Math.max(0, entitlement.remaining - 1)} 次）
-                      </span>
-                    </label>
-                  </>
-                ) : (
-                  <>
-                    <div className="sc-entitlement-head">
-                      <ShieldAlert size={16} />
-                      <strong>
-                        {entitlement.granted > 0
-                          ? "课前 3 小时内取消 · 免扣课时权益已用完"
-                          : "课前 3 小时内取消 · 暂无免扣课时权益"}
-                      </strong>
-                    </div>
-                    <p className="sc-entitlement-desc">
-                      {canExtraWaive
-                        ? `默认扣除 ${plannedCancelUnits} 课时`
-                        : `将扣除 ${plannedCancelUnits} 课时`}
-                      ，当前剩余 0 / {entitlement.granted} 次（
-                      {formatEntitlementUsage(entitlement)}）
-                      {entitlement.shared ? "，共享订单共用" : ""}。
-                    </p>
-                    {canExtraWaive ? (
-                      <label className="sc-waiver-check">
-                        <input
-                          type="checkbox"
-                          checked={effectiveWaiverMode === "leader_override"}
-                          onChange={(event) =>
-                            setWaiverMode(
-                              event.target.checked
-                                ? "leader_override"
-                                : "none",
-                            )
-                          }
-                        />
-                        <span>
-                          教务组长特批免扣课时（本节不扣课时，请在核实说明中写明依据）
-                        </span>
-                      </label>
-                    ) : (
-                      <p className="sc-entitlement-note">
-                        如需特批免扣，请联系教务组长或管理员操作。
-                      </p>
-                    )}
-                  </>
-                )}
-              </div>
+              <StudentWaiverCard
+                scenario={!isStudentLeaveWithin3h ? "over_3h" : "within_3h"}
+                entitlement={entitlement}
+                plannedUnits={plannedCancelUnits}
+                waiverMode={waiverMode}
+                canExtraWaive={canExtraWaive}
+                onChange={setWaiverMode}
+              />
             )}
 
           <Field

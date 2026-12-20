@@ -49,17 +49,17 @@ export const money = (value: number) =>
 export function tone(
   status: string,
 ): "success" | "warning" | "danger" | "info" | "neutral" {
-  return ["已完成", "已确认", "已发放", "在职", "正常", "已通过"].includes(
+  return ["已完成", "已完课", "完课", "已确认", "已发放", "在职", "正常", "已通过"].includes(
     status,
   )
     ? "success"
-    : ["待确认", "待处理", "等待判定", "培训中", "请假中", "待审批", "待离职"].includes(
+    : ["待确认", "待处理", "等待判定", "培训中", "请假中", "待审批", "待离职", "课中异常", "课后异常"].includes(
           status,
         )
       ? "warning"
       : ["缺席", "学员缺席", "老师缺席", "未同步", "已驳回"].includes(status)
         ? "danger"
-        : status === "处理中"
+        : ["处理中", "待上课", "未开始"].includes(status)
           ? "info"
           : "neutral";
 }

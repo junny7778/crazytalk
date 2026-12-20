@@ -5,6 +5,7 @@ import { addDays, DEMO_TODAY, type Lesson } from "@crazytalk/shared";
 import { lessonEnd } from "./StudentLessonDrawer";
 import {
   CalendarStatusLegend,
+  calendarLessonPrimary,
   calendarLessonStatus,
 } from "./CalendarStatusLegend";
 import "./student-courses.css";
@@ -165,11 +166,13 @@ export default function LessonWeekCalendar({
                       height: Math.max((end - start) * 2, 72),
                     }}
                   >
-                    {placed.map(({ lesson, lane }) => (
+                    {placed.map(({ lesson, lane }) => {
+                      const primary = calendarLessonPrimary(lesson);
+                      return (
                       <button
                         key={lesson.id}
                         aria-label={`查看课程 ${label(lesson)}`}
-                        data-status={lesson.status}
+                        data-status={primary}
                         className={`sc-calendar-lesson ${lesson.status === "已取消" ? "sc-cancelled" : lesson.status === "已完成" ? "sc-completed" : ""} ${lesson.duration < 35 ? "sc-calendar-lesson-compact" : ""}`}
                         onClick={() => onOpen(lesson.id)}
                         style={{
@@ -185,10 +188,11 @@ export default function LessonWeekCalendar({
                         </strong>
                         <span>
                           {label(lesson)} ·{" "}
-                          {calendarLessonStatus(lesson.status)}
+                          {calendarLessonStatus(lesson)}
                         </span>
                       </button>
-                    ))}
+                      );
+                    })}
                   </div>
                 ))}
               </div>

@@ -69,6 +69,36 @@ export function undoConfirmation(
         operator,
       });
     }
+    if (
+      current.outcome?.compensatedCreditId &&
+      current.outcome.compensatedUnits &&
+      !before.outcome?.compensatedCreditId
+    ) {
+      const order =
+        state.orders?.find((order) => order.id === current.orderId) ??
+        state.orders?.find((order) =>
+          order.studentIds.includes(current.studentId),
+        );
+      if (order) {
+        order.balance = Math.max(
+          0,
+          Math.round((order.balance - current.outcome.compensatedUnits) * 1e8) /
+            1e8,
+        );
+        state.credits.unshift({
+          id: randomUUID(),
+          studentId: current.studentId,
+          date: DEMO_TODAY,
+          type: "撤销补偿",
+          units: -current.outcome.compensatedUnits,
+          balance: order.balance,
+          orderId: order.id,
+          lessonId: current.id,
+          note: "撤销本次老师缺席自动补偿",
+          operator,
+        });
+      }
+    }
     state.lessons[state.lessons.indexOf(current)] = {
       ...before,
       autoSettlementPaused: true,

@@ -5,11 +5,13 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
+  LESSON_PRIMARY_STATUSES,
+  operationsNow,
+  resolveLessonOutcome,
   studentMaterialIds,
   getStudentSummary,
   addDays,
   teacherName,
-  adminCancellationAbsenceTag,
   attendanceLabels,
   isAwaitingAttendanceReceipt,
   lessonConflictLabel,
@@ -30,7 +32,11 @@ import CourseSyncLink from "./CourseSyncLink";
 import { hasSyncIssue, lessonSyncCategory } from "../lib/lessonSync";
 import "./student-courses.css";
 import "./weekly-calendar.css";
-import { CalendarStatusLegend, calendarLessonStatus } from "./CalendarStatusLegend";
+import {
+  CalendarStatusLegend,
+  calendarLessonPrimary,
+  calendarLessonStatus,
+} from "./CalendarStatusLegend";
 import "./student-statistics.css";
 
 function weekStart(date: string) {
@@ -41,7 +47,7 @@ function timeMinutes(time: string) {
   const [hour, minute] = time.split(":").map(Number);
   return hour * 60 + minute;
 }
-const statuses = ["未开始", "待确认", "已完成", "缺席", "已取消"];
+const statuses = LESSON_PRIMARY_STATUSES;
 const PROGRESS_PAGE_SIZE = 8;
 const LESSONS_PAGE_SIZE = 25;
 const FEEDBACK_INITIAL_COUNT = 2;
@@ -171,12 +177,15 @@ export default function StudentCourses({
         .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time)),
     [data.lessons, student.id],
   );
+  const now = operationsNow();
+  const outcomeOf = (lesson: Lesson) =>
+    resolveLessonOutcome(lesson, now, data.tasks);
   const filtered = lessons.filter(
     (lesson) =>
       (view === "calendar" || !from || lesson.date >= from) &&
       (view === "calendar" || !to || lesson.date <= to) &&
       (!teacherId || lesson.teacherId === teacherId) &&
-      (!status || lesson.status === status),
+      (!status || outcomeOf(lesson).primary === status),
   );
   const weekEnd = addDays(week, 6);
   const weekly = filtered.filter(
@@ -290,7 +299,7 @@ export default function StudentCourses({
   );
   const latestPhotoItemId = photoGalleryItems[0]?.itemId ?? null;
   function courseLabel(lesson: Lesson) {
-    return `${lesson.date} ${lesson.time} ${teacherName(data, lesson.teacherId)} ${lesson.duration}分钟 ${lesson.status}`;
+    return `${lesson.date} ${lesson.time} ${teacherName(data, lesson.teacherId)} ${lesson.duration}分钟 ${outcomeOf(lesson).uiLabel}`;
   }
   const activeFilters =
     (view === "list" && (!!from || !!to)) || !!teacherId || !!status;
@@ -445,7 +454,14 @@ export default function StudentCourses({
                     </tr>
                   </thead>
                   <tbody>
-                    {filtered.slice(0, visibleLessonsCount).map((lesson) => (
+                    {filtered.slice(0, visibleLessonsCount).map((lesson) => {
+                      const resolved = outcomeOf(lesson);
+                      const minutes = lesson.outcome?.minutes;
+                      const statusText = minutes
+                        ? `${resolved.uiLabel}（${minutes}分）`
+                        : resolved.uiLabel;
+                      const compUnits = lesson.outcome?.compensatedUnits;
+                      return (
                       <tr key={lesson.id}>
                         <td>{lesson.date} {lesson.time}</td>
                         <td>{lesson.duration} 分钟</td>
@@ -457,25 +473,18 @@ export default function StudentCourses({
                         <td>{teacherName(data, lesson.teacherId)}</td>
                         <td>{lesson.material || "未填写"}</td>
                         <td>
-                          <Badge
-                            tone={
-                              lesson.status === "已取消"
-                                ? "neutral"
-                                : lesson.status === "已完成"
-                                  ? "success"
-                                  : "info"
-                            }
-                          >
-                            {lesson.status}
-                          </Badge>
-                          {(lesson.incident || lesson.conflict || lesson.leaveFlag) && (
-                            <small className="danger">
-                              {lesson.incident
-                                ? `异常：${lesson.incident.reason}`
-                                : lesson.conflict
-                                  ? lessonConflictLabel(data, lesson)
-                                  : "老师请假"}
-                            </small>
+                          <div className="row wrap">
+                            <Badge tone={resolved.tone}>{statusText}</Badge>
+                            {resolved.waived && <Badge tone="info">已豁免</Badge>}
+                          </div>
+                          {resolved.pendingSubLabel && (
+                            <small className="warning">{resolved.pendingSubLabel}</small>
+                          )}
+                          {lesson.conflict && (
+                            <small className="danger">{lessonConflictLabel(data, lesson)}</small>
+                          )}
+                          {!lesson.conflict && lesson.leaveFlag && (
+                            <small className="danger">老师请假</small>
                           )}
                           {lesson.sync === "处理中" || hasSyncIssue(lesson) ? (
                             <CourseSyncLink lesson={lesson} />
@@ -484,28 +493,22 @@ export default function StudentCourses({
                           ) : null}
                         </td>
                         <td>
-                          {lesson.status === "未开始" ? (
+                          {resolved.primary === "待上课" ? (
                             "待上课"
-                          ) : lesson.status === "已取消" ? (
-                            (() => {
-                              const cancelTag = adminCancellationAbsenceTag(lesson);
-                              return cancelTag ? (
-                                <Badge
-                                  tone={cancelTag === "已豁免" ? "info" : "warning"}
-                                >
-                                  {cancelTag}
-                                </Badge>
-                              ) : (
-                                "—"
-                              );
-                            })()
+                          ) : resolved.primary === "课前取消" ? (
+                            "—"
                           ) : (
                             isAwaitingAttendanceReceipt(lesson)
                               ? "待回传"
                               : attendanceLabels(lesson).join("、") || lesson.attendance
                           )}
                         </td>
-                        <td>{lessonCharge(lesson)}</td>
+                        <td>
+                          <div>{lessonCharge(lesson)}</div>
+                          {compUnits ? (
+                            <Badge tone="success">补偿 +{compUnits} 课时</Badge>
+                          ) : null}
+                        </td>
                         <td>{lesson.note || "—"}</td>
                         <td>
                           <Button
@@ -518,7 +521,8 @@ export default function StudentCourses({
                           </Button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
                 {filtered.length > visibleLessonsCount && (
@@ -615,11 +619,13 @@ export default function StudentCourses({
                       key={day}
                       style={{ height: (endHour - startHour) * 120 }}
                     >
-                      {placed.map(({ lesson, lane }) => (
+                      {placed.map(({ lesson, lane }) => {
+                        const primary = calendarLessonPrimary(lesson, now);
+                        return (
                         <button
                           key={lesson.id}
                           aria-label={`查看课程 ${courseLabel(lesson)}`}
-                          data-status={lesson.status}
+                          data-status={primary}
                           className={`sc-calendar-lesson ${lesson.status === "已取消" ? "sc-cancelled" : lesson.status === "已完成" ? "sc-completed" : ""} ${lesson.duration < 35 ? "sc-calendar-lesson-compact" : ""}`}
                           onClick={() => openCourse(lesson.id)}
                           style={{
@@ -636,11 +642,11 @@ export default function StudentCourses({
                           </strong>
                           <span>
                             {teacherName(data, lesson.teacherId)} ·{" "}
-                            {calendarLessonStatus(lesson.status)} · {lesson.kind}
-                            {lesson.incident ? ` · ${lesson.incident.reason}` : ""}
+                            {calendarLessonStatus(lesson, now)} · {lesson.kind}
                           </span>
                         </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })}
@@ -723,7 +729,9 @@ export default function StudentCourses({
                       {(showAllMonthly
                         ? monthlyLessons
                         : monthlyLessons.slice(0, 5)
-                      ).map((lesson) => (
+                      ).map((lesson) => {
+                        const resolved = outcomeOf(lesson);
+                        return (
                         <tr key={lesson.id}>
                           <td>
                             {lesson.date} {lesson.time}
@@ -731,10 +739,11 @@ export default function StudentCourses({
                           <td>{teacherName(data, lesson.teacherId)}</td>
                           <td>{lesson.duration} 分钟</td>
                           <td>
-                            <Badge>{lesson.status}</Badge>
+                            <Badge tone={resolved.tone}>{resolved.uiLabel}</Badge>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

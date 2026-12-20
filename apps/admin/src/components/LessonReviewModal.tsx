@@ -1,24 +1,37 @@
 import { useEffect, useState } from "react";
 import {
-  cancellationCharge,
-  cancellationParty,
+  LESSON_FINALIZED_PRIMARIES,
+  LESSON_OUTCOME_CODES_BY_PRIMARY,
+  LESSON_OUTCOME_META,
+  computeLeadMinutes,
+  deriveStudentCancelOutcomeCode,
+  deriveTeacherCancelOutcomeCode,
   formatDate,
+  getStudentCancelEntitlement,
   hasFinalPayrollAttendance,
   isDemoClockEnabled,
+  isPreCancelOutcomeCode,
+  isStudentCancelOutcomeCode,
+  isTeacherCancelOutcomeCode,
   lessonAttendanceBlocker,
   needsLessonOutcomeReview,
   operationsNow,
+  resolveLessonOutcome,
+  scheduleUnits,
   type DemoState,
   type Lesson,
+  type LessonFinalizedPrimary,
+  type LessonOutcomeCode,
 } from "@crazytalk/shared";
 import { useDemo } from "@crazytalk/shared/react";
-import { Button, Drawer, Field, Modal, Select } from "@crazytalk/ui";
+import { Badge, Button, Drawer, Field, Modal, Select } from "@crazytalk/ui";
 import {
   recordAttendance as lessonRecordAttendance,
   teacherNoShowHint,
 } from "../lib/lessonAttendance";
 import { isOverdueLesson } from "../lib/lessonOrder";
 import { useBusinessAction } from "../pages/operations/common";
+import { StudentWaiverCard } from "./StudentWaiverCard";
 
 /** Check whether a pending lesson only needs final credit confirmation without extra verification. */
 export function isLessonCreditConfirmation(
@@ -65,7 +78,7 @@ export function LessonReviewDrawer({
   now?: number;
   onClose: () => void;
 }) {
-  const { data } = useDemo();
+  const { data, can } = useDemo();
   const run = useBusinessAction();
   const [liveNow, setLiveNow] = useState(operationsNow);
   useEffect(() => {
@@ -80,15 +93,14 @@ export function LessonReviewDrawer({
     : null;
   const isAccountLink = activeLesson?.attendance === "账号待关联";
 
-  const [decisionKind, setDecisionKind] = useState<"扣课" | "不扣" | "缺席">(
-    "扣课",
-  );
-  const [incident, setIncident] = useState("");
+  const [primary, setPrimary] = useState<LessonFinalizedPrimary | "">("");
+  const [selectedCode, setSelectedCode] = useState<LessonOutcomeCode | "">("");
+  const [decisionKind, setDecisionKind] = useState<"扣课" | "不扣" | "缺席">("扣课");
   const [cancelledAt, setCancelledAt] = useState("");
-  const [networkOutcome, setNetworkOutcome] = useState<"正常完课" | "取消" | "">(
-    "",
-  );
   const [delay, setDelay] = useState("");
+  const [waiverMode, setWaiverMode] = useState<
+    "none" | "entitlement" | "leader_override"
+  >("none");
   const [reason, setReason] = useState("");
   const [units, setUnits] = useState("");
   const [linkStudent, setLinkStudent] = useState(data.students[0]?.id || "");
@@ -104,42 +116,51 @@ export function LessonReviewDrawer({
       effectiveNow,
       data.reports,
     );
-    const previous = needsLessonOutcomeReview(activeLesson, effectiveNow)
-      ? (activeLesson.incident?.reason ?? "")
-      : "";
-    const party = cancellationParty(previous);
-    const tag =
-      activeLesson.teacherAttendance?.length === 1
-        ? activeLesson.teacherAttendance[0]
-        : undefined;
-    const reported =
-      !previous &&
-      !activeLesson.classInAttendanceIssue &&
-      activeLesson.classInTeacherExceptionMinutes !== undefined &&
-      (tag === "迟到" || tag === "早退");
-    setIncident(
-      finalAttendance
-        ? lessonRecordAttendance(activeLesson, effectiveNow).join("、")
-        : reported
-          ? "老师" + tag
-          : party
-            ? party + "取消"
-            : previous,
+    const resolved = resolveLessonOutcome(activeLesson, effectiveNow, data.tasks);
+    const initialCode: LessonOutcomeCode | "" = finalAttendance
+      ? (resolved.suggestedCode ?? "completed")
+      : activeLesson.classInAttendanceIssue
+        ? ""
+        : (resolved.code ?? resolved.suggestedCode ?? "");
+    if (initialCode) {
+      setPrimary(LESSON_OUTCOME_META[initialCode].primary);
+      setSelectedCode(initialCode);
+    } else {
+      setPrimary("");
+      setSelectedCode("");
+    }
+    const cancellationTime = Date.parse(
+      activeLesson.outcome?.cancelledAt ?? activeLesson.cancellation?.at ?? "",
     );
-    const cancellationTime = Date.parse(activeLesson.cancellation?.at ?? "");
     setCancelledAt(
       Number.isFinite(cancellationTime)
         ? new Date(cancellationTime + 8 * 3600000).toISOString().slice(0, 16)
         : "",
     );
-    setNetworkOutcome("");
+    const initialMin =
+      activeLesson.outcome?.minutes ??
+      activeLesson.incident?.minutes ??
+      activeLesson.classInTeacherExceptionMinutes;
+    setDelay(
+      initialMin !== undefined &&
+        (initialCode === "in_teacher_late" || initialCode === "in_teacher_early")
+        ? String(initialMin)
+        : "",
+    );
+    setWaiverMode("none");
     setReason("");
-    setDelay(reported ? String(activeLesson.classInTeacherExceptionMinutes) : "");
-    const initialUnits =
+    const planned =
       activeLesson.confirmedUnits ??
-      (finalAttendance ? activeLesson.plannedUnits : undefined);
-    setUnits(initialUnits === undefined ? "" : String(initialUnits));
-    setDecisionKind("扣课");
+      activeLesson.plannedUnits ??
+      scheduleUnits(activeLesson.duration);
+    setUnits(planned !== undefined ? String(planned) : "");
+    setDecisionKind(
+      initialCode && !LESSON_OUTCOME_META[initialCode].defaultDeduct
+        ? "不扣"
+        : initialCode === "in_student_absent"
+          ? "缺席"
+          : "扣课",
+    );
   }, [activeLesson?.id, activeLesson?.attendance]);
 
   const deciding = isAccountLink ? null : activeLesson;
@@ -153,29 +174,64 @@ export function LessonReviewDrawer({
     deciding &&
       isLessonCreditConfirmation(deciding, effectiveNow, data.reports),
   );
-  const timed =
-    !creditOnly && (incident === "老师迟到" || incident === "老师早退");
-  const party = cancellationParty(incident);
-  const network = incident.includes("网络");
-  const cancelReview =
-    !!party ||
-    incident === "教材错误或重复" ||
-    (network && networkOutcome === "取消");
   const actualCancel = cancelledAt
     ? new Date(cancelledAt + "+08:00").toISOString()
     : undefined;
-  const cancelCharge = !party
-    ? 0
-    : deciding && actualCancel
-      ? cancellationCharge(
-          deciding,
-          party,
-          party === "学员" ? "学员请假" : "老师请假",
-          deciding.cancellation?.responsibility === party &&
-            deciding.cancellation?.waived === true,
-          actualCancel,
-        )
-      : undefined;
+
+  const effectiveCode: LessonOutcomeCode | "" = selectedCode;
+
+  const meta = effectiveCode ? LESSON_OUTCOME_META[effectiveCode] : undefined;
+  const timed = !creditOnly && Boolean(meta?.requiresMinutes);
+  const needsCancelTime =
+    !creditOnly &&
+    Boolean(
+      effectiveCode &&
+        (isTeacherCancelOutcomeCode(effectiveCode) ||
+          isStudentCancelOutcomeCode(effectiveCode)),
+    );
+  const isPreCancel = Boolean(
+    effectiveCode && isPreCancelOutcomeCode(effectiveCode),
+  );
+  const canExtraWaive = can("lesson.waive_extra");
+  const entitlement = deciding
+    ? getStudentCancelEntitlement(data, deciding.studentId, deciding.id)
+    : null;
+  const plannedUnits = deciding
+    ? (deciding.plannedUnits ?? scheduleUnits(deciding.duration) ?? 1)
+    : 1;
+  const showsWaiverCard = Boolean(
+    meta?.supportsWaiver || effectiveCode === "pre_student_cancel_gt_3h",
+  );
+  const effectiveWaiverMode: "none" | "entitlement" | "leader_override" =
+    !meta?.supportsWaiver || !entitlement
+      ? "none"
+      : waiverMode === "entitlement" && entitlement.remaining > 0
+        ? "entitlement"
+        : waiverMode === "leader_override" &&
+            entitlement.remaining === 0 &&
+            canExtraWaive
+          ? "leader_override"
+          : "none";
+
+  const forcedNoDeduct = Boolean(
+    effectiveCode &&
+      (effectiveCode === "in_teacher_absent" ||
+        effectiveCode === "in_teacher_material" ||
+        effectiveCode.startsWith("post_cs_error_") ||
+        (isPreCancel && effectiveCode !== "pre_student_cancel_lt_3h") ||
+        effectiveWaiverMode !== "none"),
+  );
+  const finalDecision: "扣课" | "不扣" | "缺席" = forcedNoDeduct
+    ? "不扣"
+    : effectiveCode === "pre_student_cancel_lt_3h"
+      ? "扣课"
+      : decisionKind;
+  const allowsCreditChoice = Boolean(
+    effectiveCode &&
+      !forcedNoDeduct &&
+      !isPreCancel &&
+      !meta?.supportsWaiver,
+  );
   const balance = deciding ? student(deciding.studentId)?.balance : undefined;
 
   return (
@@ -190,40 +246,46 @@ export function LessonReviewDrawer({
             <Button
               variant="primary"
               disabled={
-                !incident ||
-                (!!party && !actualCancel) ||
-                (network && !networkOutcome) ||
-                ((!creditOnly || decisionKind === "不扣") && !reason.trim()) ||
+                !effectiveCode ||
+                (needsCancelTime && !actualCancel) ||
+                ((!creditOnly ||
+                  (finalDecision === "不扣" && effectiveWaiverMode === "none")) &&
+                  !reason.trim()) ||
                 (timed &&
                   (!delay ||
                     !Number.isInteger(Number(delay)) ||
                     Number(delay) < 0)) ||
-                (!cancelReview &&
-                  decisionKind !== "不扣" &&
+                (finalDecision !== "不扣" &&
                   (!units.trim() ||
                     !Number.isFinite(Number(units)) ||
                     Number(units) <= 0))
               }
               onClick={async () =>
                 deciding &&
+                effectiveCode &&
                 (await run(
                   {
                     type: "lesson.resolve",
                     ids: [deciding.id],
-                    decision: cancelReview
-                      ? (cancelCharge ?? 0) > 0
-                        ? "扣课"
-                        : "不扣"
-                      : decisionKind,
-                    cancelledAt: party ? actualCancel : undefined,
-                    networkOutcome:
-                      network && networkOutcome ? networkOutcome : undefined,
-                    conclusion: creditOnly ? undefined : incident,
+                    decision: finalDecision,
+                    outcomeCode: effectiveCode,
+                    conclusion: creditOnly
+                      ? undefined
+                      : LESSON_OUTCOME_META[effectiveCode].subLabel,
+                    cancelledAt: needsCancelTime ? actualCancel : undefined,
                     minutes: timed ? Number(delay) : undefined,
+                    waived: effectiveWaiverMode !== "none",
+                    waiverMode: effectiveWaiverMode,
                     reason:
                       reason.trim() ||
-                      (creditOnly ? "按 ClassIn 最终考勤确认学员课时" : ""),
-                    ...(!cancelReview && decisionKind !== "不扣"
+                      (effectiveWaiverMode === "entitlement"
+                        ? "使用新购免扣权益确认学员缺席"
+                        : effectiveWaiverMode === "leader_override"
+                          ? "教务组长特批免扣课时"
+                          : creditOnly
+                            ? "按 ClassIn 最终考勤确认学员课时"
+                            : ""),
+                    ...(finalDecision !== "不扣"
                       ? { units: Number(units) }
                       : {}),
                   },
@@ -294,80 +356,117 @@ export function LessonReviewDrawer({
               </table>
             </div>
             {creditOnly ? (
-              <p>
-                ClassIn 最终考勤：
-                {lessonRecordAttendance(deciding, effectiveNow).join("、")}。
-              </p>
+              <div className="inset row between wrap">
+                <span>
+                  ClassIn 最终考勤：
+                  <strong>
+                    {lessonRecordAttendance(deciding, effectiveNow).join("、")}
+                  </strong>
+                </span>
+                {meta && <Badge tone={meta.tone}>{meta.uiLabel}</Badge>}
+              </div>
             ) : (
-              <Field label="核实结论" required>
-                <Select
-                  value={incident}
-                  placeholder="请选择核实结论"
-                  onValueChange={(value) => {
-                    if (value !== incident) setDelay("");
-                    setIncident(value);
-                    setDecisionKind(
-                      value === "老师缺席"
-                        ? "不扣"
-                        : value === "学员缺席"
-                          ? "缺席"
-                          : "扣课",
-                    );
-                  }}
-                >
-                  {[
-                    "正常上课",
-                    "老师缺席",
-                    "学员缺席",
-                    "老师迟到",
-                    "老师早退",
-                    "学员取消",
-                    "学员网络设备问题",
-                    "老师取消",
-                    "老师网络设备问题",
-                    "教材错误或重复",
-                    "换老师",
-                    "换时间",
-                    "停课",
-                    "误操作",
-                    "其他",
-                  ].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </Select>
-              </Field>
+              <div className="sc-cancel-grid-2">
+                <Field label="一级状态" required>
+                  <Select
+                    aria-label="一级状态"
+                    value={primary}
+                    placeholder="请选择一级状态"
+                    onValueChange={(value) => {
+                      const nextPrimary = value as LessonFinalizedPrimary;
+                      setPrimary(nextPrimary);
+                      const firstCode =
+                        LESSON_OUTCOME_CODES_BY_PRIMARY[nextPrimary][0];
+                      setSelectedCode(firstCode);
+                      setWaiverMode("none");
+                      setDelay("");
+                      const nextMeta = LESSON_OUTCOME_META[firstCode];
+                      setDecisionKind(
+                        !nextMeta.defaultDeduct
+                          ? "不扣"
+                          : firstCode === "in_student_absent"
+                            ? "缺席"
+                            : "扣课",
+                      );
+                    }}
+                  >
+                    {LESSON_FINALIZED_PRIMARIES.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <Field label="二级状态（核实结论）" required>
+                  <Select
+                    aria-label="核实结论"
+                    value={selectedCode}
+                    placeholder="请选择二级状态"
+                    onValueChange={(value) => {
+                      const nextCode = value as LessonOutcomeCode;
+                      if (nextCode !== selectedCode) setDelay("");
+                      setSelectedCode(nextCode);
+                      setPrimary(LESSON_OUTCOME_META[nextCode].primary);
+                      setWaiverMode("none");
+                      const nextMeta = LESSON_OUTCOME_META[nextCode];
+                      setDecisionKind(
+                        !nextMeta.defaultDeduct
+                          ? "不扣"
+                          : nextCode === "in_student_absent"
+                            ? "缺席"
+                            : "扣课",
+                      );
+                    }}
+                  >
+                    {(primary
+                      ? LESSON_OUTCOME_CODES_BY_PRIMARY[primary]
+                      : LESSON_FINALIZED_PRIMARIES.flatMap(
+                          (p) => LESSON_OUTCOME_CODES_BY_PRIMARY[p],
+                        )
+                    ).map((code) => (
+                      <option key={code} value={code}>
+                        {LESSON_OUTCOME_META[code].uiLabel}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+              </div>
             )}
-            {party && (
-              <Field label="实际取消时间（北京时间）" required>
+            {needsCancelTime && (
+              <Field
+                label="实际取消时间（北京时间）"
+                required
+                hint="系统将按实际取消时间自动归类取消档位（老师 24h 内 / 1-5 天 / >5 天；学员 3h 内 / 3h 前）。"
+              >
                 <input
                   type="datetime-local"
                   value={cancelledAt}
-                  onChange={(e) => setCancelledAt(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setCancelledAt(nextVal);
+                    if (nextVal && deciding && selectedCode) {
+                      const nextIso = new Date(nextVal + "+08:00").toISOString();
+                      const lead = computeLeadMinutes(deciding, nextIso);
+                      if (lead !== null) {
+                        if (isTeacherCancelOutcomeCode(selectedCode)) {
+                          const derived = deriveTeacherCancelOutcomeCode(lead);
+                          setSelectedCode(derived);
+                          setDecisionKind("不扣");
+                        } else if (isStudentCancelOutcomeCode(selectedCode)) {
+                          const derived = deriveStudentCancelOutcomeCode(lead);
+                          setSelectedCode(derived);
+                          setDecisionKind(
+                            derived === "pre_student_cancel_lt_3h" ? "扣课" : "不扣",
+                          );
+                          if (derived !== "pre_student_cancel_lt_3h") {
+                            setWaiverMode("none");
+                          }
+                        }
+                      }
+                    }
+                  }}
                 />
               </Field>
-            )}
-            {network && (
-              <Field label="实际上课结果" required>
-                <Select
-                  value={networkOutcome}
-                  placeholder="请选择实际上课结果"
-                  onValueChange={(v) =>
-                    setNetworkOutcome(v as "正常完课" | "取消")
-                  }
-                >
-                  <option>正常完课</option>
-                  <option>取消</option>
-                </Select>
-              </Field>
-            )}
-            {cancelReview && cancelCharge !== undefined && (
-              <p>
-                核定为取消，本节
-                {cancelCharge
-                  ? `扣 ${cancelCharge} 课时`
-                  : "不扣课时，已扣课时将退回"}
-                。
-              </p>
             )}
             {timed && (
               <Field label="核实分钟数" required>
@@ -379,26 +478,58 @@ export function LessonReviewDrawer({
                 />
               </Field>
             )}
-            {incident && !cancelReview && incident !== "老师缺席" && (
+            {meta && (
+              <div className="inset">
+                <div className="row between wrap" style={{ marginBottom: 4 }}>
+                  <strong>最终展示：{meta.uiLabel}</strong>
+                  <Badge tone={meta.tone}>{meta.primary}</Badge>
+                </div>
+                <small style={{ display: "block" }}>
+                  学员端：{meta.studentRuleText}
+                  {meta.autoCompensate
+                    ? `（本节将自动补偿 +${plannedUnits} 课时）`
+                    : ""}
+                </small>
+                <small style={{ display: "block", marginTop: 2 }}>
+                  老师端：{meta.teacherRuleText}
+                </small>
+              </div>
+            )}
+            {showsWaiverCard && entitlement && (
+              <StudentWaiverCard
+                scenario={
+                  effectiveCode === "pre_student_cancel_gt_3h"
+                    ? "over_3h"
+                    : effectiveCode === "in_student_absent"
+                      ? "student_absent"
+                      : "within_3h"
+                }
+                entitlement={entitlement}
+                plannedUnits={plannedUnits}
+                waiverMode={waiverMode}
+                canExtraWaive={canExtraWaive}
+                onChange={(next) => {
+                  setWaiverMode(next);
+                  if (effectiveCode === "in_student_absent") {
+                    setDecisionKind(next !== "none" ? "不扣" : "缺席");
+                  }
+                }}
+              />
+            )}
+            {allowsCreditChoice && (
               <Field label="课时处理">
                 <Select
-                  value={decisionKind === "不扣" ? "不扣" : "扣课"}
+                  value={finalDecision === "不扣" ? "不扣" : "扣课"}
                   onValueChange={(v) =>
-                    setDecisionKind(
-                      v === "不扣"
-                        ? "不扣"
-                        : incident === "学员缺席"
-                          ? "缺席"
-                          : "扣课",
-                    )
+                    setDecisionKind(v === "不扣" ? "不扣" : "扣课")
                   }
                 >
-                  <option>扣课</option>
-                  <option>不扣</option>
+                  <option value="扣课">扣课</option>
+                  <option value="不扣">不扣</option>
                 </Select>
               </Field>
             )}
-            {incident && !cancelReview && decisionKind !== "不扣" && (
+            {effectiveCode && finalDecision !== "不扣" && (
               <Field
                 label="本节扣课数量"
                 required
@@ -413,24 +544,33 @@ export function LessonReviewDrawer({
                 />
               </Field>
             )}
-            {incident && !cancelReview && (
+            {effectiveCode && (
               <p>
-                {decisionKind === "不扣" ? "本节不扣课" : "本节扣课"} · 当前余额{" "}
+                {finalDecision === "不扣" ? "本节不扣课" : "本节扣课"} · 当前余额{" "}
                 {balance ?? "—"} 课时
                 {balance !== undefined &&
-                  (decisionKind === "不扣" || Number(units) > 0) &&
-                  `，处理后 ${balance - (decisionKind === "不扣" ? 0 : Number(units))} 课时`}
+                  (finalDecision === "不扣" || Number(units) > 0) &&
+                  `，处理后 ${
+                    balance -
+                    (finalDecision === "不扣" ? 0 : Number(units)) +
+                    (meta?.autoCompensate ? plannedUnits : 0)
+                  } 课时${meta?.autoCompensate ? `（含自动补偿 +${plannedUnits} 课时）` : ""}`}
               </p>
             )}
             <Field
               label={creditOnly ? "课时处理说明" : "核实依据"}
-              required={!creditOnly || decisionKind === "不扣"}
+              required={
+                !creditOnly ||
+                (finalDecision === "不扣" && effectiveWaiverMode === "none")
+              }
             >
               <textarea
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder={
-                  creditOnly ? "免扣课时请填写原因" : "例如：老师未到场，已与学员确认"
+                  creditOnly
+                    ? "免扣或特批请填写原因"
+                    : "例如：老师未到场，已与学员确认"
                 }
               />
             </Field>

@@ -418,7 +418,7 @@ it("edits all payroll rules together and opens teacher and SO rates only on dema
   fireEvent.click(screen.getByRole("tab", { name: "薪资规则" }));
   expect(screen.queryByLabelText("结算周期")).toBeNull();
   for (const [name, count] of [
-    ["底薪与缺席", 3], ["全勤与奖励", 4], ["迟到与取消扣款", 5], ["差评扣款", 1],
+    ["底薪与缺席", 2], ["全勤与奖励", 4], ["迟到与取消扣款", 6], ["差评扣款", 1],
   ] as const) {
     const section = within(screen.getByRole("region", { name }));
     expect(section.getByRole("heading", { name })).toBeTruthy();
@@ -892,24 +892,22 @@ it("悬停金额展示分两行计薪验算，OP 扣回行比例列显示扣回"
   }
 });
 
-it("从待核的网络取消课酬打开处理表单", () => {
+it("老师网络设备问题直接按 2 倍计扣款并展示计算口径，不产生待核阻塞", () => {
   const { data, lesson } = statementFixture();
   data.lessons = [
     {
       ...lesson,
-      status: "已取消",
-      incident: { ...lesson.incident, reason: "网络问题" },
+      status: "已完成",
+      outcome: { code: "in_teacher_network", source: "manual" },
+      incident: { ...lesson.incident, reason: "老师网络设备问题" },
     },
   ];
   const detail = openLessonStatement(data);
-  const row = within(detail.getByText("网络取消课酬待核").closest("tr")!);
-  fireEvent.click(row.getByRole("button", { name: "核实" }));
-  const dialog = screen.getByRole("dialog", { name: "核实薪资明细" });
-  const review = within(dialog);
-  expect(review.getByText(/请逐项核定老师及 SO 本节应得课酬/)).toBeTruthy();
-  expect(review.getByLabelText(/本节老师应得课酬/)).toBeTruthy();
-  expect(review.getByLabelText(/本节 SO 应得课酬/)).toBeTruthy();
-  expect(review.getByRole("button", { name: "保存处理结果" })).toBeTruthy();
+  const table = within(detail.getByRole("table", { name: "薪资明细" }));
+  const row = within(table.getByText("老师网络设备问题扣款").closest("tr")!);
+  expect(row.getByText("-360")).toBeTruthy();
+  expect(row.getByText("2 倍")).toBeTruthy();
+  expect(table.queryByText("网络取消课酬待核")).toBeNull();
 });
 
 it("独立计薪方式列、分类核对分组、二次确认弹窗及 catalog 零教师 SO 单价", async () => {

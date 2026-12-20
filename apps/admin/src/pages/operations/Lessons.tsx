@@ -1,11 +1,18 @@
-import { isDemoClockEnabled, operationsNow } from "@crazytalk/shared";
 import {
+  isDemoClockEnabled,
+  operationsNow,
+  LESSON_FINALIZED_PRIMARIES,
+  LESSON_OUTCOME_CODES_BY_PRIMARY,
+  LESSON_OUTCOME_META,
+  LESSON_PRIMARY_STATUSES,
   purchasedDelivery,
   organizationView,
   getStateIndexes,
-  adminCancellationAbsenceTag,
   lessonConflictLabel,
   lessonNetworkDisplayStatus,
+  resolveLessonOutcome,
+  type LessonOutcomeCode,
+  type LessonPrimaryStatus,
 } from "@crazytalk/shared";
 import CourseSyncLink from "../../components/CourseSyncLink";
 import {
@@ -17,7 +24,10 @@ import {
 import { StudentLessonDrawer } from "../../components/StudentLessonDrawer";
 import { resolveLessonNetworkSummary } from "../../lib/demoNetworkFixtures";
 import { lessonSyncCategory, syncCategories } from "../../lib/lessonSync";
-import { lessonRecordStatus, lessonStatusLabel } from "../../lib/lessonStatus";
+import {
+  lessonRecordStatus,
+  normalizePrimaryStatusFilter,
+} from "../../lib/lessonStatus";
 import { compareLessonRecords, isOverdueLesson } from "../../lib/lessonOrder";
 import ListPagination from "../../components/ListPagination";
 import {
@@ -35,7 +45,7 @@ import {
   Clock3,
   CalendarDays,
   CircleCheck,
-  CalendarX2,
+  AlertTriangle,
 } from "lucide-react";
 import { useDemo } from "@crazytalk/shared/react";
 import { formatDate, type Lesson } from "@crazytalk/shared";
@@ -49,7 +59,7 @@ import {
   SearchInput,
   Tabs,
 } from "@crazytalk/ui";
-import { exportCsv, tone } from "./common";
+import { exportCsv } from "./common";
 import "./operations.css";
 export default function Lessons() {
   const { data: allData, can } = useDemo();
@@ -61,8 +71,8 @@ export default function Lessons() {
   }, []);
   const recordAttendance = (lesson: Lesson) =>
     lessonRecordAttendance(lesson, now);
-  const recordStatus = (lesson: Lesson) =>
-    lessonStatusLabel(lessonRecordStatus(lesson, now));
+  const outcomeOf = (lesson: Lesson) =>
+    resolveLessonOutcome(lesson, now, allData.tasks);
   const networkStatusOf = (lesson: Lesson) => {
     const resolved = resolveLessonNetworkSummary(lesson);
     if (resolved) return resolved.status;
@@ -87,7 +97,14 @@ export default function Lessons() {
   const view = params.get("view") === "unsynced" ? "all" : params.get("view") || "all";
   const syncCategory = params.get("syncCategory") || "";
   const query = params.get("q") || "";
-  const statusFilter = lessonStatusLabel(params.get("status") || "");
+  const primaryFilter: LessonPrimaryStatus | "" = normalizePrimaryStatusFilter(
+    params.get("status") || "",
+  );
+  const rawSubFilter = params.get("subStatus") || "";
+  const subFilter: LessonOutcomeCode | "" =
+    rawSubFilter && rawSubFilter in LESSON_OUTCOME_META
+      ? (rawSubFilter as LessonOutcomeCode)
+      : "";
   const filteredStudentId =
     data.studentIdAliases?.[params.get("student") || ""] ??
     params.get("student");
@@ -148,8 +165,8 @@ export default function Lessons() {
           lessonRecordStatus(l, now) === params.get("bookingStatus")) &&
         (!params.get("attendance") ||
           recordAttendance(l).includes(params.get("attendance") || "") ||
-          adminCancellationAbsenceTag(l) === params.get("attendance") ||
           (params.get("attendance") === "待核实" && recordAttendance(l).includes("数据缺失"))) &&
+        (!subFilter || outcomeOf(l).code === subFilter) &&
         (view !== "attendance" ||
           (l.status !== "已取消" &&
             (Boolean(l.studentIn) ||
@@ -164,36 +181,47 @@ export default function Lessons() {
             .includes(query.toLowerCase())),
     )
     .sort((a, b) => compareLessonRecords(a, b, now));
-  const pending = matching.filter((l) => recordStatus(l) === "待确认");
+  const pending = matching.filter((l) => outcomeOf(l).primary === "待确认");
   const filtered = matching.filter((l) =>
     tab === "confirm"
-      ? recordStatus(l) === "待确认"
-      : !params.get("status") || recordStatus(l) === statusFilter,
+      ? outcomeOf(l).primary === "待确认"
+      : !primaryFilter || outcomeOf(l).primary === primaryFilter,
   );
+  const preCancelledCount = filtered.filter(
+    (lesson) => outcomeOf(lesson).primary === "课前取消",
+  ).length;
+  const exceptionCount = filtered.filter((lesson) => {
+    const p = outcomeOf(lesson).primary;
+    return p === "课中异常" || p === "课后异常";
+  }).length;
   const recordStats = [
     {
       label: "课程记录数",
       value: filtered.length,
       icon: CalendarDays,
       tone: "total",
+      sub: undefined as string | undefined,
     },
     {
-      label: "待上课数",
-      value: filtered.filter((lesson) => recordStatus(lesson) === "未开始").length,
+      label: "待上课",
+      value: filtered.filter((lesson) => outcomeOf(lesson).primary === "待上课").length,
       icon: Clock3,
       tone: "upcoming",
+      sub: undefined as string | undefined,
     },
     {
-      label: "已完成数",
-      value: filtered.filter((lesson) => lesson.status === "已完成").length,
+      label: "已完课",
+      value: filtered.filter((lesson) => outcomeOf(lesson).primary === "完课").length,
       icon: CircleCheck,
       tone: "completed",
+      sub: undefined as string | undefined,
     },
     {
-      label: "已取消数",
-      value: filtered.filter((lesson) => lesson.status === "已取消").length,
-      icon: CalendarX2,
+      label: "取消与异常",
+      value: preCancelledCount + exceptionCount,
+      icon: AlertTriangle,
       tone: "cancelled",
+      sub: `课前取消 ${preCancelledCount} · 课中/课后异常 ${exceptionCount}`,
     },
   ];
   const pageCount = Math.max(1, Math.ceil(filtered.length / 25));
@@ -220,17 +248,22 @@ export default function Lessons() {
               size="sm"
               onClick={() =>
                 exportCsv("上课记录", [
-                  ["日期", "时间", "课程类型", "学员", "老师", "状态", "网络情况", "扣课"],
-                  ...filtered.map((l) => [
-                    l.date,
-                    l.time,
-                    l.kind,
-                    student(l.studentId)?.name || "",
-                    teacher(l.teacherId)?.name || "",
-                    recordStatus(l),
-                    networkStatusOf(l),
-                    l.deducted ? "已扣" : "未扣",
-                  ]),
+                  ["日期", "时间", "课程类型", "学员", "老师", "一级状态", "二级状态", "网络情况", "扣课", "自动补偿"],
+                  ...filtered.map((l) => {
+                    const out = outcomeOf(l);
+                    return [
+                      l.date,
+                      l.time,
+                      l.kind,
+                      student(l.studentId)?.name || "",
+                      teacher(l.teacherId)?.name || "",
+                      out.primary,
+                      out.uiLabel,
+                      networkStatusOf(l),
+                      l.deducted ? `已扣 ${l.confirmedUnits ?? 0}` : out.waived ? "免扣（已豁免）" : "未扣",
+                      out.compensatedUnits ? `+${out.compensatedUnits}` : "",
+                    ];
+                  }),
                 ])
               }
             />
@@ -239,7 +272,7 @@ export default function Lessons() {
       />
       <section aria-label="上课记录统计" className="lesson-summary">
         <div className="lesson-summary-grid">
-          {recordStats.map(({ label, value, icon: Icon, tone }) => (
+          {recordStats.map(({ label, value, icon: Icon, tone, sub }) => (
             <article
               key={label}
               className={`lesson-summary-card is-${tone}`}
@@ -251,6 +284,7 @@ export default function Lessons() {
                   <strong>{value}</strong>
                   <span>节</span>
                 </div>
+                {sub && <small className="muted" style={{ display: "block", marginTop: 4 }}>{sub}</small>}
               </div>
               <span className="lesson-summary-icon">
                 <Icon size={22} strokeWidth={1.7} aria-hidden="true" />
@@ -259,13 +293,13 @@ export default function Lessons() {
           ))}
         </div>
         <small className="lesson-summary-note">
-          当前筛选范围 ·
-          包含全部分页；待确认及历史缺席记录计入课程记录数，未计入已完成。
+          当前筛选范围 · 包含全部分页；待确认课程计入课程记录数，结案后归入已完课、课前取消或课中/课后异常。
         </small>
       </section>
       {(delivery ||
         params.has("from") ||
         params.has("status") ||
+        params.has("subStatus") ||
         params.has("bookingStatus") ||
         params.has("attendance") ||
         params.has("student") ||
@@ -281,7 +315,8 @@ export default function Lessons() {
               · {params.get("project") || "全部项目"} ·{" "}
               {affectedLessonSet
                 ? `受影响课程（${affectedLessonSet.size} 节）`
-                : statusFilter ||
+                : (subFilter ? LESSON_OUTCOME_META[subFilter].uiLabel : "") ||
+                  primaryFilter ||
                   params.get("attendance") ||
                   params.get("bookingStatus") ||
                   (view === "attendance" ? "有效出勤记录" : "全部课程")}
@@ -358,20 +393,61 @@ export default function Lessons() {
           </Select>
           <Select
             aria-label="处理状态"
-            value={tab === "confirm" ? "待确认" : statusFilter}
+            value={tab === "confirm" ? "待确认" : primaryFilter}
             onValueChange={(v) => {
               const next = new URLSearchParams(params);
-              next.set("status", v);
+              if (v) next.set("status", v);
+              else next.delete("status");
+              if (
+                subFilter &&
+                v &&
+                LESSON_OUTCOME_META[subFilter].primary !== v
+              ) {
+                next.delete("subStatus");
+              }
               next.set("tab", "all");
               setParams(next);
             }}
           >
             <option value="">全部状态</option>
-            {["未开始", "待确认", "已结束", "已取消"].map((v) => (
+            {LESSON_PRIMARY_STATUSES.map((v) => (
               <option key={v} value={v}>
                 {v}
               </option>
             ))}
+          </Select>
+          <Select
+            aria-label="细分状态"
+            value={subFilter}
+            onValueChange={(v) => {
+              const next = new URLSearchParams(params);
+              if (v) {
+                next.set("subStatus", v);
+                if (v in LESSON_OUTCOME_META) {
+                  next.set(
+                    "status",
+                    LESSON_OUTCOME_META[v as LessonOutcomeCode].primary,
+                  );
+                }
+                next.set("tab", "all");
+              } else {
+                next.delete("subStatus");
+              }
+              setParams(next);
+            }}
+          >
+            <option value="">全部细分状态</option>
+            {(primaryFilter &&
+            (LESSON_FINALIZED_PRIMARIES as readonly string[]).includes(primaryFilter)
+              ? [primaryFilter as (typeof LESSON_FINALIZED_PRIMARIES)[number]]
+              : LESSON_FINALIZED_PRIMARIES
+            )
+              .flatMap((group) => LESSON_OUTCOME_CODES_BY_PRIMARY[group])
+              .map((code) => (
+                <option key={code} value={code}>
+                  {LESSON_OUTCOME_META[code].uiLabel}
+                </option>
+              ))}
           </Select>
           <Select
             aria-label="考勤情况"
@@ -450,10 +526,19 @@ export default function Lessons() {
             </thead>
             <tbody>
               {visible.map((l) => {
+                const resolved = outcomeOf(l);
                 const noShowHint = teacherNoShowHint(l);
                 const labels = recordAttendance(l);
-                const cancelTag = adminCancellationAbsenceTag(l);
                 const overdueReview = isOverdueLesson(l, now) && labels.includes("待核实");
+                const showAttendance =
+                  resolved.primary !== "课前取消" && resolved.primary !== "待上课";
+                const exceptionMinutes =
+                  resolved.code === "in_teacher_late" ||
+                  resolved.code === "in_teacher_early"
+                    ? (l.outcome?.minutes ??
+                      l.incident?.minutes ??
+                      l.classInTeacherExceptionMinutes)
+                    : undefined;
                 return (
                   <tr key={l.id} aria-label={`课程 ${l.id}`}>
                     <td>
@@ -482,9 +567,24 @@ export default function Lessons() {
                       </Link>
                     </td>
                     <td>
-                      <Badge tone={tone(recordStatus(l))}>
-                        {recordStatus(l)}
-                      </Badge>
+                      <div className="row wrap" style={{ gap: 4 }}>
+                        <Badge tone={resolved.tone}>
+                          {resolved.uiLabel}
+                          {exceptionMinutes !== undefined && exceptionMinutes > 0
+                            ? `（${exceptionMinutes}分）`
+                            : ""}
+                        </Badge>
+                        {resolved.waived && (
+                          <Badge tone="info">已豁免</Badge>
+                        )}
+                      </div>
+                      {resolved.pendingSubLabel &&
+                        resolved.pendingSubLabel !== "等待回传" &&
+                        resolved.pendingSubLabel !== "待核实" && (
+                          <small className="muted" style={{ display: "block", marginTop: 2 }}>
+                            {resolved.pendingSubLabel}
+                          </small>
+                        )}
                     </td>
                     <td>
                       {noShowHint && <small>{noShowHint}</small>}
@@ -506,22 +606,18 @@ export default function Lessons() {
                       {l.conflict && <small>{lessonConflictLabel(data, l)}</small>}
                     </td>
                     <td>
-                      {!labels.length && !cancelTag && (
+                      {!showAttendance || !labels.length ? (
                         <span className="muted">—</span>
+                      ) : (
+                        labels.map((label) => (
+                          <Badge
+                            key={label}
+                            tone={label === "正常" ? "success" : "warning"}
+                          >
+                            {label}
+                          </Badge>
+                        ))
                       )}
-                      {cancelTag && (
-                        <Badge tone={cancelTag === "已豁免" ? "info" : "warning"}>
-                          {cancelTag}
-                        </Badge>
-                      )}
-                      {labels.map((label) => (
-                        <Badge
-                          key={label}
-                          tone={label === "正常" ? "success" : "warning"}
-                        >
-                          {label}
-                        </Badge>
-                      ))}
                     </td>
                     <td>
                       {(() => {
@@ -544,13 +640,30 @@ export default function Lessons() {
                       })()}
                     </td>
                     <td>
-                      {l.deducted
-                        ? `已扣 ${l.confirmedUnits ?? 0} 课时`
-                        : l.status === "待确认"
-                          ? (creditConfirmation(l) ? "待确认课时" : labels.includes("等待回传") ? "待确认" : "待核实")
-                          : l.status === "未开始"
-                            ? "尚未结算"
-                            : "不扣课时"}
+                      <div className="row wrap" style={{ gap: 4 }}>
+                        <span>
+                          {l.deducted
+                            ? `已扣 ${l.confirmedUnits ?? 0} 课时`
+                            : l.status === "未开始"
+                              ? "尚未结算"
+                              : resolved.primary === "待确认"
+                                ? (creditConfirmation(l)
+                                    ? "待确认课时"
+                                    : labels.includes("等待回传")
+                                      ? "待确认"
+                                      : "待核实")
+                                : resolved.waived
+                                  ? resolved.waiverType === "leader_override"
+                                    ? "免扣（组长特批）"
+                                    : "免扣（套餐权益）"
+                                  : "不扣课时"}
+                        </span>
+                        {resolved.compensatedUnits ? (
+                          <Badge tone="success">
+                            补偿 +{resolved.compensatedUnits}
+                          </Badge>
+                        ) : null}
+                      </div>
                     </td>
                     <td>
                       <CourseSyncLink lesson={l} />

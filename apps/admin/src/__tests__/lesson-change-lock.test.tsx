@@ -78,7 +78,7 @@ describe("StudentLessonDrawer 20 分钟锁窗 UI 校验", () => {
     await testAct(async () => {
       fireEvent.click(incidentBtn);
     });
-    expect(screen.getByRole("heading", { name: "登记课程异常" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "登记课中异常" })).toBeTruthy();
   });
 
   it("距开课超过 20 分钟（25 分钟）仍正常提供取消课程与调课入口", () => {

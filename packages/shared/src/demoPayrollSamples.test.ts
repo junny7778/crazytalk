@@ -160,7 +160,8 @@ it("最终回传的老师缺席不扣学员课时，刚结束的课继续等待�
   expect(absent).toMatchObject({attendance: "老师缺席", teacherIn: "", teacherOut: "",
     studentAttendance: ["正常"], teacherAttendance: ["缺席"], status: "已完成", deducted: false});
   expect(hasFinalPayrollAttendance(absent)).toBe(true);
-  expect(data.credits.filter(c => c.lessonId === absent.id)).toEqual([]);
+  expect(data.credits.filter(c => c.lessonId === absent.id && c.type === "扣课")).toEqual([]);
+  expect(data.credits.filter(c => c.lessonId === absent.id && c.type === "补偿")).toHaveLength(1);
   const teacher = data.teachers.find(t => t.id === absent.teacherId)!;
   const rows = halfMonthStatement(data, teacher, "2026-10-2", DEMO_NOW).rows.filter(r => r.source === absent.id);
   expect(rows.map(r => [r.title, r.teacher, r.office])).toEqual([["老师缺席", -3 * teacher.rate * absent.confirmedUnits!, 0]]);

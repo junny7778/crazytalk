@@ -109,7 +109,17 @@ describe("half-month payroll", () => {
       gatedLesson,
       {
         ...gatedLesson,
-        id: "half",
+        id: "in-class-student-absent",
+        status: "已完成",
+        attendance: "学员缺席",
+        teacherAttendance: ["正常"],
+        studentAttendance: ["缺席"],
+        attendanceFinal: { 老师: true, 学员: true },
+        outcome: { code: "in_student_absent", source: "manual" },
+      },
+      {
+        ...gatedLesson,
+        id: "pre-cancel-lt-30m",
         status: "已取消",
         cancellation: {
           at: "2026-11-02T18:31:00+08:00",
@@ -133,7 +143,7 @@ describe("half-month payroll", () => {
     const blocked = halfMonthStatement(data, teacher, period);
     expect(blocked.rows).toEqual([
       expect.objectContaining({ source: "pay-test", category: "待核", title: "待老师下课打卡传图" }),
-      expect.objectContaining({ source: "half", teacher: 90, office: 30 }),
+      expect.objectContaining({ source: "in-class-student-absent", teacher: 90, office: 30 }),
     ]);
 
     const draft = {
@@ -165,7 +175,7 @@ describe("half-month payroll", () => {
     const statement = halfMonthStatement(data, teacher, period);
     expect(statement.rows).toEqual([
       expect.objectContaining({ source: "pay-test", teacher: 180, office: 60 }),
-      expect.objectContaining({ source: "half", teacher: 90, office: 30 }),
+      expect.objectContaining({ source: "in-class-student-absent", teacher: 90, office: 30 }),
     ]);
     expect(canAutoSettleLesson(draft, Date.parse(afterPeriod), data.reports)).toBe(true);
     expect(
@@ -212,7 +222,7 @@ describe("half-month payroll", () => {
     const rows = halfMonthStatement(data, teacher, period).rows;
     expect(
       rows.filter((r) => r.category === "扣款").map((r) => r.teacher),
-    ).toEqual([-6, -18, -540, -360, -180]);
+    ).toEqual([-6, -18, -540, -360, -90]);
     expect(rows.find(r => r.key === "attendance:late-10")).toMatchObject({
       quantity: 10, quantityUnit: "分钟", teacherUnitPrice: 2, teacher: -18,
     });

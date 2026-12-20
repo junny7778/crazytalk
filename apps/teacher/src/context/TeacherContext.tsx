@@ -179,7 +179,11 @@ export function TeacherPortalProvider({
         if (
           lesson.status === "已取消" ||
           isTeacherAbsent(lesson) ||
-          isTeacherStudentAbsent(lesson, studentCancelMinutes)
+          isTeacherStudentAbsent(lesson, studentCancelMinutes) ||
+          lesson.outcome?.code === "in_teacher_network" ||
+          lesson.outcome?.code === "in_teacher_material" ||
+          lesson.outcome?.code === "post_cs_error_student_notified" ||
+          lesson.outcome?.code === "post_cs_error_teacher_notified"
         ) {
           return false;
         }

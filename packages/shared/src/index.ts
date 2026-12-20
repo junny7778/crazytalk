@@ -19,6 +19,7 @@ export * from "./teacherFixedExpansion";
 export * from "./studentProgress";
 
 export * from "./lessonAttendance";
+export * from "./lessonOutcome";
 
 export * from "./scheduleCredits";
 

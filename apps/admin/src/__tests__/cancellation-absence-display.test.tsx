@@ -97,7 +97,7 @@ function lessonFixture(): {
 }
 
 describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
-  it("管理端上课记录在保留已取消状态下，3小时内未豁免标学员缺席、豁免标已豁免", () => {
+  it("管理端上课记录展示二级取消状态，3小时内取消不误标学员缺席、豁免标已豁免", () => {
     const { data } = lessonFixture();
     context.useDemo.mockReturnValue({
       data,
@@ -118,28 +118,41 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     );
 
     const rowWithin3h = within(screen.getByRole("row", { name: "课程 l-within-3h" }));
-    expect(rowWithin3h.getByText("已取消")).toBeTruthy();
-    expect(rowWithin3h.getByText("学员缺席")).toBeTruthy();
+    expect(rowWithin3h.getByText("课前-学员3h内取消")).toBeTruthy();
+    expect(rowWithin3h.queryByText("学员缺席")).toBeNull();
 
     const rowWaived = within(screen.getByRole("row", { name: "课程 l-within-30m-waived" }));
-    expect(rowWaived.getByText("已取消")).toBeTruthy();
+    expect(rowWaived.getByText("课前-学员3h内取消")).toBeTruthy();
     expect(rowWaived.getByText("已豁免")).toBeTruthy();
 
     const rowOver3h = within(screen.getByRole("row", { name: "课程 l-over-3h" }));
-    expect(rowOver3h.getByText("已取消")).toBeTruthy();
+    expect(rowOver3h.getByText("课前-学员3h前取消")).toBeTruthy();
     expect(rowOver3h.queryByText("学员缺席")).toBeNull();
     expect(rowOver3h.queryByText("已豁免")).toBeNull();
 
     fireEvent.click(rowWaived.getByRole("button", { name: /20:00/ }));
     const drawer = within(screen.getByRole("dialog", { name: "课程详情" }));
-    expect(drawer.getByText("已取消")).toBeTruthy();
+    expect(drawer.getAllByText(/课前-学员3h内取消/).length).toBeGreaterThanOrEqual(1);
     expect(drawer.getAllByText("已豁免").length).toBeGreaterThanOrEqual(1);
     expect(drawer.getByText(/课前 15 分钟取消 · 已豁免学员扣课/)).toBeTruthy();
   });
 
-  it("老师端课表在保留已取消状态下，仅 30 分钟内取消（含豁免）显示独立的学员缺席标签", () => {
+  it("老师端课表：课前取消一律显示已取消（不误标学员缺席），仅课中-学员缺席显示学员缺席", () => {
     const { data, lessons } = lessonFixture();
-    const demoState = { ...data, lessons, language: "zh" as const };
+    const inClassAbsent: Lesson = {
+      ...lessons[0],
+      id: "l-in-class-student-absent",
+      date: DEMO_TODAY,
+      time: "18:00",
+      status: "已完成",
+      attendance: "学员缺席",
+      studentAttendance: ["缺席"],
+      teacherAttendance: ["正常"],
+      cancellation: undefined,
+      outcome: { code: "in_student_absent", source: "manual" },
+    };
+    const allLessons = [inClassAbsent, ...lessons];
+    const demoState = { ...data, lessons: allLessons, language: "zh" as const };
     context.useDemo.mockReturnValue({
       data: demoState,
       can: () => false,
@@ -166,15 +179,18 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
       </QueryClientProvider>,
     );
 
-    const row19 = within(screen.getByText("19:00").closest(".th5-timeline-row")!);
+    const row18 = within(screen.getByText("18:00").closest(".th5-slot")!);
+    expect(row18.getByText("学员缺席")).toBeTruthy();
+
+    const row19 = within(screen.getByText("19:00").closest(".th5-slot")!);
     expect(row19.getByText("已取消")).toBeTruthy();
     expect(row19.queryByText("学员缺席")).toBeNull();
 
-    const row20 = within(screen.getByText("20:00").closest(".th5-timeline-row")!);
+    const row20 = within(screen.getByText("20:00").closest(".th5-slot")!);
     expect(row20.getByText("已取消")).toBeTruthy();
-    expect(row20.getByText("学员缺席")).toBeTruthy();
+    expect(row20.queryByText("学员缺席")).toBeNull();
 
-    const row21 = within(screen.getByText("21:00").closest(".th5-timeline-row")!);
+    const row21 = within(screen.getByText("21:00").closest(".th5-slot")!);
     expect(row21.getByText("已取消")).toBeTruthy();
     expect(row21.queryByText("学员缺席")).toBeNull();
 
@@ -198,9 +214,11 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
         </ToastProvider>
       </QueryClientProvider>,
     );
-    const row20En = within(screen.getByText("20:00").closest(".th5-timeline-row")!);
-    expect(row20En.getByText("Cancelled")).toBeTruthy();
-    expect(row20En.getByText("Student Absent")).toBeTruthy();
+    const row18En = within(screen.getByText("18:00").closest(".th5-slot")!);
+    expect(row18En.getByText("Student absent")).toBeTruthy();
+    const row20En = within(screen.getByText("20:00").closest(".th5-slot")!);
+    expect(row20En.getByText("Canceled")).toBeTruthy();
+    expect(row20En.queryByText("Student absent")).toBeNull();
   });
 
   it("单侧边抽屉选课不含3小时标签，支持更换课程与分级免扣权限交互", () => {
@@ -310,14 +328,14 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     expect(infoCard.getByText("课程类型")).toBeTruthy();
     expect(infoCard.getByText("课程时长")).toBeTruthy();
     expect(formWithin.getByText(/课前 3 小时内取消 · 默认扣除 1 课时/)).toBeTruthy();
-    expect(formWithin.getByText(/免扣课时权益剩余 1 \/ 1 次（已免扣 0 次）/)).toBeTruthy();
+    expect(formWithin.getByText(/免扣权益剩余 1 \/ 1 次.*已免扣 0 次/)).toBeTruthy();
     expect(formWithin.queryByText(/教务组长特批免扣课时/)).toBeNull();
 
     fireEvent.change(formWithin.getByLabelText("实际取消时间"), {
       target: { value: "2026-10-31T16:30" },
     });
     const useWaiverCheckbox = formWithin.getByRole("checkbox", {
-      name: /使用 1 次免扣课时权益/,
+      name: /使用 1 次.*免扣/,
     });
     expect(useWaiverCheckbox.closest(".sc-entitlement-card")?.className).toContain(
       "is-within",
@@ -398,8 +416,8 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     fireEvent.click(leadForm.getByRole("checkbox", { name: /教务组长特批免扣课时/ }));
     expect(leadForm.getByText("组长特批免扣")).toBeTruthy();
     expect(
-      leadForm.getByText("当前时段取消，老师与 SO 仍按 50% 计薪，平台承担成本。"),
-    ).toBeTruthy();
+      leadForm.queryByText(/老师与 SO 仍按 50% 计薪/),
+    ).toBeNull();
 
     data.lessons.push(
       {

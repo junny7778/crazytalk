@@ -231,6 +231,15 @@ export function cancelTeacherLessonsAfterEffectiveDate(
       responsibility: "平台",
       waived: true,
     };
+    course.outcome = {
+      code: "pre_teacher_offboard",
+      source: "system",
+      cancelledAt: ctx.recordedAt,
+      waived: true,
+      note: "老师离职，不扣学员课时",
+      updatedAt: ctx.recordedAt,
+      updatedBy: ctx.operator,
+    };
   }
   const impactedStudents = data.students.filter(
     (s) =>
@@ -287,6 +296,15 @@ export function finalizeTeacherOffboard(
       at: ctx.recordedAt,
       responsibility: "平台",
       waived: true,
+    };
+    course.outcome = {
+      code: "pre_teacher_offboard",
+      source: "system",
+      cancelledAt: ctx.recordedAt,
+      waived: true,
+      note: "老师离职，不扣学员课时",
+      updatedAt: ctx.recordedAt,
+      updatedBy: ctx.operator,
     };
   }
   const related = data.students.filter(

@@ -150,8 +150,8 @@ describe("学员请假取消的独立缺席与豁免标记", () => {
     };
 
     expect(isTeacherStudentAbsent(at30m, 30)).toBe(false);
-    expect(isTeacherStudentAbsent(under30m, 30)).toBe(true);
-    expect(isTeacherStudentAbsent(under30mWaived, 30)).toBe(true);
+    expect(isTeacherStudentAbsent(under30m, 30)).toBe(false);
+    expect(isTeacherStudentAbsent(under30mWaived, 30)).toBe(false);
     expect(isTeacherStudentAbsent(studentNoShow, 30)).toBe(true);
     expect(isTeacherStudentAbsent(bothNoShow, 30)).toBe(false);
   });

@@ -347,8 +347,8 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
       (r) => r.source === "lv-less-target" && r.title === "老师取消",
     );
     expect(fineRow).toBeTruthy();
-    // earlyCancelMultiple (1) vs shortCancelMultiple (2): rate 200 -> fine is -200, not -400
-    expect(fineRow!.teacher).toBe(-200);
+    // earlyCancelMultiple (0.5) vs shortCancelMultiple (2): rate 200 -> fine is -100, not -400
+    expect(fineRow!.teacher).toBe(-100);
 
     // Now repeat with waiveCancelPenalty: true on leave.review -> cancel fine is 0
     vi.setSystemTime(new Date("2026-11-01T18:00:00+08:00"));

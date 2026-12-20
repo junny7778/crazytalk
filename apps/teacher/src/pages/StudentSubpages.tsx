@@ -39,6 +39,12 @@ function getLessonStatusMeta(
   if (isTeacherAbsent(lesson)) {
     return { key: "teacherAbsent", cls: "bad" };
   }
+  if (lesson.outcome?.code === "in_teacher_network") {
+    return { key: "teacherNetworkBadge", cls: "bad" };
+  }
+  if (lesson.outcome?.code === "in_teacher_material") {
+    return { key: "teacherMaterialBadge", cls: "warn" };
+  }
   const report = reports.find((r) => r.lessonId === lesson.id);
   if (requiresPostClassPhoto(lesson, studentCancelMinutes)) {
     if (report?.screenshot) {

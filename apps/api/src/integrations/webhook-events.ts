@@ -173,7 +173,11 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
   let lesson = before.lessons.find(item => item.id === mapping.lessonId);
   if (!lesson) return "本地课节不存在";
   if (lesson.status === "已取消" && event.Cmd !== "Attendance") return null;
-  const manualAttendance = !!lesson.incident || !!lesson.attendanceFinal?.老师 || !!lesson.attendanceFinal?.学员;
+  const manualAttendance =
+    lesson.outcome?.source === "manual" ||
+    !!lesson.incident ||
+    !!lesson.attendanceFinal?.老师 ||
+    !!lesson.attendanceFinal?.学员;
   if (!mapping.teacherUid || !mapping.studentUid) {
     if (event.Cmd === "Attendance" && lesson.status !== "已取消" && !manualAttendance && !hasFinalPayrollAttendance(lesson)) {
       const nextLesson: Lesson = {

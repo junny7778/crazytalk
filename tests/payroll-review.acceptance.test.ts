@@ -72,14 +72,14 @@ function fixture() {
 }
 describe("核定结果贯通学员账和双方工资单", () => {
   it.each([
-    ["老师24小时内取消", "2025-01-05T19:00:00+08:00", -360],
-    ["学员提前3小时取消", "2025-01-06T16:00:00+08:00", 0],
-    ["教材错误或重复", undefined, 0],
-  ] as const)("%s", (conclusion, cancelledAt, fine) => {
+    ["老师24小时内取消", "2025-01-05T19:00:00+08:00", "已取消", -360],
+    ["学员提前3小时取消", "2025-01-06T16:00:00+08:00", "已取消", 0],
+    ["教材错误或重复", undefined, "已完成", 0],
+  ] as const)("%s", (conclusion, cancelledAt, expectedStatus, fine) => {
     const f = fixture();
     f.resolve(conclusion, { cancelledAt });
     expect(f.state().lessons[0]).toMatchObject({
-      status: "已取消",
+      status: expectedStatus,
       deducted: false,
     });
     expect(f.state().orders![0].balance).toBe(10);
@@ -132,35 +132,37 @@ describe("核定结果贯通学员账和双方工资单", () => {
     });
     expect(f.rows().map((r) => [r.teacher, r.office])).toEqual([[180, 60]]);
   });
-  it.each([
-    [75, 20],
-    [0, 0],
-  ])("网络取消逐课明确 %i/%i", (teacher, office) => {
+  it("老师网络设备问题：默认不返还课时，NP不计底薪且扣2倍违约金；学员设备网络问题正常计薪", () => {
     const f = fixture();
-    f.resolve("学员网络设备问题", { networkOutcome: "取消" });
-    expect(f.state().lessons[0]).toMatchObject({
-      status: "已取消",
-      deducted: false,
+    f.resolve("老师网络设备问题", {
+      outcomeCode: "in_teacher_network",
+      decision: "扣课",
+      units: 1,
     });
-    const key = "network-pay:" + f.course.id;
-    expect(f.rows()).toContainEqual(
-      expect.objectContaining({ key, category: "待核" }),
-    );
-    expect(() => f.confirm()).toThrow();
-    const review = {
-      type: "halfPay.review",
-      teacherId: f.a.id,
-      period,
-      key,
-      note: "核定双方应付",
-    };
-    expect(() => f.send(review)).toThrow();
-    f.send({ ...review, networkPay: { teacher, office } });
+    expect(f.state().lessons[0]).toMatchObject({
+      status: "已完成",
+      deducted: true,
+      outcome: expect.objectContaining({ code: "in_teacher_network" }),
+    });
+    expect(f.state().orders![0].balance).toBe(9);
+    expect(f.rows().map((r) => [r.title, r.teacher, r.office])).toEqual([
+      ["老师网络设备问题", -360, 0],
+    ]);
     f.confirm();
-    const amounts = f
-      .rows()
-      .reduce(([t, o], r) => [t + r.teacher, o + r.office], [0, 0]);
-    expect(amounts).toEqual([teacher, office]);
+
+    const f2 = fixture();
+    f2.resolve("学员设备网络问题", {
+      outcomeCode: "in_student_network",
+      decision: "扣课",
+      units: 1,
+    });
+    expect(f2.state().lessons[0]).toMatchObject({
+      status: "已完成",
+      deducted: true,
+      outcome: expect.objectContaining({ code: "in_student_network" }),
+    });
+    expect(f2.rows().map((r) => [r.teacher, r.office])).toEqual([[180, 60]]);
+    f2.confirm();
   });
   it("同一半月两节学员缺席课，改全局比例及双方单价只影响之后核定的课", () => {
     const f = fixture();
@@ -439,14 +441,14 @@ it("学员早于三小时取消覆盖原来的缺席考勤", () => {
   expect(f.rows().filter((r) => r.teacher !== 0 || r.office !== 0)).toEqual([]);
 });
 
-it("OP 网络取消先冲回本节保障，再加核定的实际金额", () => {
+it("OP 老师网络设备问题冲减本节底薪并另扣 2 倍违约金", () => {
   const f = fixture();
   Object.assign(f.a, {
     payMode: "OP",
     availability: [{ day: 1, start: "19:00", end: "20:00" }],
     availabilityFrom: "2025-01-01",
   });
-  f.resolve("老师网络设备问题", { networkOutcome: "取消" });
+  f.resolve("老师网络设备问题", { outcomeCode: "in_teacher_network", decision: "扣课", units: 1 });
   const rows = () => f.rows().filter((r) => r.date === f.course.date);
   expect(rows()).toContainEqual(
     expect.objectContaining({
@@ -455,18 +457,19 @@ it("OP 网络取消先冲回本节保障，再加核定的实际金额", () => {
       office: -60,
     }),
   );
-  f.send({
-    type: "halfPay.review",
-    teacherId: f.a.id,
-    period,
-    key: "network-pay:verified",
-    note: "双方确认",
-    networkPay: { teacher: 75, office: 20 },
-  });
+  expect(rows()).toContainEqual(
+    expect.objectContaining({
+      key: "attendance:verified",
+      title: "老师网络设备问题",
+      teacher: -360,
+      office: 0,
+    }),
+  );
   f.confirm();
+  // 2 OP slots (360/120) - 1 reversed (-180/-60) - 2x fine (-360/0) = (-180, 60)
   expect(
     rows().reduce(([t, o], r) => [t + r.teacher, o + r.office], [0, 0]),
-  ).toEqual([255, 80]);
+  ).toEqual([-180, 60]);
 });
 
 it("好评与续费保留事件当时的规则，全勤采用周期末的规则", () => {

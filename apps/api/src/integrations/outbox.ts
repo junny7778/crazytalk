@@ -1,3 +1,4 @@
+import { operationsNow } from "../../../../packages/shared/src/clock";
 import { refreshOffboardRebooking } from "../../../../packages/shared/src/teacherOffboard";
 import { refreshRefundSync } from "./refund-sync";
 import { DemoState, type Lesson } from "../../../../packages/shared/src/model";
@@ -101,6 +102,26 @@ export async function queueClassInChanges(
 
       if (previous && previous === lesson && !accountChanged) continue;
       if (previous && !scheduleChanged(previous, lesson) && !accountChanged) continue;
+
+      const sameSlot =
+        previous &&
+        previous.studentId === lesson.studentId &&
+        previous.teacherId === lesson.teacherId &&
+        previous.date === lesson.date &&
+        previous.time === lesson.time &&
+        previous.duration === lesson.duration;
+      const endedBeforeNow =
+        Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) +
+          lesson.duration * 60_000 <=
+        operationsNow();
+      const postClassOutcomeFlip =
+        Boolean(previous && sameSlot) &&
+        (previous!.status !== "未开始" ||
+          lesson.status === "已完成" ||
+          lesson.status === "缺席" ||
+          lesson.status === "待确认" ||
+          (lesson.status === "已取消" && endedBeforeNow));
+      if (postClassOutcomeFlip && !accountChanged) continue;
 
       const operation =
         lesson.status === "已取消" ? "cancel" : previous ? "update" : "create";

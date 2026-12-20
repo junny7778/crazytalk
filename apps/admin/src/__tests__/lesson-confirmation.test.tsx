@@ -159,13 +159,13 @@ describe("学员课程入口与人工确认", () => {
     expect(within(form).getByText(/开课满 10 分钟，老师仍未到堂/)).toBeTruthy();
     expect((within(form).getByRole("button",{name:"确认核实"}) as HTMLButtonElement).disabled).toBe(true);
     await testAct(async () => { fireEvent.click(within(form).getByRole("combobox",{name:/核实结论/})); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("option",{name:"老师缺席"})); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("option",{name:"课中-老师缺席"})); });
     expect(within(form).queryByRole("spinbutton")).toBeNull();
     await testAct(async () => { fireEvent.change(within(form).getByRole("textbox",{name:/核实依据/}),{target:{value:"已与老师核实"}}); });
     await testAct(async () => { fireEvent.click(within(form).getByRole("button",{name:"确认核实"})); });
     await screen.findByRole("button",{name:"更正结果"});
-    expect(demoRepository.read().lessons.find(l=>l.id===row.id)).toMatchObject({status:"已完成",deducted:false,attendance:"老师缺席",incident:{reason:"老师缺席",note:"已与老师核实"}});
-    expect(demoRepository.read().students.find(s=>s.id===row.studentId)!.balance).toBe(balance);
+    expect(demoRepository.read().lessons.find(l=>l.id===row.id)).toMatchObject({status:"已完成",deducted:false,attendance:"老师缺席",outcome:expect.objectContaining({code:"in_teacher_absent",compensatedUnits:1}),incident:{note:"已与老师核实"}});
+    expect(demoRepository.read().students.find(s=>s.id===row.studentId)!.balance).toBe(balance + 1);
   });
 
   it("55分钟课程不自行折算，填写确认数量后扣课并准确撤销", async () => {
@@ -186,7 +186,7 @@ describe("学员课程入口与人工确认", () => {
     ); });
     const dialog = screen.getByRole("dialog", { name: "核实上课记录" });
     await testAct(async () => { fireEvent.click(within(dialog).getByRole("combobox", { name: /核实结论/ })); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("option", { name: "正常上课" })); });
+    await testAct(async () => { fireEvent.click(screen.getByRole("option", { name: "已完课" })); });
     await testAct(async () => { fireEvent.change(within(dialog).getByRole("textbox", {name:/核实依据/}), {target:{value:"已核对上课记录"}}); });
     expect(
       within(dialog)
@@ -473,35 +473,40 @@ it("最终摘要确认学员缺席后，列表和详情展示缺席，可单独�
   fireEvent.click(detail.getByRole("button", { name: "确认学员课时" }));
   const form = within(screen.getByRole("dialog", { name: "确认学员课时" }));
   expect(form.queryByRole("combobox", { name: /核实结论/ })).toBeNull();
-  fireEvent.click(form.getByRole("combobox", { name: /课时处理/ }));
-  fireEvent.click(screen.getByRole("option", { name: "不扣" }));
+  const waiveBox = form.getByRole("checkbox", { name: /使用 1 次免扣课时权益|教务组长特批免扣课时/ });
+  fireEvent.click(waiveBox);
   fireEvent.change(form.getByRole("textbox", { name: /课时处理说明/ }), { target: { value: "批准免扣学员课时" } });
   fireEvent.click(form.getByRole("button", { name: "确认课时" }));
   await waitFor(() => {
     const updated = demoRepository.read();
     const recorded = updated.lessons.find(l => l.id === lesson.id)!;
-    expect(recorded).toMatchObject({ status: "已完成", deducted: false, attendance: "学员缺席" });
+    expect(recorded).toMatchObject({
+      status: "已完成",
+      deducted: false,
+      attendance: "学员缺席",
+      outcome: expect.objectContaining({ code: "in_student_absent", waived: true }),
+    });
     expect(halfMonthStatement(updated, teacher, "2025-01-1").rows.filter(r => r.source === lesson.id)
       .map(r => [r.teacher, r.office])).toEqual([[90,30]]);
   });
 });
 
-it("课程已结束包含历史缺席，状态筛选不再提供缺席", async () => {
+it("历史缺席归入二级课中异常（课中-学员缺席），按课中异常筛选展示", async () => {
   const data = demoRepository.read();
   const lesson = data.lessons[0];
   lesson.status = "缺席";
   lesson.attendance = "学员缺席";
-  mount(`/lessons?student=${lesson.studentId}&status=已结束`);
+  mount(`/lessons?student=${lesson.studentId}&status=${encodeURIComponent("课中异常")}`);
   const checkbox = await screen.findByRole("row", {
     name: `课程 ${lesson.id}`,
   });
   const row = within(checkbox.closest("tr")!);
-  expect(row.getByText("已结束")).toBeTruthy();
+  expect(row.getByText("课中-学员缺席")).toBeTruthy();
   expect(row.getByText("学员缺席")).toBeTruthy();
   await testAct(async () => { fireEvent.click(row.getByRole("button", { name: "详情" })); });
   expect(
     within(screen.getByRole("dialog", { name: "课程详情" })).getByText(
-      "已结束",
+      "课中-学员缺席",
     ),
   ).toBeTruthy();
 });
@@ -554,7 +559,7 @@ it("进入上课记录自动结算正常课，仅异常课保留核实入口", a
     ).toBe(true),
   );
   const row = within(screen.getByRole("row", { name: `课程 ${lesson.id}` }));
-  expect(row.getByText("已结束")).toBeTruthy();
+  expect(row.getByText("已完课")).toBeTruthy();
   expect(row.getByText("已扣 1.5 课时")).toBeTruthy();
   expect(row.queryByRole("button", { name: "核实" })).toBeNull();
   demoRepository.settleCompletedLessons();
@@ -582,7 +587,7 @@ it.each(["迟到", "早退"] as const)("核实时预填 ClassIn 老师%s及分�
   const detail = await screen.findByRole("dialog", { name: "课程详情" });
   fireEvent.click(within(detail).getByRole("button", { name: "核实" }));
   const form = within(screen.getByRole("dialog", { name: "核实上课记录" }));
-  expect(form.getByRole("combobox", { name: /核实结论/ }).textContent).toBe("老师" + tag);
+  expect(form.getByRole("combobox", { name: /核实结论/ }).textContent).toBe("课中-老师" + tag);
   expect((form.getByRole("spinbutton", { name: /核实分钟数/ }) as HTMLInputElement).value).toBe("7");
 });
 
@@ -593,7 +598,7 @@ it("上课记录核实老师取消，使用实际取消时间", async () => {
   fireEvent.click(within(detail).getByRole("button",{name:"核实"}));
   const form = within(screen.getByRole("dialog",{name:"核实上课记录"}));
   fireEvent.click(form.getByRole("combobox",{name:/核实结论/}));
-  fireEvent.click(screen.getByRole("option",{name:"老师取消"}));
+  fireEvent.click(screen.getByRole("option",{name:"课前-老师取消24h内"}));
   fireEvent.change(form.getByLabelText(/实际取消时间/),{target:{value:lesson.date + "T00:00"}});
   fireEvent.change(form.getByRole("textbox",{name:/核实依据/}),{target:{value:"排课取消申请时间已核对"}});
   fireEvent.click(form.getByRole("button",{name:"确认核实"}));
@@ -602,7 +607,7 @@ it("上课记录核实老师取消，使用实际取消时间", async () => {
   }));
 });
 
-it("从网络课程实际取消，到工资单录入双方应得金额", async () => {
+it("核实老师网络设备问题后，工资单直接展示 -2 倍违约扣款（无需手动待核）", async () => {
   const data = demoRepository.read();
   const lesson = data.lessons.find(l=>l.status==="待确认" && l.attendance==="正常")!;
   const teacher = data.teachers.find(t=>t.id===lesson.teacherId)!;
@@ -618,28 +623,18 @@ it("从网络课程实际取消，到工资单录入双方应得金额", async (
   fireEvent.click(within(detail).getByRole("button",{name:"核实"}));
   const form = within(screen.getByRole("dialog",{name:"核实上课记录"}));
   fireEvent.click(form.getByRole("combobox",{name:/核实结论/}));
-  fireEvent.click(screen.getByRole("option",{name:"老师网络设备问题"}));
-  fireEvent.click(form.getByRole("combobox",{name:/实际上课结果/}));
-  fireEvent.click(screen.getByRole("option",{name:"取消"}));
-  fireEvent.change(form.getByRole("textbox",{name:/核实依据/}),{target:{value:"教务确认受影响课程未完成"}});
+  fireEvent.click(screen.getByRole("option",{name:"课中-老师网络设备问题"}));
+  fireEvent.change(form.getByRole("textbox",{name:/核实依据/}),{target:{value:"教务确认老师网络故障无法授课"}});
   fireEvent.click(form.getByRole("button",{name:"确认核实"}));
-  await waitFor(()=>expect(demoRepository.read().lessons[0]).toMatchObject({status:"已取消",incident:{networkOutcome:"取消"}}));
+  await waitFor(()=>expect(demoRepository.read().lessons[0]).toMatchObject({status:"已完成",deducted:true,outcome:expect.objectContaining({code:"in_teacher_network"})}));
   first.unmount();
   mount("/payroll");
   fireEvent.click(await screen.findByRole("link", { name: "查看工资单" }));
   const payroll = within(screen.getByRole("region", { name: "工资单详情" }));
-  const row = within(payroll.getByText("网络取消课酬待核").closest("tr")!);
-  fireEvent.click(row.getByRole("button", { name: "核实" }));
-  const payrollForm = within(screen.getByRole("dialog", { name: "核实薪资明细" }));
-  fireEvent.change(payrollForm.getByLabelText(/本节老师应得课酬/), { target: { value: "73" } });
-  fireEvent.change(payrollForm.getByLabelText(/本节 SO 应得课酬/), { target: { value: "22" } });
-  fireEvent.change(payrollForm.getByLabelText(/待核处理说明/), { target: { value: "办公室核实双方实际金额" } });
-  fireEvent.click(payrollForm.getByRole("button", { name: "保存处理结果" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "核实薪资明细" })).toBeNull());
   const table = within(payroll.getByRole("table", { name: "薪资明细" }));
-  expect(table.getByText("+73")).toBeTruthy();
-  expect(table.getByText("+22")).toBeTruthy();
-  expect(table.getByText(/办公室核实双方实际金额/)).toBeTruthy();
+  expect(table.getByText("老师网络设备问题扣款")).toBeTruthy();
+  expect(table.getByText("-360")).toBeTruthy();
+  expect(table.queryByText("网络取消课酬待核")).toBeNull();
 });
 
 it("从已取消课程详情核实双人实到，明确结论后解除工资待核", async () => {
@@ -655,7 +650,7 @@ it("从已取消课程详情核实双人实到，明确结论后解除工资待�
   const form = within(screen.getByRole("dialog", { name: "核实上课记录" }));
   expect(form.getByText(issue)).toBeTruthy();
   fireEvent.click(form.getByRole("combobox", { name: /核实结论/ }));
-  fireEvent.click(screen.getByRole("option", { name: "正常上课" }));
+  fireEvent.click(screen.getByRole("option", { name: "已完课" }));
   fireEvent.change(form.getByRole("textbox", { name: /核实依据/ }), { target: { value: "双方确认正常完课" } });
   fireEvent.change(form.getByRole("spinbutton", { name: /本节扣课数量/ }), { target: { value: "1" } });
   fireEvent.click(form.getByRole("button", { name: "确认核实" }));
@@ -691,7 +686,7 @@ it("未开始的历史课在结算截止前继续等待，到点后可从上课�
   fireEvent.click(within(detail).getByRole("button", { name: "核实" }));
   const form = within(screen.getByRole("dialog", { name: "核实上课记录" }));
   fireEvent.click(form.getByRole("combobox", { name: /核实结论/ }));
-  fireEvent.click(screen.getByRole("option", { name: "正常上课" }));
+  fireEvent.click(screen.getByRole("option", { name: "已完课" }));
   fireEvent.click(form.getByRole("combobox", { name: /课时处理/ }));
   fireEvent.click(screen.getByRole("option", { name: "不扣" }));
   fireEvent.change(form.getByRole("textbox", { name: /核实依据/ }), { target: { value: "核实老师实际授课" } });

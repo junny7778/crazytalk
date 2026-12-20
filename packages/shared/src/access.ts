@@ -15,6 +15,7 @@ import type { HalfMonthRecord, PayEntry } from "./halfMonthPayrollSchema";
 import { studentImportMatches } from "./domain";
 import { resolveAccountVisibility, studentInScope } from "./organization";
 import { getStudentCancelEntitlement, sharedBalanceGroup } from "./packageBalances";
+import { mapLegacyConclusionToOutcomeCode } from "./lessonOutcome";
 import { withScopedReservations } from "./scheduleCredits";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
 import { buildAdminTodos } from "./adminWork";
@@ -366,16 +367,42 @@ export function assertCommandAccess(
     checkStudent(
       state.lessons.find((item) => item.id === command.id)?.studentId,
     );
+  const enforceStudentWaiverAccess = (
+    targetLesson: DemoState["lessons"][number] | undefined,
+    params: {
+      waived?: boolean;
+      waiverMode?: "none" | "entitlement" | "leader_override";
+    },
+  ) => {
+    if (!targetLesson) return;
+    const wantsWaiver =
+      params.waiverMode === "entitlement" ||
+      params.waiverMode === "leader_override" ||
+      (params.waiverMode === undefined && Boolean(params.waived));
+    if (!wantsWaiver) return;
+    const entitlement = getStudentCancelEntitlement(
+      state,
+      targetLesson.studentId,
+      targetLesson.id,
+    );
+    if (params.waiverMode === "leader_override") {
+      if (!can("lesson.waive_extra"))
+        throw new CommandAccessError("二次及以上免扣课时仅教务组长或管理员可特批");
+    } else if (entitlement.remaining <= 0) {
+      if (params.waiverMode === "entitlement")
+        throw new Error("当前学员没有可用的新购免扣权益");
+      if (!can("lesson.waive_extra"))
+        throw new CommandAccessError(
+          "当前学员新购免扣权益已用完，二次及以上免扣需教务组长特批",
+        );
+    }
+  };
   if (command.type === "lesson.cancel" || command.type === "lesson.verifyCancel") {
     const targetLesson = state.lessons.find((item) => item.id === command.id);
-    const wantsWaiver =
-      command.waiverMode === "entitlement" ||
-      command.waiverMode === "leader_override" ||
-      (command.waiverMode === undefined && Boolean(command.waived));
     const isStudentLeave =
       command.responsibility === "学员" &&
       (command.kind === "学员请假" || !command.kind);
-    if (targetLesson && wantsWaiver && isStudentLeave) {
+    if (targetLesson && isStudentLeave) {
       const cancelAt =
         command.cancelledAt || new Date(operationsNow()).toISOString();
       const leadMinutes =
@@ -383,22 +410,47 @@ export function assertCommandAccess(
           Date.parse(cancelAt)) /
         60000;
       if (Number.isFinite(leadMinutes) && leadMinutes < 180) {
-        const entitlement = getStudentCancelEntitlement(
-          state,
-          targetLesson.studentId,
-        );
-        if (command.waiverMode === "leader_override") {
-          if (!can("lesson.waive_extra"))
-            throw new CommandAccessError("二次及以上免扣课时仅教务组长或管理员可特批");
-        } else if (entitlement.remaining <= 0) {
-          if (command.waiverMode === "entitlement")
-            throw new Error("当前学员没有可用的新购免扣权益");
-          if (!can("lesson.waive_extra"))
-            throw new CommandAccessError(
-              "当前学员新购免扣权益已用完，二次及以上免扣需教务组长特批",
-            );
-        }
+        enforceStudentWaiverAccess(targetLesson, command);
       }
+    }
+  }
+  if (command.type === "lesson.resolve") {
+    for (const lid of command.ids) {
+      const targetLesson = state.lessons.find((item) => item.id === lid);
+      const resolvedCode =
+        command.outcomeCode ??
+        (command.conclusion
+          ? mapLegacyConclusionToOutcomeCode(
+              command.conclusion,
+              targetLesson,
+              command.cancelledAt,
+            )
+          : targetLesson?.studentAttendance?.includes("缺席") ||
+              targetLesson?.attendance === "学员缺席"
+            ? "in_student_absent"
+            : undefined);
+      if (
+        resolvedCode === "pre_student_cancel_lt_3h" ||
+        resolvedCode === "in_student_absent"
+      ) {
+        enforceStudentWaiverAccess(targetLesson, command);
+      }
+    }
+  }
+  if (command.type === "lesson.incident" || command.type === "lesson.correct") {
+    const targetLesson = state.lessons.find((item) => item.id === command.id);
+    const resolvedCode =
+      command.outcomeCode ??
+      (command.type === "lesson.incident"
+        ? mapLegacyConclusionToOutcomeCode(command.reason, targetLesson)
+        : command.attendance === "学员缺席"
+          ? "in_student_absent"
+          : undefined);
+    if (
+      resolvedCode === "pre_student_cancel_lt_3h" ||
+      resolvedCode === "in_student_absent"
+    ) {
+      enforceStudentWaiverAccess(targetLesson, command);
     }
   }
   if (command.type === "lesson.resolve")

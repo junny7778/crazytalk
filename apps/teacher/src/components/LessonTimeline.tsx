@@ -51,6 +51,12 @@ export function LessonTimeline({
     if (isTeacherAbsent(lesson)) {
       return <span className="th5-tag bad">{t("teacherAbsent")}</span>;
     }
+    if (lesson.outcome?.code === "in_teacher_network") {
+      return <span className="th5-tag bad">{t("teacherNetworkBadge")}</span>;
+    }
+    if (lesson.outcome?.code === "in_teacher_material") {
+      return <span className="th5-tag warn">{t("teacherMaterialBadge")}</span>;
+    }
     const report = reports.find((r) => r.lessonId === lesson.id);
     if (requiresPostClassPhoto(lesson, studentCancelMinutes)) {
       if (report?.screenshot) {

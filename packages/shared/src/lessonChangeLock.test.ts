@@ -217,7 +217,7 @@ describe("ClassIn 20 分钟课前锁窗（取消 / 调课 / 异常登记 / 手�
     configureBusinessClock(startMs + 5 * 60_000);
     const balanceBefore = student.balance;
 
-    // 1. 登记老师缺席异常（不扣学员课时）
+    // 1. 登记老师缺席异常（不扣学员课时，且自动补偿等量 1 课时）
     const afterIncident = transition(state, {
       type: "lesson.incident",
       id: lesson.id,
@@ -231,23 +231,27 @@ describe("ClassIn 20 分钟课前锁窗（取消 / 调课 / 异常登记 / 手�
       status: "已完成",
       deducted: false,
       attendance: "老师缺席",
+      outcome: expect.objectContaining({
+        code: "in_teacher_absent",
+        compensatedUnits: 1,
+      }),
     });
     expect(afterIncident.students.find((s) => s.id === student.id)?.balance).toBe(
-      balanceBefore,
+      balanceBefore + 1,
     );
 
-    // 2. 若教务需要手动补偿课时，credit.add 补偿照常可用
+    // 2. 若教务需要额外手动补偿课时，credit.add 补偿照常可用
     const afterCompensate = transition(afterIncident, {
       type: "credit.add",
       studentId: student.id,
       kind: "补偿",
       units: 1,
-      note: "老师缺席补偿 1 课时",
+      note: "额外人工补偿 1 课时",
       operator: "Rita",
       operatorAccountId: "u2",
     }).data;
     expect(afterCompensate.students.find((s) => s.id === student.id)?.balance).toBe(
-      balanceBefore + 1,
+      balanceBefore + 2,
     );
   });
 });

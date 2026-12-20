@@ -69,8 +69,14 @@ export function AttendancePage() {
   const teacherResult = (lesson: (typeof lessons)[number]) => {
     const tags = personAttendance(lesson, "老师");
     const isAbsent = isTeacherAbsent(lesson);
-    const isLate = lesson.attendance === "老师迟到" || tags.includes("迟到");
-    const isEarly = lesson.attendance === "老师早退" || tags.includes("早退");
+    const isLate =
+      lesson.outcome?.code === "in_teacher_late" ||
+      lesson.attendance === "老师迟到" ||
+      tags.includes("迟到");
+    const isEarly =
+      lesson.outcome?.code === "in_teacher_early" ||
+      lesson.attendance === "老师早退" ||
+      tags.includes("早退");
     return { isAbsent, isLate, isEarly };
   };
 

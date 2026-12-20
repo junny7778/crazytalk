@@ -270,17 +270,9 @@ describe("新购免扣权益与教务组长二次特批权限", () => {
       overrideCount: 1,
     });
 
-    // 5. 核对半月薪资：两节 30 分钟内免扣课程仍给 NP 老师(90)与 SO(30)各发 50%
+    // 5. 核对半月薪资：课前学员 3h 内取消（含 30m 内免扣）一律不计薪（NP 0%）；仅课中-学员缺席给 NP 50%
     const statement = halfMonthStatement(state, teacher, "2026-11-1");
-    expect(statement.rows.filter((r) => r.source === s2.lesson.id)[0]).toMatchObject({
-      title: "NP 学员缺席",
-      teacher: 90,
-      office: 30,
-    });
-    expect(statement.rows.filter((r) => r.source === s3.lesson.id)[0]).toMatchObject({
-      title: "NP 学员缺席",
-      teacher: 90,
-      office: 30,
-    });
+    expect(statement.rows.filter((r) => r.source === s2.lesson.id)).toEqual([]);
+    expect(statement.rows.filter((r) => r.source === s3.lesson.id)).toEqual([]);
   });
 });

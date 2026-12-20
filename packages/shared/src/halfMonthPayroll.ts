@@ -6,8 +6,13 @@ import {
   type HalfMonthRecord,
   type PayEntry,
 } from "./halfMonthPayrollSchema";
-import { halfMonthLastDay, lessonAttendanceBlocker, personAttendance } from "./lessonAttendance";
+import { halfMonthLastDay, hasFinalPayrollAttendance, lessonAttendanceBlocker, personAttendance } from "./lessonAttendance";
 export { hasFinalPayrollAttendance } from "./lessonAttendance";
+import {
+  isTeacherCancelOutcomeCode,
+  resolveLessonOutcome,
+  type LessonOutcomeCode,
+} from "./lessonOutcome";
 import {
   effectiveScheduleOn,
   isBlockingTimeRangeLeave,
@@ -25,17 +30,17 @@ const stamp = (lesson: Lesson) =>
 const completedAt = (lesson: Lesson) => stamp(lesson) + lesson.duration * 60000;
 const periodOf = (date: string) =>
   date.slice(0, 7) + (Number(date.slice(8, 10)) <= 15 ? "-1" : "-2");
-function lessonAttendanceForPay(l: Lesson, lateLimit: number) {
-  const issue =
-    l.status === "已取消" && l.cancellation
-      ? l.cancellation.kind
-      : [l.incident?.reason, l.attendance].join(" ");
-  const summary = l.classInAttendanceReceived && !l.incident && l.status !== "已取消";
+function lessonAttendanceForPay(l: Lesson, lateLimit: number, now = operationsNow()) {
+  const resolved = resolveLessonOutcome(l, now);
+  let effectiveCode: LessonOutcomeCode | undefined = resolved.code;
+  if (!effectiveCode && l.status === "待确认" && hasFinalPayrollAttendance(l)) {
+    effectiveCode = resolved.suggestedCode ?? "completed";
+  }
+
+  const summary = l.classInAttendanceReceived && !l.incident && !l.outcome && l.status !== "已取消";
   const teacher = summary ? l.teacherAttendance ?? ["待核实"] : personAttendance(l, "老师");
   const student = summary ? l.studentAttendance ?? ["待核实"] : personAttendance(l, "学员");
-  const hasLate = /老师迟到/.test(issue) || teacher.includes("迟到");
-  const hasEarly = /老师早退/.test(issue) || teacher.includes("早退");
-  const lateFlag = hasLate || hasEarly;
+
   const lateFromSec =
     l.classInTeacherLateSeconds !== undefined
       ? l.classInTeacherLateSeconds <= 5
@@ -48,37 +53,53 @@ function lessonAttendanceForPay(l: Lesson, lateLimit: number) {
         ? 0
         : Math.ceil(l.classInTeacherEarlySeconds / 60)
       : undefined;
-  const lateMin = !l.incident ? (lateFromSec ?? l.classInTeacherLateMinutes) : undefined;
-  const earlyMin = !l.incident ? (earlyFromSec ?? l.classInTeacherEarlyMinutes) : undefined;
-  const fallbackMin = l.incident ? l.incident.minutes : l.classInTeacherExceptionMinutes;
+  const manualOverride = Boolean(l.incident || l.outcome?.source === "manual");
+  const lateMin = !manualOverride ? (lateFromSec ?? l.classInTeacherLateMinutes) : undefined;
+  const earlyMin = !manualOverride ? (earlyFromSec ?? l.classInTeacherEarlyMinutes) : undefined;
+  const fallbackMin =
+    l.outcome?.minutes ??
+    l.incident?.minutes ??
+    l.classInTeacherExceptionMinutes;
   const hasSeparated = lateMin !== undefined || earlyMin !== undefined;
   const minutes = hasSeparated ? (lateMin ?? 0) + (earlyMin ?? 0) : fallbackMin;
+
+  const isLateOrEarlyCode =
+    effectiveCode === "in_teacher_late" || effectiveCode === "in_teacher_early";
   const exceedsLimit = hasSeparated
     ? (lateMin ?? 0) > lateLimit ||
       (earlyMin ?? 0) > lateLimit ||
       (l.classInTeacherLateSeconds !== undefined && l.classInTeacherLateSeconds > lateLimit * 60) ||
       (l.classInTeacherEarlySeconds !== undefined && l.classInTeacherEarlySeconds > lateLimit * 60)
     : (minutes ?? 0) > lateLimit;
-  const minorLateOrEarly =
-    lateFlag && !(hasSeparated && (minutes ?? 0) === 0);
-  const absent =
-    /老师缺席/.test(issue) ||
-    teacher.includes("缺席") ||
-    (minorLateOrEarly && exceedsLimit);
-  const studentAbsent = !absent && (/学员缺席/.test(issue) || student.includes("缺席"));
-  const reviewed = l.status === "已完成" && l.incident !== undefined;
+
+  if (isLateOrEarlyCode) {
+    if (exceedsLimit) {
+      effectiveCode = "in_teacher_absent";
+    } else if (hasSeparated && (minutes ?? 0) === 0) {
+      effectiveCode = "completed";
+    }
+  }
+
+  const reviewed = l.status === "已完成" && (l.outcome !== undefined || l.incident !== undefined);
   const pendingAttendance =
-    !reviewed && (teacher.includes("待核实") || student.includes("待核实"));
+    !effectiveCode ||
+    (!reviewed &&
+      l.status !== "已取消" &&
+      (teacher.includes("待核实") || student.includes("待核实")));
+
+  const absent = effectiveCode === "in_teacher_absent";
+  const studentAbsent = effectiveCode === "in_student_absent";
+  const late = effectiveCode === "in_teacher_late" || effectiveCode === "in_teacher_early";
   const completed =
-    (l.status === "已完成" || (l.status !== "已取消" && l.classInAttendanceReceived === true)) &&
-    !absent &&
-    !studentAbsent &&
     !pendingAttendance &&
-    !/教材/.test(issue) &&
-    (!/网络/.test(issue) || l.incident?.networkOutcome === "正常完课");
+    (effectiveCode === "completed" ||
+      effectiveCode === "in_teacher_late" ||
+      effectiveCode === "in_teacher_early" ||
+      effectiveCode === "in_student_network");
+
   return {
-    issue,
-    late: minorLateOrEarly,
+    code: effectiveCode,
+    late,
     lateMin,
     earlyMin,
     minutes,
@@ -394,7 +415,7 @@ function calculateStatement(
   for (const l of lessons) {
     const basis = data.lessonPayBasis?.[l.id];
     const rules = basis?.rules ?? rulesAt(data, completedAt(l));
-    const outcome = lessonAttendanceForPay(l, rules.lateLimit);
+    const outcome = lessonAttendanceForPay(l, rules.lateLimit, now);
     const blocker = lessonAttendanceBlocker(l, now, data.reports, rules.studentCancelMinutes);
     if (blocker) {
       const row = add(blocker.category, "lesson-review:" + l.id, l.date, blocker.title, blocker.detail, l.id);
@@ -404,39 +425,26 @@ function calculateStatement(
       possibleUnits += scheduleUnits(l.duration, l.plannedUnits ?? l.confirmedUnits) ?? Infinity;
       continue;
     }
-    if (l.status === "已取消" && l.cancellation?.kind === "老师离职") continue;
+    const code = outcome.code;
+    if (code === "pre_teacher_offboard" || (l.status === "已取消" && l.cancellation?.kind === "老师离职")) {
+      continue;
+    }
     const cancellation = l.cancellation;
-    const leadMinutes = cancellation
-      ? (stamp(l) - Date.parse(cancellation.at)) / 60000
+    const cancelAtStr = l.outcome?.cancelledAt ?? cancellation?.at;
+    const leadMinutes = cancelAtStr
+      ? (stamp(l) - Date.parse(cancelAtStr)) / 60000
       : null;
-    const { issue, late, absent, pendingAttendance, completed } = outcome;
+    const { late, absent, studentAbsent, pendingAttendance, completed } = outcome;
     const minutes = outcome.minutes;
-    const teacherCancel =
-      l.status === "已取消" &&
-      (cancellation?.responsibility === "老师" ||
-        /老师取消|老师请假|老师.*天取消|老师.*小时内取消/.test(issue));
-    const material = /教材/.test(issue);
-    const net = /网络/.test(issue);
-    const networkCancelled = net && l.status === "已取消";
-    const networkCompleted = net && completed;
-    const studentCancel =
-      l.status === "已取消" &&
-      !material &&
-      !net &&
-      (cancellation
-        ? cancellation.kind === "学员请假" ||
-          cancellation.kind === "学员取消" ||
-          cancellation.responsibility === "学员"
-        : /学员请假|学员取消/.test(issue));
-    const studentAbsent =
-      !absent &&
-      (outcome.studentAbsent ||
-        (studentCancel &&
-          leadMinutes !== null &&
-          leadMinutes < rules.studentCancelMinutes));
+    const teacherCancel = Boolean(code && isTeacherCancelOutcomeCode(code));
+    const material = code === "in_teacher_material";
+    const teacherNetwork = code === "in_teacher_network";
+    const csStudentNotified = code === "post_cs_error_student_notified";
+    const csTeacherNotified = code === "post_cs_error_teacher_notified";
+
     let agreedUnits = l.plannedUnits ?? l.confirmedUnits;
     if (l.deducted && l.confirmedUnits && l.confirmedUnits !== agreedUnits) {
-      const reviewed = l.incident || !l.classInAttendanceReceived || data.events.some(event =>
+      const reviewed = l.outcome || l.incident || !l.classInAttendanceReceived || data.events.some(event =>
         event.relatedType === "lesson" && event.relatedId === l.id &&
         (event.type === "更正结果" || (event.type === "确认上课" && event.operator !== "系统自动扣课")));
       if (reviewed) agreedUnits = l.confirmedUnits;
@@ -458,46 +466,61 @@ function calculateStatement(
       absent ||
       teacherCancel ||
       material ||
-      networkCancelled
+      teacherNetwork
     )
       attendanceIssue = true;
-    if (!material && !net) {
-      if (absent) {
-        multiple = rules.absenceMultiple;
-        fineTitle = "老师缺席";
-      } else if (teacherCancel && !cancellation?.waived) {
-        if (leadMinutes === null)
-          pending(
-            "cancel:" + l.id,
-            l.date,
-            "老师取消待核",
-            "缺少取消时间",
-            l.id,
-          );
-        else {
-          multiple =
-            leadMinutes <= 1440
-              ? rules.shortCancelMultiple
-              : leadMinutes <= 7200
-                ? rules.earlyCancelMultiple
-                : 0;
-          fineTitle = "老师取消";
-        }
-      } else if (late) {
-        if (minutes === undefined)
-          pending(
-            "late:" + l.id,
-            l.date,
-            "迟到或早退待核",
-            "缺少已核实分钟数",
-            l.id,
-          );
-        else {
-          fine = Math.min(rules.lateCap, minutes * rules.latePerMinute);
-          fineTitle = "迟到或早退";
-        }
+
+    const teacherCancelWaived = Boolean(
+      l.outcome?.waived ?? cancellation?.waived,
+    );
+
+    if (absent) {
+      multiple = rules.absenceMultiple;
+      fineTitle = "老师缺席";
+    } else if (teacherNetwork) {
+      multiple = rules.teacherNetworkMultiple ?? 2;
+      fineTitle = "老师网络设备问题";
+    } else if (teacherCancel && !teacherCancelWaived) {
+      if (l.outcome?.code) {
+        multiple =
+          code === "pre_teacher_cancel_24h"
+            ? rules.shortCancelMultiple
+            : code === "pre_teacher_cancel_1_5d"
+              ? rules.earlyCancelMultiple
+              : 0;
+        fineTitle = "老师取消";
+      } else if (leadMinutes !== null && Number.isFinite(leadMinutes)) {
+        multiple =
+          leadMinutes <= 1440
+            ? rules.shortCancelMultiple
+            : leadMinutes <= 7200
+              ? rules.earlyCancelMultiple
+              : 0;
+        fineTitle = "老师取消";
+      } else {
+        pending(
+          "cancel:" + l.id,
+          l.date,
+          "老师取消待核",
+          "缺少取消时间",
+          l.id,
+        );
+      }
+    } else if (late) {
+      if (minutes === undefined)
+        pending(
+          "late:" + l.id,
+          l.date,
+          "迟到或早退待核",
+          "缺少已核实分钟数",
+          l.id,
+        );
+      else {
+        fine = Math.min(rules.lateCap, minutes * rules.latePerMinute);
+        fineTitle = "迟到或早退";
       }
     }
+
     const ratePending = multiple > 0 && fee <= 0;
     if (multiple > 0 && !ratePending) fine = fee * multiple;
     if (fine || ratePending) {
@@ -521,8 +544,13 @@ function calculateStatement(
       );
       if (ratePending) row.pendingRates = ["teacher"];
     }
+
     const paidStarts = paidSlots.get(l.date);
-    if (mode === "OP" && paidStarts && (material || absent || teacherCancel || networkCancelled)) {
+    if (
+      mode === "OP" &&
+      paidStarts &&
+      (material || absent || teacherCancel || teacherNetwork || csTeacherNotified)
+    ) {
       const start = minute(l.time);
       const end = start + l.duration;
       const covered = [...paidStarts].filter(
@@ -540,54 +568,44 @@ function calculateStatement(
       if (reversed)
         base("reversal:" + l.id, l.date, "OP 底薪冲减", l.id, reversed, -1);
     }
-    if (networkCancelled) {
-      const key = "network-pay:" + l.id;
-      const decision = record?.networkPay?.[key];
-      if (decision)
-        add(
-          "底薪",
+
+    if (completed) finished += units;
+
+    if (mode === "NP" && !pendingAttendance) {
+      if (completed) {
+        base(
           "lesson:" + l.id,
           l.date,
-          "网络取消核定课酬",
-          record?.decisions?.[key] ?? "",
+          "NP 正常完课",
           l.id,
-          decision.teacher,
-          decision.office,
+          units,
+          1,
+          basis,
         );
-      else
-        add(
-          "待核",
-          key,
+      } else if (studentAbsent) {
+        base(
+          "lesson:" + l.id,
           l.date,
-          "网络取消课酬待核",
-          "请逐项核定老师及 SO 本节应得课酬（含零金额）",
+          "NP 学员缺席",
           l.id,
+          units,
+          rules.absentRatio,
+          basis,
         );
-      continue;
+      } else if (csStudentNotified) {
+        base(
+          "lesson:" + l.id,
+          l.date,
+          "NP CS失误（学员已通知）",
+          l.id,
+          units,
+          1,
+          basis,
+        );
+      }
     }
-    if (completed) finished += units;
-    if (
-      mode === "NP" &&
-      !absent &&
-      !material &&
-      (!net || networkCompleted) &&
-      (completed || (studentAbsent && !pendingAttendance))
-    )
-      base(
-        "lesson:" + l.id,
-        l.date,
-        studentAbsent ? "NP 学员缺席" : "NP 正常完课",
-        l.id,
-        units,
-        studentAbsent ? rules.absentRatio : 1,
-        basis,
-      );
-    if (
-      !material &&
-      !absent &&
-      (!studentAbsent || pendingAttendance) &&
-      ((net && !networkCompleted) || pendingAttendance)
-    )
+
+    if (pendingAttendance && !material && !absent && !teacherNetwork && !teacherCancel && !csStudentNotified && !csTeacherNotified) {
       pending(
         "lesson-review:" + l.id,
         l.date,
@@ -595,6 +613,7 @@ function calculateStatement(
         "请在上课记录核定 ClassIn 考勤和课程结果",
         l.id,
       );
+    }
   }
   const lessonStatement = {
     rows,
@@ -867,6 +886,7 @@ function calculateStatement(
         const result = lessonAttendanceForPay(
           lesson,
           candidateRules.lateLimit,
+          now,
         );
         const blocker = lessonAttendanceBlocker(
           lesson,

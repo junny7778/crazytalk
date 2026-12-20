@@ -32,6 +32,7 @@ import { restoreLessonSyncNotice } from "./restoreLessonSyncNotice";
 import { migrateFeedbackCatalog } from "./feedbackCatalog";
 import { z } from "zod";
 import {
+  lessonSchema,
   stateSchema,
   studentOrderStatus,
   type Command,
@@ -610,7 +611,8 @@ export const demoRepository = {
             !old ||
             !now ||
             !completed ||
-            JSON.stringify(now) !== JSON.stringify(completed)
+            JSON.stringify(lessonSchema.parse(now)) !==
+              JSON.stringify(lessonSchema.parse(completed))
           )
             throw new Error("课程已有新的变更，请在上课记录中更正");
           const s = latest.students.find((s) => s.id === now.studentId);
@@ -633,6 +635,32 @@ export const demoRepository = {
               note: `撤销 ${now.date} ${now.time} 的确认`,
               operator: "Rita",
             });
+          }
+          if (
+            s &&
+            now.outcome?.compensatedCreditId &&
+            now.outcome.compensatedCreditId !== old.outcome?.compensatedCreditId &&
+            now.outcome.compensatedUnits
+          ) {
+            const order = now.orderId
+              ? latest.orders?.find((o) => o.id === now.orderId)
+              : latest.orders?.find((o) => o.studentIds.includes(s.id));
+            if (order) {
+              const compUnits = now.outcome.compensatedUnits;
+              order.balance = Math.max(0, Math.round((order.balance - compUnits) * 1e8) / 1e8);
+              latest.credits.unshift({
+                id: crypto.randomUUID(),
+                studentId: s.id,
+                date: DEMO_TODAY,
+                type: "撤销补偿",
+                units: -compUnits,
+                balance: order.balance,
+                orderId: order.id,
+                lessonId: now.id,
+                note: `撤销 ${now.date} ${now.time} 老师缺席自动补偿 ${compUnits} 课时`,
+                operator: "Rita",
+              });
+            }
           }
           latest.lessons[latest.lessons.indexOf(now)] = { ...old, autoSettlementPaused: true };
           const p = latest.payroll.find(

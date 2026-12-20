@@ -70,31 +70,36 @@
 .schedule-grid .schedule-cell.selected {
   box-shadow: inset 0 0 0 2px var(--ct-brand-700);
 }
-:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="未开始"] {
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="未开始"],
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="待上课"] {
   background: var(--ct-info-bg);
   border-color: var(--ct-info-bg);
   border-left-color: var(--ct-info);
   color: var(--ct-info);
 }
-:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="待确认"] {
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="待确认"],
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="课后异常"] {
   background: var(--ct-warning-bg);
   border-color: var(--ct-warning-bg);
   border-left-color: var(--ct-warning);
   color: var(--ct-warning);
 }
-:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="已完成"] {
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="已完成"],
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="完课"] {
   background: var(--ct-success-bg);
   border-color: var(--ct-success-bg);
   border-left-color: var(--ct-success);
   color: var(--ct-success);
 }
-:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="缺席"] {
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="缺席"],
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="课中异常"] {
   background: var(--ct-danger-bg);
   border-color: var(--ct-danger-bg);
   border-left-color: var(--ct-danger);
   color: var(--ct-danger);
 }
-:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="已取消"] {
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="已取消"],
+:is(.sc-calendar-lesson, .calendar-read .schedule-lesson)[data-status="课前取消"] {
   background: var(--ct-gray-100);
   border-color: var(--ct-gray-200);
   border-left-color: var(--ct-gray-500);
@@ -118,11 +123,16 @@
   border-radius: 2px;
   background: var(--calendar-status-color);
 }
-.calendar-status-legend [data-status="未开始"] { --calendar-status-color: var(--ct-info); }
-.calendar-status-legend [data-status="待确认"] { --calendar-status-color: var(--ct-warning); }
-.calendar-status-legend [data-status="已完成"] { --calendar-status-color: var(--ct-success); }
-.calendar-status-legend [data-status="缺席"] { --calendar-status-color: var(--ct-danger); }
-.calendar-status-legend [data-status="已取消"] { --calendar-status-color: var(--ct-gray-500); }
+.calendar-status-legend [data-status="未开始"],
+.calendar-status-legend [data-status="待上课"] { --calendar-status-color: var(--ct-info); }
+.calendar-status-legend [data-status="待确认"],
+.calendar-status-legend [data-status="课后异常"] { --calendar-status-color: var(--ct-warning); }
+.calendar-status-legend [data-status="已完成"],
+.calendar-status-legend [data-status="完课"] { --calendar-status-color: var(--ct-success); }
+.calendar-status-legend [data-status="缺席"],
+.calendar-status-legend [data-status="课中异常"] { --calendar-status-color: var(--ct-danger); }
+.calendar-status-legend [data-status="已取消"],
+.calendar-status-legend [data-status="课前取消"] { --calendar-status-color: var(--ct-gray-500); }
 .schedule-board > .calendar-status-legend { padding: 0 16px 12px; }
 
 .sc-availability.available { background: var(--ct-white); }

@@ -112,6 +112,9 @@ describe("学员中心 V3 独立验收", () => {
     expect(screen.getByText("****1234")).toBeTruthy();
   });
   it("列表/周历同源，筛选与切周保留实际课程，课程在档案内打开", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse(`${DEMO_TODAY}T08:00:00+08:00`),
+    );
     const s = demoRepository.read().students[0];
     const lessons = demoRepository
       .read()
@@ -120,7 +123,7 @@ describe("学员中心 V3 独立验收", () => {
     expect(screen.getAllByRole("button", { name: /^查看课程 / })).toHaveLength(
       lessons.length,
     );
-    await choose("课程状态", "未开始");
+    await choose("课程状态", "待上课");
     expect(screen.getAllByRole("button", { name: /^查看课程 / })).toHaveLength(
       lessons.filter((l) => l.status === "未开始").length,
     );
@@ -478,6 +481,9 @@ describe("学员中心 V3 独立验收", () => {
     ).toBe("服务跟进");
   });
   it("55/120分钟与取消课程在周历按实际起止时间展示", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse(`${DEMO_TODAY}T08:00:00+08:00`),
+    );
     const data = fixture();
     const source = data.lessons.find((l) => l.studentId === studentId)!;
     data.lessons = data.lessons.filter((l) => l.studentId !== studentId);
@@ -508,10 +514,10 @@ describe("学员中心 V3 独立验收", () => {
       fireEvent.click(screen.getByRole("button", { name: "日历" }));
     });
     const short = screen.getByRole("button", {
-      name: /^查看课程 .*55分钟 已取消$/,
+      name: /^查看课程 .*55分钟 课前-/,
     });
     const long = screen.getByRole("button", {
-      name: /^查看课程 .*120分钟 未开始$/,
+      name: /^查看课程 .*120分钟 待上课$/,
     });
     expect(short.textContent).toContain("09:05–10:00");
     expect(short.className).toContain("sc-cancelled");

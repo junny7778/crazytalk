@@ -1,5 +1,6 @@
 import { DEMO_DATE, DEMO_NOW, isDemoClockEnabled, operationsNow } from "./clock";
 import { halfMonthRecord, payRuleValues, type HalfMonthCommand } from "./halfMonthPayrollSchema";
+import { lessonOutcomeSchema, type LessonOutcomeCode } from "./lessonOutcome";
 import { matchingSurveyAnswers, studentSurveyPrefillSchema } from "./studentSurvey";
 import { classInNetworkSummarySchema } from "./classInNetwork";
 import { z } from "zod";
@@ -373,6 +374,7 @@ export const teacherSchema = z.preprocess(
   }),
 );
 export const lessonSchema = z.object({
+  outcome: lessonOutcomeSchema.optional(),
   cancellation: z
     .object({
       kind: z.string(),
@@ -1230,7 +1232,18 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       intent: ScheduleIntent;
     }
   | {type:"slot.lock";manual?:boolean;studentId:string;slots:{teacherId:string;date:string;time:string}[];duration:number;expiresAt:string}
-  | {type:"lesson.incident";minutes?:number;id:string;reason:string;note:string;deduct?:boolean;units?:number}
+  | {
+      type: "lesson.incident";
+      minutes?: number;
+      id: string;
+      reason: string;
+      note: string;
+      deduct?: boolean;
+      units?: number;
+      outcomeCode?: LessonOutcomeCode;
+      waived?: boolean;
+      waiverMode?: "none" | "entitlement" | "leader_override";
+    }
   | {type:"lesson.attendance";id:string;person:"学员"|"老师";result:"未到堂"|"到堂"|"缺席";at:string;operator?:string}
   | {type:"lesson.notice";id:string;sent:boolean;error:string}
   | HalfMonthCommand
@@ -1391,9 +1404,12 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
   | {
       type: "lesson.resolve";
       conclusion?: string;
+      outcomeCode?: LessonOutcomeCode;
       cancelledAt?: string;
       networkOutcome?: "正常完课" | "取消";
       minutes?: number;
+      waived?: boolean;
+      waiverMode?: "none" | "entitlement" | "leader_override";
       ids: string[];
       decision: "扣课" | "不扣" | "缺席";
       reason: string;
@@ -1406,7 +1422,12 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       reason: string;
       units?: number;
       attendance?: Lesson["attendance"];
-      result?: "已完成" | "缺席";
+      result?: "已完成" | "缺席" | "已取消";
+      outcomeCode?: LessonOutcomeCode;
+      minutes?: number;
+      cancelledAt?: string;
+      waived?: boolean;
+      waiverMode?: "none" | "entitlement" | "leader_override";
     }
   | { type: "lesson.link"; id: string; studentId: string }
   | { type: "lesson.retry"; id: string }

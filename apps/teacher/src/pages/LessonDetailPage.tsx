@@ -67,10 +67,16 @@ export function LessonDetailPage() {
   const studentAbsent = isTeacherStudentAbsent(lesson, studentCancelMinutes);
   const teacherAbsent = isTeacherAbsent(lesson);
   const needPhoto = requiresPostClassPhoto(lesson, studentCancelMinutes);
+  const nonTaughtAnomaly =
+    lesson.outcome?.code === "in_teacher_network" ||
+    lesson.outcome?.code === "in_teacher_material" ||
+    lesson.outcome?.code === "post_cs_error_student_notified" ||
+    lesson.outcome?.code === "post_cs_error_teacher_notified";
   const canEdit =
     canEditReportInPayPeriod(data, lesson) &&
     !studentAbsent &&
     !teacherAbsent &&
+    !nonTaughtAnomaly &&
     lesson.status !== "已取消";
   const periodLocked = !canEditReportInPayPeriod(data, lesson);
 
@@ -80,7 +86,11 @@ export function LessonDetailPage() {
       ? { label: t("cancelled"), cls: "" }
       : teacherAbsent
         ? { label: t("teacherAbsent"), cls: "bad" }
-        : needPhoto
+        : lesson.outcome?.code === "in_teacher_network"
+          ? { label: t("teacherNetworkBadge"), cls: "bad" }
+          : lesson.outcome?.code === "in_teacher_material"
+            ? { label: t("teacherMaterialBadge"), cls: "warn" }
+            : needPhoto
           ? report?.screenshot
             ? { label: t("completed"), cls: "good" }
             : { label: t("needsPhoto"), cls: "warn" }

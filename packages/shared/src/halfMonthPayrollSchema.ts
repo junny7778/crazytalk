@@ -7,13 +7,14 @@ export const payRuleValues = z.object({
   praise: z.number().nonnegative(),
   renewal: z.number().nonnegative(),
   absentRatio: z.number().min(0).max(1),
-  studentCancelMinutes: z.number().nonnegative(),
+  studentCancelMinutes: z.number().nonnegative().default(0),
   latePerMinute: z.number().nonnegative(),
   lateCap: z.number().nonnegative(),
   lateLimit: z.number().nonnegative(),
   absenceMultiple: z.number().nonnegative(),
   shortCancelMultiple: z.number().nonnegative(),
   earlyCancelMultiple: z.number().nonnegative(),
+  teacherNetworkMultiple: z.number().nonnegative().default(2),
   complaintRatio: z.number().min(0).max(1),
 });
 export const defaultPayRules: z.infer<typeof payRuleValues> = {
@@ -22,13 +23,14 @@ export const defaultPayRules: z.infer<typeof payRuleValues> = {
   praise: 50,
   renewal: 1000,
   absentRatio: 0.5,
-  studentCancelMinutes: 30,
+  studentCancelMinutes: 0,
   latePerMinute: 2,
   lateCap: 18,
   lateLimit: 10,
   absenceMultiple: 3,
   shortCancelMultiple: 2,
-  earlyCancelMultiple: 1,
+  earlyCancelMultiple: 0.5,
+  teacherNetworkMultiple: 2,
   complaintRatio: 1,
 };
 const payEntry = z.object({

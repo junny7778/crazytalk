@@ -2,7 +2,6 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, Clock3, Info, ShieldAlert } from "lucide-react";
 import {
-  adminCancellationAbsenceTag,
   formatCancellationLead,
   formatClassInDevice,
   getStateIndexes,
@@ -13,6 +12,7 @@ import {
   lessonConflictReasons,
   pendingConfirmationReasons,
   requiresPostClassPhoto,
+  resolveLessonOutcome,
   studentCancellationLeadMinutes,
   teacherName as resolveTeacherName,
   type DemoState,
@@ -28,7 +28,6 @@ import {
   recordPersonAttendance,
 } from "../lib/lessonAttendance";
 import { hasSyncIssue, lessonSyncCategory, lessonSyncReason } from "../lib/lessonSync";
-import { lessonRecordStatus, lessonStatusLabel } from "../lib/lessonStatus";
 import { isOverdueLesson } from "../lib/lessonOrder";
 import {
   resolveLessonDevices,
@@ -49,10 +48,13 @@ function lessonEnd(time: string, duration: number) {
   return `${String(Math.floor(end / 60) % 24).padStart(2, "0")}:${String(end % 60).padStart(2, "0")}${end >= 1440 ? "（次日）" : ""}`;
 }
 
-function cancellationWaiverLabel(cancellation?: Lesson["cancellation"]) {
-  if (!cancellation?.waived) return "";
-  if (cancellation.waiverType === "leader_override") return "教务组长特批免扣";
-  if (cancellation.waiverType === "entitlement") return "已使用免扣课时权益";
+function waiverTypeLabel(
+  waived?: boolean,
+  waiverType?: "entitlement" | "leader_override",
+) {
+  if (!waived) return "";
+  if (waiverType === "leader_override") return "教务组长特批免扣";
+  if (waiverType === "entitlement") return "已使用免扣课时权益";
   return "已豁免学员扣课";
 }
 
@@ -166,7 +168,7 @@ function formatInOutPair(
   statusLabel: string,
   attendanceTags: string[],
 ): string {
-  if (statusLabel === "未开始") return "尚未开始";
+  if (statusLabel === "待上课" || statusLabel === "未开始") return "尚未开始";
   if (lesson.status === "已取消") return "不适用";
   const inTime = person === "老师" ? lesson.teacherIn : lesson.studentIn;
   const outTime = person === "老师" ? lesson.teacherOut : lesson.studentOut;
@@ -231,17 +233,10 @@ export default function LessonDetailView({
   const studentLabel = student?.name || "未关联学员";
   const teacherLabel = resolveTeacherName(data, lesson.teacherId);
 
-  const statusLabel = lessonStatusLabel(lessonRecordStatus(lesson, now));
-  const statusTone =
-    statusLabel === "已取消"
-      ? "neutral"
-      : statusLabel === "已结束" || lesson.status === "已完成"
-        ? "success"
-        : statusLabel === "待确认"
-          ? "warning"
-          : "info";
+  const resolved = resolveLessonOutcome(lesson, now, allData.tasks);
+  const statusLabel = resolved.uiLabel;
+  const statusTone = resolved.tone;
 
-  const cancelTag = adminCancellationAbsenceTag(lesson);
   const attendanceTags = recordAttendance(lesson, now);
   const overdueReview =
     isOverdueLesson(lesson, now) && attendanceTags.includes("待核实");
@@ -260,16 +255,17 @@ export default function LessonDetailView({
     : null;
 
   const attendanceSummaryText =
-    statusLabel === "未开始"
+    resolved.primary === "待上课"
       ? "待上课"
-      : lesson.status === "已取消"
+      : resolved.primary === "课前取消"
         ? (() => {
-            const waiverText = cancellationWaiverLabel(lesson.cancellation);
-            return cancelTag === "已豁免"
-              ? `已豁免（${waiverText === "教务组长特批免扣" || waiverText === "已使用免扣课时权益" ? waiverText : "免扣学员课时"}）`
-              : cancelTag === "学员缺席"
-                ? "学员缺席（课前 3 小时内取消）"
-                : "课程已取消";
+            const waiverText = waiverTypeLabel(
+              resolved.waived,
+              resolved.waiverType,
+            );
+            return resolved.waived
+              ? `${resolved.uiLabel}（${waiverText}）`
+              : resolved.uiLabel;
           })()
         : isAwaitingAttendanceReceipt(lesson)
           ? "待回传"
@@ -322,11 +318,12 @@ export default function LessonDetailView({
           <h3>课程信息</h3>
           <div className="sc-detail-badges">
             <Badge tone={statusTone}>{statusLabel}</Badge>
-            {cancelTag && (
-              <Badge tone={cancelTag === "已豁免" ? "info" : "warning"}>
-                {cancelTag}
-              </Badge>
+            {resolved.waived && (
+              <Badge tone="info">已豁免</Badge>
             )}
+            {resolved.compensatedUnits ? (
+              <Badge tone="success">自动补偿 +{resolved.compensatedUnits} 课时</Badge>
+            ) : null}
             {networkBadge && (
               <Badge tone={networkBadge.tone}>{networkBadge.label}</Badge>
             )}
@@ -383,6 +380,7 @@ export default function LessonDetailView({
         pendingReasons.length > 0 ||
         Boolean(issueText) ||
         Boolean(lesson.incident) ||
+        Boolean(resolved.compensatedUnits) ||
         (lesson.status === "已取消" && Boolean(lesson.cancellation)) ||
         hasReportedStudentAbsence(lesson) ||
         Boolean(lesson.attendanceMessages?.老师) ||
@@ -487,14 +485,19 @@ export default function LessonDetailView({
             lesson.cancellation &&
             (() => {
               const lead = studentCancellationLeadMinutes(lesson);
-              const waiverText = cancellationWaiverLabel(lesson.cancellation);
+              const waiverText = waiverTypeLabel(
+                lesson.cancellation.waived,
+                lesson.cancellation.waiverType,
+              );
               return (
                 <div
                   className={`sc-detail-alert ${lesson.cancellation.waived ? "is-info" : "is-neutral"}`}
                 >
                   <div className="sc-detail-alert-head">
                     <Info size={15} />
-                    <strong>取消记录 · {lesson.cancellation.kind}</strong>
+                    <strong>
+                      取消记录 · {resolved.uiLabel}
+                    </strong>
                   </div>
                   <p className="sc-detail-alert-body">
                     {lead !== null ? formatCancellationLead(lead) : "课程已取消"}
@@ -503,6 +506,17 @@ export default function LessonDetailView({
                 </div>
               );
             })()}
+          {resolved.compensatedUnits ? (
+            <div className="sc-detail-alert is-info">
+              <div className="sc-detail-alert-head">
+                <Info size={15} />
+                <strong>老师缺席自动补偿 · +{resolved.compensatedUnits} 课时</strong>
+              </div>
+              <p className="sc-detail-alert-body">
+                系统已返还原课时并自动向学员课包补偿 {resolved.compensatedUnits} 课时；如后续更正为非缺席结果，系统将自动收回该笔补偿。
+              </p>
+            </div>
+          ) : null}
 
           {hasReportedStudentAbsence(lesson) && (
             <p className="sc-detail-alert-meta">ClassIn 最终考勤：学员缺席</p>
@@ -553,7 +567,7 @@ export default function LessonDetailView({
                 <div>
                   <dt>进出教室</dt>
                   <dd>
-                    {formatInOutPair(lesson, "老师", statusLabel, attendanceTags)}
+                    {formatInOutPair(lesson, "老师", resolved.primary === "待上课" ? "未开始" : statusLabel, attendanceTags)}
                   </dd>
                 </div>
                 <div>
@@ -577,7 +591,7 @@ export default function LessonDetailView({
                 <div>
                   <dt>进出教室</dt>
                   <dd>
-                    {formatInOutPair(lesson, "学员", statusLabel, attendanceTags)}
+                    {formatInOutPair(lesson, "学员", resolved.primary === "待上课" ? "未开始" : statusLabel, attendanceTags)}
                   </dd>
                 </div>
                 <div>

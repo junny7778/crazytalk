@@ -41,6 +41,7 @@ async function choose(label: string, optionText: string) {
   await testAct(async () => {
     fireEvent.click(option);
   });
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
 }
 
 beforeEach(() => {
@@ -184,7 +185,8 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "更正结果" }));
     });
-    await choose("考勤 / 异常结论", "老师网络故障");
+    await choose("一级状态", "课中异常");
+    await choose("二级状态", "课中-老师网络设备问题");
     await testAct(async () => {
       fireEvent.change(screen.getByLabelText("更正原因"), {
         target: { value: "网络卡顿超过10分钟" },

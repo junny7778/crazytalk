@@ -26,6 +26,7 @@ import {
   payrollReadiness,
   payDates,
   payPeriod,
+  resolveLessonOutcome,
   type DemoState,
   type HalfMonthRecord,
   roundPay,
@@ -70,10 +71,9 @@ type RuleKey = keyof ReturnType<typeof rulesForPeriod>;
 const ruleGroups = [
   {
     title: "底薪与缺席",
-    note: "学员迟到/取消达标后，NP 老师与 SO 按学员缺席比例计酬；老师缺席优先且按倍数扣款。",
+    note: "开课后学员缺席（超过 10 分钟）时，NP 老师与 SO 按学员缺席比例计酬（课前取消一律不计薪）；老师缺席优先且按倍数扣款。",
     fields: [
       ["absentRatio", "学员缺席计薪比例（%）"],
-      ["studentCancelMinutes", "学员临时取消界线（分钟）"],
       ["absenceMultiple", "老师缺席扣款倍数"],
     ],
   },
@@ -89,13 +89,14 @@ const ruleGroups = [
   },
   {
     title: "迟到与取消扣款",
-    note: "迟到/早退 ≤5 秒正常，超过 5 秒向上取整按分钟扣款（设单节上限），超过界线直接判缺席。",
+    note: "迟到/早退 ≤5 秒正常，超过 5 秒向上取整按分钟扣款（设单节上限），超过界线直接判缺席；老师网络设备问题不计底薪并按倍数扣款。",
     fields: [
       ["latePerMinute", "迟到早退每分钟扣款（₱）"],
       ["lateCap", "迟到早退每节扣款上限（₱）"],
       ["lateLimit", "按缺席处理的迟到早退界线（分钟）"],
       ["shortCancelMultiple", "24 小时内取消扣款倍数"],
       ["earlyCancelMultiple", "超过 24 小时且不超过 5 天取消扣款倍数"],
+      ["teacherNetworkMultiple", "老师网络设备问题扣款倍数"],
     ],
   },
   {
@@ -1554,12 +1555,14 @@ function ledgerTypeTone(
 const ledgerTitles: Record<string, string> = {
   "NP 正常完课": "完课底薪",
   "NP 学员缺席": "学员缺席课酬",
+  "NP CS失误（学员已通知）": "CS失误完课底薪",
   "OP 固定时段": "固定时段底薪",
   "OP 底薪冲减": "固定时段底薪冲减",
   "OP 请假底薪扣减": "固定时段请假扣减",
   "OP 课表未登记": "固定课表未登记",
   老师缺席: "老师缺席扣款",
   老师取消: "老师取消扣款",
+  老师网络设备问题: "老师网络设备问题扣款",
   迟到或早退: "迟到或早退扣款",
 };
 function ledgerItemTitle(row: PayEntry) {
@@ -1600,7 +1603,9 @@ function formatPayRatioText(row: PayEntry): string {
   if (row.payRatio < 0) return "扣回";
   if (
     row.category === "扣款" &&
-    (row.title === "老师缺席" || row.title === "老师取消")
+    (row.title === "老师缺席" ||
+      row.title === "老师取消" ||
+      row.title === "老师网络设备问题")
   ) {
     return `${roundPay(row.payRatio)} 倍`;
   }
@@ -1642,12 +1647,18 @@ function formatLedgerNote(
         row.payRatio !== undefined ? roundPay(row.payRatio * 100) + "%" : "50%";
       const prefix =
         lesson?.status === "已取消"
-          ? "学员临近取消（课前 30 分钟内）"
-          : "学员缺席";
+          ? "学员临近取消（历史快照）"
+          : "课中-学员缺席";
       if (pendingRateText) return `${prefix}，按 ${pct} 计薪（${pendingRateText}）`;
       return locked
         ? `${prefix}，按 ${pct} 计薪（锁定单价）`
         : `${prefix}，按 ${pct} 计薪`;
+    }
+    if (row.title === "NP CS失误（学员已通知）") {
+      if (pendingRateText) return `CS 操作失误（学员已通知），${pendingRateText}`;
+      return locked
+        ? "CS 操作失误（学员已通知），老师正常按锁定单价全额计薪"
+        : "CS 操作失误（学员已通知），老师正常全额计薪";
     }
     if (row.title === "OP 固定时段") {
       if (pendingRateText) return `固定课表保障时段，${pendingRateText}`;
@@ -1662,17 +1673,14 @@ function formatLedgerNote(
       );
     }
     if (row.title === "OP 底薪冲减") {
-      const reason = [
-        lesson?.cancellation?.kind,
-        lesson?.incident?.reason,
-        lesson?.attendance,
-      ]
-        .filter(Boolean)
-        .join(" ");
+      const code = lesson ? resolveLessonOutcome(lesson).code : undefined;
       let text = "课程异常，冲减对应底薪";
-      if (/教材/.test(reason)) text = "教材问题取消，冲减对应底薪";
-      else if (/网络/.test(reason)) text = "网络问题取消，先冲减对应底薪";
-      else if (lesson?.status === "已取消") text = "老师取消课程，冲减对应底薪";
+      if (code === "in_teacher_material") text = "老师教材错误，冲减对应底薪";
+      else if (code === "in_teacher_network") text = "老师网络设备问题，冲减对应底薪";
+      else if (code === "post_cs_error_teacher_notified")
+        text = "CS 操作失误（老师已通知），冲减对应底薪";
+      else if (code === "in_teacher_absent") text = "老师缺席，冲减对应底薪";
+      else if (lesson?.status === "已取消") text = "老师取消/请假，冲减对应底薪";
       else if (lesson) text = "老师缺席，冲减对应底薪";
       return pendingRateText ? `${text}（${pendingRateText}）` : text;
     }
@@ -1682,18 +1690,25 @@ function formatLedgerNote(
   }
 
   if (row.category === "扣款") {
-    if (row.title === "老师缺席" || row.title === "老师取消") {
+    if (
+      row.title === "老师缺席" ||
+      row.title === "老师取消" ||
+      row.title === "老师网络设备问题"
+    ) {
       const mult =
         row.payRatio !== undefined ? roundPay(Math.abs(row.payRatio)) : undefined;
-      const head = row.title === "老师缺席" ? "老师缺席" : "老师提前取消";
+      const head =
+        row.title === "老师缺席"
+          ? "老师缺席"
+          : row.title === "老师网络设备问题"
+            ? "老师网络设备问题"
+            : "老师提前取消";
       if (pendingRateText) {
         return `${head}，${pendingRateText}${mult ? `（按 ${mult} 倍课时费扣款）` : ""}`;
       }
       return mult
         ? `${head}，按 ${mult} 倍课时费扣款`
-        : row.title === "老师缺席"
-          ? "老师缺席扣款"
-          : "老师取消扣款";
+        : `${head}扣款`;
     }
     if (row.title === "迟到或早退") {
       const capMatch = row.detail.match(/单节上限\s*₱?([\d.]+)/);
@@ -1772,7 +1787,9 @@ function amountFormulaLines(row: PayEntry): string[] {
         `老师：涉事课酬 ${payNumber(row.teacherUnitPrice)} × ${roundPay((row.payRatio ?? 1) * 100)}% = ${signedPayNumber(row.teacher)}`,
       );
     } else if (
-      (row.title === "老师缺席" || row.title === "老师取消") &&
+      (row.title === "老师缺席" ||
+        row.title === "老师取消" ||
+        row.title === "老师网络设备问题") &&
       !entryAmountPending(row, "teacher") &&
       row.teacherUnitPrice !== undefined
     ) {

@@ -4,6 +4,7 @@ import {
   type DemoState,
   type Lesson,
 } from "./model";
+import type { LessonOutcomeCode } from "./lessonOutcome";
 import { refreshPackageBalances } from "./packageBalances";
 
 export function isUnstartedBooking(lesson: Lesson, nowMs = schedulingNow()) {
@@ -20,6 +21,7 @@ export function cancelForRebooking(
   teacherId?: string,
   afterDate?: string,
   nowMs = schedulingNow(),
+  outcomeCode?: LessonOutcomeCode,
 ) {
   const lessons = data.lessons.filter(
     (l) =>
@@ -28,10 +30,37 @@ export function cancelForRebooking(
       (!afterDate || l.date > afterDate) &&
       isUnstartedBooking(l, nowMs),
   );
+  const inferredCode: LessonOutcomeCode =
+    outcomeCode ??
+    (reason.includes("老师离职")
+      ? "pre_teacher_offboard"
+      : reason.includes("换老师")
+        ? "pre_change_teacher"
+        : reason.includes("换时间")
+          ? "pre_change_time"
+          : /停课|退费|结课/.test(reason)
+            ? "pre_student_stop"
+            : "pre_platform_cancel");
+  const recordedAt = new Date(nowMs).toISOString();
   for (const lesson of lessons) {
     lesson.status = "已取消";
     lesson.note = reason;
     lesson.conflict = false;
+    if (!lesson.cancellation && inferredCode === "pre_change_teacher") {
+      lesson.cancellation = {
+        kind: "换老师",
+        at: recordedAt,
+        responsibility: "学员",
+        waived: false,
+      };
+    }
+    lesson.outcome = {
+      code: inferredCode,
+      source: "system",
+      cancelledAt: lesson.cancellation?.at ?? recordedAt,
+      note: reason,
+      updatedAt: recordedAt,
+    };
   }
   const beforeLockCount = data.slotLocks?.length ?? 0;
   data.slotLocks = data.slotLocks?.filter(

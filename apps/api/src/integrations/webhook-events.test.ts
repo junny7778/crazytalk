@@ -231,7 +231,41 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
     expect(updated.classInAttendanceIssue).toBeUndefined();
     expect(updated.status).toBe("已完成");
     expect(updated.deducted).toBe(false);
-    expect(currentState.students[0].balance).toBe(studentBefore);
+    expect(updated.outcome).toMatchObject({
+      code: "in_teacher_absent",
+      compensatedUnits: 1,
+    });
+    // 老师缺席返还本节并自动等量补偿 +1 课时
+    expect(currentState.students[0].balance).toBe(studentBefore + 1);
+  });
+
+  it("人工定性 outcome.source=manual 后，延迟到达的 ClassIn 考勤摘要不会覆盖人工结论或重复发放补偿", async () => {
+    const { tx, start, end } = makeLessonAndTx({
+      status: "已完成",
+      attendance: "正常",
+      deducted: false,
+      outcome: {
+        code: "post_cs_error_student_notified",
+        source: "manual",
+        note: "CS漏取消-学员已通知",
+      },
+    });
+    const balanceBefore = currentState.students[0].balance;
+    await applyClassInEvent(tx, {
+      Cmd: "Attendance",
+      CourseID: "100",
+      ClassID: "200",
+      ActionTime: end + 300,
+      ClassEndTime: end,
+      Data: [
+        { Uid: "t-uid", Identity: 3, FirstInTime: 0, LastOutTime: 0, AttendanceTime: 0 },
+        { Uid: "s-uid", Identity: 1, FirstInTime: start, LastOutTime: end, AttendanceTime: 1500 },
+      ],
+    });
+    const after = currentState.lessons[0];
+    expect(after.outcome?.code).toBe("post_cs_error_student_notified");
+    expect(after.outcome?.compensatedUnits).toBeUndefined();
+    expect(currentState.students[0].balance).toBe(balanceBefore);
   });
 
   it("L2: 课中已进教室但摘要未到堂矛盾时，老师标记待核实且课程总出勤同步置为待核实", async () => {

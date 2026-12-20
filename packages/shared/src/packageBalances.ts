@@ -197,6 +197,7 @@ export type StudentCancelEntitlement = {
 export function getStudentCancelEntitlement(
   data: DemoState,
   studentId: string,
+  excludeLessonId?: string,
 ): StudentCancelEntitlement {
   const group = sharedBalanceGroup(data, studentId);
   const memberIds = group.members;
@@ -227,11 +228,34 @@ export function getStudentCancelEntitlement(
   let used = 0;
   let overrideCount = 0;
   for (const lesson of data.lessons) {
-    if (!memberSet.has(lesson.studentId) || lesson.status !== "已取消") continue;
-    const lead = studentCancellationLeadMinutes(lesson);
-    if (lead === null || lead >= 180 || !lesson.cancellation?.waived) continue;
-    if (lesson.cancellation.waiverType === "leader_override") overrideCount++;
-    else used++;
+    if (excludeLessonId && lesson.id === excludeLessonId) continue;
+    if (!memberSet.has(lesson.studentId)) continue;
+
+    // 1. Pre-class student cancellation within 3h (shared quota)
+    if (lesson.status === "已取消") {
+      const lead = studentCancellationLeadMinutes(lesson);
+      const isLt3h =
+        lesson.outcome?.code === "pre_student_cancel_lt_3h" ||
+        (lead !== null && lead < 180);
+      const isWaived = Boolean(
+        lesson.outcome?.waived ?? lesson.cancellation?.waived,
+      );
+      if (!isLt3h || !isWaived) continue;
+      const wType =
+        lesson.outcome?.waiverType ?? lesson.cancellation?.waiverType;
+      if (wType === "leader_override") overrideCount++;
+      else used++;
+      continue;
+    }
+
+    // 2. In-class student absence (shares the exact same 1-per-package quota)
+    if (
+      lesson.outcome?.code === "in_student_absent" &&
+      lesson.outcome.waived
+    ) {
+      if (lesson.outcome.waiverType === "leader_override") overrideCount++;
+      else used++;
+    }
   }
   const granted = purchaseIds.size;
   return {

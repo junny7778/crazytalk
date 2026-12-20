@@ -1,5 +1,6 @@
 import { operationsNow } from "./clock";
 import { canSubmitLessonReport, type DemoState, type Lesson, type Report, type ServiceTask } from "./model";
+import { isPreCancelOutcomeCode, resolveLessonOutcome } from "./lessonOutcome";
 export const cancellationAttendanceConflict = "课程已取消，但最终考勤显示师生均已到堂，请核实本节实际上课结果";
 
 /**
@@ -26,6 +27,21 @@ export function requiresPostClassPhoto(
     return false;
   }
   if (lesson.incident?.networkOutcome === "取消") return false;
+  if (lesson.outcome) {
+    if (
+      isPreCancelOutcomeCode(lesson.outcome.code) ||
+      [
+        "in_teacher_absent",
+        "in_student_absent",
+        "in_teacher_material",
+        "in_teacher_network",
+        "post_cs_error_student_notified",
+        "post_cs_error_teacher_notified",
+      ].includes(lesson.outcome.code)
+    ) {
+      return false;
+    }
+  }
   if (
     lesson.attendance === "老师缺席" ||
     lesson.attendance === "学员缺席" ||
@@ -61,6 +77,7 @@ function needsLessonDecisionRepair(lesson: Lesson) {
   const reason = lesson.incident?.reason ?? "";
   if (lesson.status === "已取消") {
     if (lesson.classInAttendanceIssue) return true;
+    if (lesson.outcome) return false;
     const cancellation = lesson.cancellation;
     if (!cancellation)
       return !!cancellationParty(reason) || [reason, lesson.note].some(text => /^(?:学员|老师)(?:请假|取消|原因)/.test(text));
@@ -68,8 +85,8 @@ function needsLessonDecisionRepair(lesson: Lesson) {
       ["老师", "学员"].includes(cancellation.responsibility);
     return partyCancellation && (!cancellation.responsibility || !Number.isFinite(Date.parse(cancellation.at)));
   }
-  return lesson.status === "已完成" && (Boolean(cancellationParty(reason)) || reason === "教材错误或重复" ||
-    (reason.includes("网络") && !lesson.incident?.networkOutcome));
+  if (lesson.outcome) return Boolean(lesson.classInAttendanceIssue);
+  return lesson.status === "已完成" && Boolean(cancellationParty(reason));
 }
 export function halfMonthLastDay(date: string) {
   const [year, month, day] = date.split("-").map(Number);
@@ -98,7 +115,7 @@ export function lessonAttendanceBlocker(
       detail: l.classInAttendanceIssue || "请从上课记录补齐实际取消时间、责任方或最终上课结果" };
   }
   if (l.status === "已取消") return;
-  if (l.status === "已完成" && l.incident) return;
+  if (l.status === "已完成" && (l.outcome || l.incident)) return;
   if (l.classInAttendanceIssue) {
     return { category: "待核", title: "课程考勤待核", dataStatus: /缺少|数据缺失/.test(l.classInAttendanceIssue) ? "数据缺失" : undefined, detail: l.classInAttendanceIssue };
   }
@@ -284,11 +301,13 @@ export function adminCancellationAbsenceTag(
 
 export function isTeacherStudentAbsent(
   lesson: Lesson,
-  studentCancelMinutes = 30,
+  _studentCancelMinutes = 0,
 ): boolean {
   if (lesson.status === "已取消") {
-    const lead = studentCancellationLeadMinutes(lesson);
-    return lead !== null && lead < studentCancelMinutes;
+    return false;
+  }
+  if (lesson.outcome) {
+    return lesson.outcome.code === "in_student_absent";
   }
   if (
     lesson.attendance === "老师缺席" ||
@@ -304,6 +323,9 @@ export function isTeacherStudentAbsent(
 
 export function isTeacherAbsent(lesson: Lesson): boolean {
   if (lesson.status === "已取消" || lesson.status === "未开始") return false;
+  if (lesson.outcome) {
+    return lesson.outcome.code === "in_teacher_absent";
+  }
   return (
     lesson.attendance === "老师缺席" ||
     personAttendance(lesson, "老师").includes("缺席")
@@ -322,10 +344,10 @@ export function formatCancellationLead(leadMinutes: number): string {
 }
 
 export function isPendingExternalCancelVerification(
-  lesson: Pick<Lesson, "id" | "status" | "cancellation" | "note">,
+  lesson: Pick<Lesson, "id" | "status" | "cancellation" | "outcome" | "note">,
   tasks?: Pick<ServiceTask, "sourceType" | "sourceId" | "lessonIds" | "status">[],
 ): boolean {
-  if (lesson.status !== "已取消" || Boolean(lesson.cancellation)) return false;
+  if (lesson.status !== "已取消" || Boolean(lesson.cancellation) || Boolean(lesson.outcome)) return false;
   if (lesson.note.includes("ClassIn 外部取消")) return true;
   return Boolean(
     tasks?.some(
@@ -335,4 +357,16 @@ export function isPendingExternalCancelVerification(
         (task.sourceId === lesson.id || task.lessonIds?.includes(lesson.id)),
     ),
   );
+}
+
+export function studentAbsenceWaivedTag(lesson: Lesson): "已豁免" | undefined {
+  const resolved = resolveLessonOutcome(lesson);
+  if (
+    (resolved.code === "pre_student_cancel_lt_3h" ||
+      resolved.code === "in_student_absent") &&
+    resolved.waived
+  ) {
+    return "已豁免";
+  }
+  return undefined;
 }

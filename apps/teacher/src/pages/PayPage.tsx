@@ -102,6 +102,8 @@ function localizePayTitle(
       return t("payEntryCompletedLesson");
     case "NP 学员缺席":
       return t("payEntryStudentAbsent");
+    case "NP CS失误（学员已通知）":
+      return t("payEntryCsErrorPay");
     case "OP 固定时段":
       return t("payEntryOpFixedSlot");
     case "OP 请假底薪扣减":
@@ -122,6 +124,8 @@ function localizePayTitle(
       return t("payEntryAbsentDeduction");
     case "老师取消":
       return t("payEntryCancelDeduction");
+    case "老师网络设备问题":
+      return t("payEntryTeacherNetworkDeduction");
     case "差评扣款":
       return t("payEntryComplaintDeduction");
     case "已确认扣款":

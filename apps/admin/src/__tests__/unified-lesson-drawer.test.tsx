@@ -319,11 +319,12 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     expect(dialog.queryByRole("button", { name: "调课" })).toBeNull();
     expect(dialog.queryByRole("button", { name: "取消课程" })).toBeNull();
 
-    // 4a. 通过更正结果改为老师迟到 8 分钟
+    // 4a. 通过更正结果改为课中-老师迟到 8 分钟
     await testAct(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "更正结果" }));
     });
-    await chooseOption(dialog, /考勤 \/ 异常结论/, "老师迟到");
+    await chooseOption(dialog, "一级状态", "课中异常");
+    await chooseOption(dialog, "二级状态", "课中-老师迟到");
     await testAct(async () => {
       fireEvent.change(dialog.getByLabelText("异常分钟数"), {
         target: { value: "8" },
@@ -342,12 +343,12 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     expect(updated.classInTeacherLateMinutes).toBe(8);
     expect(updated.incident?.note).toBe("核实老师晚进教室 8 分钟");
 
-    // 4b. 再改为老师缺席 -> 强制仅保留「不扣课时」并自动退回 1 课时
+    // 4b. 再改为课中-老师缺席 -> 强制不扣学员课时，退回原扣 1 课时 + 自动等量补偿 1 课时（余额 +2）
     await testAct(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "更正结果" }));
     });
-    await chooseOption(dialog, /考勤 \/ 异常结论/, "老师缺席");
-    expect(dialog.getByText(/老师缺席不扣学员课时/)).toBeTruthy();
+    await chooseOption(dialog, "二级状态", "课中-老师缺席");
+    expect(dialog.getByText(/自动补偿 \+1 课时/)).toBeTruthy();
     expect(dialog.queryByRole("spinbutton", { name: /本节扣课数量/ })).toBeNull();
     await testAct(async () => {
       fireEvent.change(dialog.getByLabelText("更正原因"), {
@@ -360,14 +361,14 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     updated = demoRepository.read().lessons.find((l) => l.id === finishedId)!;
     expect(updated.attendance).toBe("老师缺席");
     expect(updated.deducted).toBe(false);
-    expect(demoRepository.read().students[0].balance).toBe(beforeBalance + 1);
+    expect(updated.outcome?.compensatedUnits).toBe(1);
+    expect(demoRepository.read().students[0].balance).toBe(beforeBalance + 2);
 
-    // 4c. 改回正常并恢复扣 1 课时 -> 清理异常记录与余额恢复
+    // 4c. 改回已完课并恢复扣 1 课时 -> 自动收回原补偿 1 课时 + 扣回 1 课时，余额恢复至 beforeBalance
     await testAct(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "更正结果" }));
     });
-    await chooseOption(dialog, /考勤 \/ 异常结论/, "正常");
-    await chooseOption(dialog, /课时处理/, "扣课");
+    await chooseOption(dialog, "一级状态", "完课");
     await testAct(async () => {
       fireEvent.change(dialog.getByRole("spinbutton", { name: /本节扣课数量/ }), {
         target: { value: "1" },
@@ -383,6 +384,7 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     expect(updated.attendance).toBe("正常");
     expect(updated.deducted).toBe(true);
     expect(updated.incident).toBeUndefined();
+    expect(updated.outcome?.compensatedUnits).toBeUndefined();
     expect(demoRepository.read().students[0].balance).toBe(beforeBalance);
   });
 
@@ -447,7 +449,7 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     expect(dialog.queryByRole("button", { name: "核实外部取消" })).toBeNull();
     expect(dialog.queryByRole("button", { name: "登记反馈" })).toBeNull();
     expect(dialog.queryByRole("button", { name: "异常登记" })).toBeNull();
-    expect(dialog.queryByRole("button", { name: "更正结果" })).toBeNull();
+    expect(dialog.getByRole("button", { name: "更正结果" })).toBeTruthy();
     expect(dialog.queryByRole("button", { name: "调课" })).toBeNull();
     expect(dialog.queryByRole("button", { name: "取消课程" })).toBeNull();
   });

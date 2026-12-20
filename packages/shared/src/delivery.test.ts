@@ -52,6 +52,9 @@ it("未到堂先通知，后到堂保留提醒；最终老师缺席只退一次"
   const before = data.credits.length;
   expect(update("老师","缺席","2026-11-01T10:25:00+08:00").deducted).toBe(false);
   update("老师","缺席","2026-11-01T10:26:00+08:00");
-  expect(data.credits.length).toBe(before+1);
-  expect(data.credits[0]).toMatchObject({lessonId:l.id,type:"扣课退回",units:l.confirmedUnits});
+  // 退还原扣课 1 笔 + 老师缺席等量自动补偿 1 笔；重复回传幂等不叠加
+  expect(data.credits.length).toBe(before + 2);
+  expect(data.credits.filter((c) => c.lessonId === l.id).map((c) => c.type).sort()).toEqual(["扣课退回", "补偿"]);
+  expect(data.credits.find((c) => c.lessonId === l.id && c.type === "扣课退回")).toMatchObject({units: l.confirmedUnits});
+  expect(data.credits.find((c) => c.lessonId === l.id && c.type === "补偿")).toMatchObject({units: l.confirmedUnits});
 });

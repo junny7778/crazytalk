@@ -1,4 +1,5 @@
 import { halfMonthCommand } from "./halfMonthPayrollSchema";
+import { lessonOutcomeCodeSchema } from "./lessonOutcome";
 import { z } from "zod";
 import { accountPasswordSchema, teacherLoginSchema } from "./accountPassword";
 import {
@@ -116,6 +117,9 @@ export const commandSchema = z.discriminatedUnion("type", [
     note: text,
     deduct: z.boolean().optional(),
     units: positive.optional(),
+    outcomeCode: lessonOutcomeCodeSchema.optional(),
+    waived: z.boolean().optional(),
+    waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
   }),
   z.object({
     type: z.literal("lesson.attendance"),
@@ -328,9 +332,12 @@ export const commandSchema = z.discriminatedUnion("type", [
     decision: z.enum(["扣课", "不扣", "缺席"]),
     reason: id,
     conclusion: text.optional(),
+    outcomeCode: lessonOutcomeCodeSchema.optional(),
     cancelledAt: text.datetime({offset:true}).optional(),
     networkOutcome: z.enum(["正常完课","取消"]).optional(),
     minutes: nonnegative.optional(),
+    waived: z.boolean().optional(),
+    waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
     units: nonnegative.optional(),
   }),
   z.object({
@@ -340,7 +347,12 @@ export const commandSchema = z.discriminatedUnion("type", [
     reason: id,
     units: nonnegative.optional(),
     attendance: lessonSchema.shape.attendance.optional(),
-    result: z.enum(["已完成", "缺席"]).optional(),
+    result: z.enum(["已完成", "缺席", "已取消"]).optional(),
+    outcomeCode: lessonOutcomeCodeSchema.optional(),
+    minutes: nonnegative.optional(),
+    cancelledAt: text.datetime({ offset: true }).optional(),
+    waived: z.boolean().optional(),
+    waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
   }),
   z.object({ type: z.literal("lesson.link"), id, studentId: id }),
   z.object({ type: z.literal("lesson.retry"), id }),

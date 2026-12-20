@@ -132,7 +132,7 @@ describe("Batch 1 S2 & S3 UI: 异常课时展示、真实变更记录与超时�
     fireEvent.click(await screen.findByRole("button", { name: "核实" }));
     const reviewDialog = within(await screen.findByRole("dialog", { name: "核实上课记录" }));
     fireEvent.click(reviewDialog.getByRole("combobox", { name: /核实结论/ }));
-    fireEvent.click(screen.getByRole("option", { name: "正常上课" }));
+    fireEvent.click(screen.getByRole("option", { name: "已完课" }));
     fireEvent.change(reviewDialog.getByRole("spinbutton", { name: /本节扣课数量/ }), {
       target: { value: "1" },
     });

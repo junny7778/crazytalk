@@ -215,7 +215,7 @@ describe("多对多项目渠道、老师仅归队、TM去队组及筛选改造",
     const accDialog = within(await screen.findByRole("dialog", { name: "编辑团队账号" }));
     expect(accDialog.queryByRole("combobox", { name: "所属队伍" })).toBeNull();
     expect(accDialog.queryByRole("combobox", { name: "队内组别" })).toBeNull();
-    expect(accDialog.getByText(/TM 按直属管辖老师划分/)).toBeTruthy();
+    expect(accDialog.getByText(/TM 不区分队伍和组别/)).toBeTruthy();
   });
 
   it("排课选师弹窗硬过滤跨队老师，只展示同队老师及所属队伍字段", () => {

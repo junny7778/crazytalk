@@ -64,35 +64,52 @@ afterEach(() => {
   resetBusinessClock();
 });
 
-describe("ClassIn 20 分钟课前锁窗（取消 / 调课 / 异常登记 / 手动补课时）", () => {
-  it("距开课 21 分钟允许取消与调课", () => {
+describe("ClassIn 20 分钟课前锁窗（取消 / 异常登记 / 手动补课时）及单节调课下线", () => {
+  it("距开课 >= 3h 允许取消；距开课 21 分钟解除 20m 锁窗但受 V3 3h 拦截（组长特批仍可取消）；单节调课全时段禁用", () => {
     const { state, student, teacher, lesson, lessonDate, nextDate } = buildFixture();
     const startMs = Date.parse(`${lessonDate}T19:00:00+08:00`);
-    configureBusinessClock(startMs - (CLASSIN_CHANGE_LOCK_MINUTES + 1) * 60_000);
 
+    // >= 3h（提前 240 分钟）：取消放行，单节调课已下线直接拦截
+    configureBusinessClock(startMs - 240 * 60_000);
     expect(isLessonInClassInChangeLockWindow(lesson)).toBe(false);
     expect(canChangeStudentLesson(student, lesson)).toBe(true);
 
-    const moved = transition(state, {
-      type: "lesson.reschedule",
-      id: lesson.id,
-      date: nextDate,
-      time: "19:30",
-      teacherId: teacher.id,
-      reason: "提前 21 分钟调课",
-    }).data;
-    expect(moved.lessons[0]).toMatchObject({ date: nextDate, time: "19:30" });
+    expect(() =>
+      transition(state, {
+        type: "lesson.reschedule",
+        id: lesson.id,
+        date: nextDate,
+        time: "19:30",
+        teacherId: teacher.id,
+        reason: "提前 4 小时调课",
+      }),
+    ).toThrow(/系统已取消单节调课功能/);
 
     const cancelled = transition(state, {
       type: "lesson.cancel",
       id: lesson.id,
       responsibility: "学员",
       kind: "学员请假",
-      reason: "提前 21 分钟请假",
+      reason: "提前 4 小时请假",
       operator: "Rita",
       operatorAccountId: "u2",
     }).data;
     expect(cancelled.lessons[0].status).toBe("已取消");
+
+    // 距开课 21 分钟（>20m 但 <3h）：非 ClassIn 锁窗，组长特批免扣仍可取消
+    configureBusinessClock(startMs - (CLASSIN_CHANGE_LOCK_MINUTES + 1) * 60_000);
+    expect(isLessonInClassInChangeLockWindow(lesson)).toBe(false);
+    const leaderCancelled = transition(state, {
+      type: "lesson.cancel",
+      id: lesson.id,
+      responsibility: "学员",
+      kind: "学员取消",
+      waiverMode: "leader_override",
+      reason: "提前 21 分钟组长特批免扣取消",
+      operator: "管理员",
+      operatorAccountId: "u1",
+    }).data;
+    expect(leaderCancelled.lessons[0].status).toBe("已取消");
   });
 
   it.each([
@@ -100,8 +117,8 @@ describe("ClassIn 20 分钟课前锁窗（取消 / 调课 / 异常登记 / 手�
     { label: "距开课 10 分钟", offsetMinutes: -10 },
     { label: "课中已开课 5 分钟", offsetMinutes: 5 },
     { label: "已下课 10 分钟", offsetMinutes: 35 },
-  ])("$label 时拦截手动取消与调课（含回填历史 cancelledAt 也不绕过）", ({ offsetMinutes }) => {
-    const { state, student, teacher, lesson, lessonDate, nextDate } = buildFixture();
+  ])("$label 时拦截手动取消（含回填历史 cancelledAt 也不绕过）", ({ offsetMinutes }) => {
+    const { state, student, lesson, lessonDate } = buildFixture();
     const startMs = Date.parse(`${lessonDate}T19:00:00+08:00`);
     configureBusinessClock(startMs + offsetMinutes * 60_000);
 
@@ -120,36 +137,6 @@ describe("ClassIn 20 分钟课前锁窗（取消 / 调课 / 异常登记 / 手�
         operatorAccountId: "u2",
       }),
     ).toThrow(/距离开课不足 20 分钟（或已开课），ClassIn 已锁定课节无法取消/);
-
-    expect(() =>
-      transition(state, {
-        type: "lesson.reschedule",
-        id: lesson.id,
-        date: nextDate,
-        time: "20:00",
-        teacherId: teacher.id,
-        reason: "尝试课前20分钟内调课",
-        operator: "Rita",
-        operatorAccountId: "u2",
-      }),
-    ).toThrow(/距离开课不足 20 分钟（或已开课），ClassIn 已锁定课节无法调课/);
-  });
-
-  it("禁止调课到距离当前不足 20 分钟或已过去的目标时段", () => {
-    const { state, teacher, lesson, lessonDate } = buildFixture();
-    const slotMs = Date.parse(`${lessonDate}T16:00:00+08:00`);
-    configureBusinessClock(slotMs - 15 * 60_000);
-
-    expect(() =>
-      transition(state, {
-        type: "lesson.reschedule",
-        id: lesson.id,
-        date: lessonDate,
-        time: "16:00",
-        teacherId: teacher.id,
-        reason: "尝试改到15分钟后的时段",
-      }),
-    ).toThrow(/新上课时间距离当前不足 20 分钟/);
   });
 
   it("待确认或已完成课程禁止手动取消，提示改用异常登记或更正结果", () => {

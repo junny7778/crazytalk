@@ -289,15 +289,16 @@ describe("一键排课 6 阶段完整规则实测", () => {
     }).data;
     const lesson = scheduled.lessons[0];
     expect(lesson.teacherId).toBe(adultOnlyTeacher.id);
-    const rescheduled = transition(scheduled, {
-      type: "lesson.reschedule",
-      id: lesson.id,
-      date: "2026-11-23",
-      time: "19:30",
-      teacherId: adultOnlyTeacher.id,
-      reason: "测试改期",
-    }).data;
-    expect(rescheduled.lessons[0].time).toBe("19:30");
+    expect(() =>
+      transition(scheduled, {
+        type: "lesson.reschedule",
+        id: lesson.id,
+        date: "2026-11-23",
+        time: "19:30",
+        teacherId: adultOnlyTeacher.id,
+        reason: "测试改期",
+      }),
+    ).toThrow("系统已取消单节调课功能");
   });
 
   it("阶段3（学员画像 -> 老师标签映射）：验证9组年龄基础、性格、全量兴趣正则及边界行为", () => {
@@ -464,7 +465,7 @@ describe("一键排课 6 阶段完整规则实测", () => {
     expect(isAvailable(data, t1.id, "2026-11-23", "19:00", 25, student.id)).toContain("学员这个时间已经有课");
   });
 
-  it("阶段5与阶段6（DP选位、补充老师及8级排序优先级）：完整验证各级排序与0节可排但标签更多排前特征", () => {
+  it("阶段5与阶段6（单老师DP选位与排序优先级）：可排节数>0整体排在0节可排前，同组按当前任课与匹配度排序", () => {
     const { data, student, intent, teachers } = baseFixture();
     const [tCurrent, tHighTagZeroSlot, tMorePrimary] = teachers;
     const tSecondaryOnly: Teacher = { ...tCurrent, id: "m-t4", name: "T. SecOnly", classInUid: "880004" };
@@ -473,7 +474,7 @@ describe("一键排课 6 阶段完整规则实测", () => {
 
     // student: age 7 (少儿), level L1 -> primary: tt-39, tt-41, tt-34, tt-35, tt-45; secondary: tt-27, tt-28, tt-29
     student.teacherId = tCurrent.id;
-    tCurrent.tags = []; // 即使没命中标签，当前任课老师应排第1
+    tCurrent.tags = []; // 即使没命中标签，只要有可排时间，当前任课老师应排第1
     tHighTagZeroSlot.tags = ["tt-39", "tt-41", "tt-34", "tt-35", "tt-45"]; // 命中5主标签，但0可用时间
     tHighTagZeroSlot.availability = [];
     tMorePrimary.tags = ["tt-39", "tt-41"]; // 命中2主标签，有时间
@@ -485,19 +486,23 @@ describe("一键排课 6 阶段完整规则实测", () => {
 
     const plans = getFixedSchedulePlans(data, student.id, intent);
     expect(plans.map((p) => p.primaryTeacherId)).toEqual([
-      tCurrent.id,         // 1. 当前任课老师最优先
-      tHighTagZeroSlot.id, // 2. 无爱迟到，且命中5个主标签（哪怕0节可排也排在全能排的老师前面）
-      tMorePrimary.id,     // 3. 无爱迟到，命中2个主标签
-      tSecondaryOnly.id,   // 4. 无爱迟到，命中1个主标签 + 2次标签
-      tNoTag.id,           // 5. 无爱迟到，0标签
-      tLate.id,            // 6. 含 tt-60 爱迟到自动降到最后
+      tCurrent.id,         // 1. 有可排时间 + 当前任课老师最优先
+      tMorePrimary.id,     // 2. 有可排时间 + 无爱迟到，命中2个主标签
+      tSecondaryOnly.id,   // 3. 有可排时间 + 无爱迟到，命中1个主标签 + 2次标签
+      tNoTag.id,           // 4. 有可排时间 + 无爱迟到，0标签
+      tLate.id,            // 5. 有可排时间 + 含 tt-60 爱迟到自动降权
+      tHighTagZeroSlot.id, // 6. 0节可排整体排在可排节数>0的老师之后
     ]);
     expect(plans.find((p) => p.primaryTeacherId === tHighTagZeroSlot.id)).toMatchObject({
       primaryCount: 0,
-      coveredCount: 2, // 方案总节数由同组其他可用老师补齐
+      coveredCount: 0,
+      teacherCount: 0,
+      matchedWeeklySlots: 0,
+      requiredWeeklySlots: 1,
+      slots: [],
     });
 
-    // 验证当无任课老师且标签相同时：coveredCount > primaryCount > teacherCount
+    // 验证当无任课老师且标签相同时：按可排节数 primaryCount 从高到低排，不自动由其他老师补齐
     student.teacherId = "";
     const [a, b, c] = [tCurrent, tMorePrimary, tSecondaryOnly];
     a.tags = [];
@@ -508,7 +513,7 @@ describe("一键排课 6 阶段完整规则实测", () => {
     a.availability = [{ day: 1, start: "19:00", end: "19:30" }];
     b.availability = [{ day: 1, start: "19:00", end: "19:30" }];
     c.availability = []; // c 无可用时间
-    // 让 b 在 2026-11-30 有课，所以 a 自己上满2节(teacherCount=1)，b 主上1节+a补1节(teacherCount=2)
+    // 让 b 在 2026-11-30 有课，所以 a 自己上满2节，b 仅上1节且保留1节空缺，c 0节
     data.lessons.push({
       ...createSeed().lessons[0],
       id: "busy-b",
@@ -521,11 +526,11 @@ describe("一键排课 6 阶段完整规则实测", () => {
     });
     const tiedPlans = getFixedSchedulePlans(data, student.id, intent);
     expect(tiedPlans.map((p) => p.primaryTeacherId)).toEqual([a.id, b.id, c.id]);
-    expect(tiedPlans[0]).toMatchObject({ coveredCount: 2, primaryCount: 2, teacherCount: 1 });
-    expect(tiedPlans[1]).toMatchObject({ coveredCount: 2, primaryCount: 1, teacherCount: 2 });
-    expect(tiedPlans[2]).toMatchObject({ coveredCount: 2, primaryCount: 0, teacherCount: 1 });
+    expect(tiedPlans[0]).toMatchObject({ coveredCount: 2, primaryCount: 2, teacherCount: 1, matchedWeeklySlots: 1 });
+    expect(tiedPlans[1]).toMatchObject({ coveredCount: 1, primaryCount: 1, teacherCount: 1, matchedWeeklySlots: 1 });
+    expect(tiedPlans[2]).toMatchObject({ coveredCount: 0, primaryCount: 0, teacherCount: 0, matchedWeeklySlots: 0 });
 
-    // 验证同空缺由补充老师按 compareTeacherFit 优先选更适配者
+    // 验证匹配度比较函数本身仍对含爱迟到标签降权
     expect(compareTeacherFit(data, student, tMorePrimary, tLate)).toBeLessThan(0);
   });
 });

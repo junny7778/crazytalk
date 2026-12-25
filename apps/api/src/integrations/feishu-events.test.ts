@@ -33,6 +33,7 @@ describe("feishu-config 路由与群槽位解析", () => {
     const full = baseConfig();
     expect(resolveEventRoute(full, "missed_checkin").chatIds).toEqual(["oc_tm", "oc_ops"]);
     expect(resolveEventRoute(full, "leave_review").chatIds).toEqual(["oc_tm"]);
+    expect(resolveEventRoute(full, "near_term_booking").chatIds).toEqual(["oc_tm"]);
     expect(resolveEventRoute(full, "cancel_verify").chatIds).toEqual(["oc_ops"]);
     expect(resolveEventRoute(full, "refund_stop").chatIds).toEqual(["oc_ops"]);
     expect(resolveEventRoute(full, "sync_issue").chatIds).toEqual(["oc_tech"]);
@@ -704,6 +705,207 @@ describe("detectFeishuNotificationEvents 全量 1~8 + 9-A + 9-B 事件识别", (
     expect(
       detectFeishuNotificationEvents(afterDone, structuredClone(afterDone))
         .filter((e) => e.eventType === "teacher_leave_resolved"),
+    ).toHaveLength(0);
+  });
+
+  it("临近开课（30分钟–2小时）与管理员特批约课：自动向负责 TM 推送飞书提醒，常规约课不误推", () => {
+    const before = createSeed();
+    const student = before.students[0]!;
+    const teacher = before.teachers[0]!;
+    teacher.tmAccountId = "u4";
+    const after = structuredClone(before);
+
+    // 1) 规则 2：临近开课（30m-2h）
+    after.lessons.push({
+      id: "lesson-near-term-1",
+      studentId: student.id,
+      teacherId: teacher.id,
+      date: "2026-12-24",
+      time: "22:00",
+      duration: 25,
+      kind: "临时课",
+      status: "未开始",
+      attendance: "正常",
+      deducted: false,
+      sync: "已同步",
+      syncReason: "",
+      material: student.material,
+      note: "",
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+      leaveFlag: false,
+      conflict: false,
+      bookingRuleMeta: {
+        nearTerm: true,
+        leadMinutes: 75,
+        at: "2026-12-24T12:45:00.000Z",
+        operator: "Rita",
+        operatorAccountId: "u2",
+      },
+    });
+
+    // 2) 规则 1：管理员特批（≤30m）
+    after.lessons.push({
+      id: "lesson-override-30m-1",
+      studentId: student.id,
+      teacherId: teacher.id,
+      date: "2026-12-24",
+      time: "23:00",
+      duration: 25,
+      kind: "临时课",
+      status: "未开始",
+      attendance: "正常",
+      deducted: false,
+      sync: "已同步",
+      syncReason: "",
+      material: student.material,
+      note: "",
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+      leaveFlag: false,
+      conflict: false,
+      bookingRuleMeta: {
+        overrideWithin30m: true,
+        leadMinutes: 20,
+        at: "2026-12-24T14:40:00.000Z",
+        operator: "管理员",
+        operatorAccountId: "u1",
+      },
+    });
+
+    // 3) 规则 3：管理员特批（次日首节前，距开课 > 2h）
+    after.lessons.push({
+      id: "lesson-override-prefirst-1",
+      studentId: student.id,
+      teacherId: teacher.id,
+      date: "2026-12-25",
+      time: "09:00",
+      duration: 25,
+      kind: "临时课",
+      status: "未开始",
+      attendance: "正常",
+      deducted: false,
+      sync: "已同步",
+      syncReason: "",
+      material: student.material,
+      note: "",
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+      leaveFlag: false,
+      conflict: false,
+      bookingRuleMeta: {
+        overridePreFirstLesson: true,
+        firstLessonTime: "11:00",
+        leadMinutes: 780,
+        at: "2026-12-24T12:00:00.000Z",
+        operator: "管理员",
+        operatorAccountId: "u1",
+      },
+    });
+
+    // 3b) 规则 3b：管理员特批（前一日 18:00 后次日无课全天禁约）
+    after.lessons.push({
+      id: "lesson-override-nolesson-1",
+      studentId: student.id,
+      teacherId: teacher.id,
+      date: "2026-12-25",
+      time: "14:00",
+      duration: 25,
+      kind: "临时课",
+      status: "未开始",
+      attendance: "正常",
+      deducted: false,
+      sync: "已同步",
+      syncReason: "",
+      material: student.material,
+      note: "",
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+      leaveFlag: false,
+      conflict: false,
+      bookingRuleMeta: {
+        overrideNoLessonAfterCutoff: true,
+        leadMinutes: 1080,
+        at: "2026-12-24T12:00:00.000Z",
+        operator: "管理员",
+        operatorAccountId: "u1",
+      },
+    });
+
+    // 4) 常规约课（无 bookingRuleMeta）不应产生通知
+    after.lessons.push({
+      id: "lesson-normal-1",
+      studentId: student.id,
+      teacherId: teacher.id,
+      date: "2026-12-28",
+      time: "19:00",
+      duration: 25,
+      kind: "固定课",
+      status: "未开始",
+      attendance: "正常",
+      deducted: false,
+      sync: "已同步",
+      syncReason: "",
+      material: student.material,
+      note: "",
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+      leaveFlag: false,
+      conflict: false,
+    });
+
+    const detected = detectFeishuNotificationEvents(
+      before,
+      after,
+      Date.parse("2026-12-24T22:40:00+08:00"),
+    ).filter((e) => e.eventType === "near_term_booking");
+
+    expect(detected).toHaveLength(4);
+
+    const nearTermEv = detected.find((e) => e.sourceKey === "lesson-near-term-1")!;
+    expect(nearTermEv.severity).toBe("warning");
+    expect(nearTermEv.recipientAccountIds).toEqual(["u4"]);
+    expect(nearTermEv.title).toContain("临近约课提醒");
+    expect(nearTermEv.summary).toContain("1 小时 15 分钟");
+    expect(nearTermEv.actionPath).toBe("/lessons?lesson=lesson-near-term-1");
+
+    const urgentEv = detected.find((e) => e.sourceKey === "lesson-override-30m-1")!;
+    expect(urgentEv.severity).toBe("danger");
+    expect(urgentEv.recipientAccountIds).toEqual(["u4"]);
+    expect(urgentEv.title).toContain("紧急约课提醒");
+    expect(urgentEv.summary).toContain("特批约课");
+
+    const preFirstEv = detected.find(
+      (e) => e.sourceKey === "lesson-override-prefirst-1",
+    )!;
+    expect(preFirstEv.severity).toBe("warning");
+    expect(preFirstEv.recipientAccountIds).toEqual(["u4"]);
+    expect(preFirstEv.title).toContain("首节前特批约课提醒");
+    expect(preFirstEv.summary).toContain("11:00");
+
+    const noLessonEv = detected.find(
+      (e) => e.sourceKey === "lesson-override-nolesson-1",
+    )!;
+    expect(noLessonEv.severity).toBe("warning");
+    expect(noLessonEv.recipientAccountIds).toEqual(["u4"]);
+    expect(noLessonEv.title).toContain("无课日特批约课提醒");
+    expect(noLessonEv.summary).toContain("全天禁约");
+
+    // 幂等校验：再次 diff 不重复触发
+    expect(
+      detectFeishuNotificationEvents(after, structuredClone(after)).filter(
+        (e) => e.eventType === "near_term_booking",
+      ),
     ).toHaveLength(0);
   });
 });

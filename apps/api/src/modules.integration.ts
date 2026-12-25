@@ -1,7 +1,7 @@
 import { projectMetrics } from "../../../packages/shared/src/projectMetrics";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { emptyStudentProfile, studentHistorySchema, type DemoState } from "../../../packages/shared/src/model";
+import { addDays, emptyStudentProfile, studentHistorySchema, type DemoState } from "../../../packages/shared/src/model";
 
 export async function verifyModules(origin: string, headers: Record<string, string>, teacherHeaders: Record<string, string>) {
   const read = async (h = headers): Promise<DemoState> => {
@@ -70,24 +70,27 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   const opening = (await read()).students.find(s => s.chineseName === "期初专项")!;
   assert.equal((await read()).students.find(s => s.id === opening.id)!.balance, 12);
   state = await read();
+  const bookingOwner = state.accounts.find(a=>a.roleId === "ops" && a.classInUid)!;
   const sourceTeacher = state.teachers[0];
-  const teacherA = { ...sourceTeacher, materialIds: [materialId], id: randomUUID(), name: "专项老师甲", phone: "13911110001", classInUid: "99111", status: "在职" };
-  const teacherB = { ...sourceTeacher, materialIds: [materialId], id: randomUUID(), name: "专项老师乙", phone: "13911110002", classInUid: "99112", status: "在职" };
+  const fullAvailability = [0, 1, 2, 3, 4, 5, 6].map((day) => ({ day, start: "08:00", end: "22:00" }));
+  const teacherA = { ...sourceTeacher, team: bookingOwner.team, materialIds: [materialId], availability: fullAvailability, availabilityFrom: "", id: randomUUID(), name: "专项老师甲", phone: "13911110001", classInUid: "99111", status: "在职" };
+  const teacherB = { ...sourceTeacher, team: bookingOwner.team, materialIds: [materialId], availability: fullAvailability, availabilityFrom: "", id: randomUUID(), name: "专项老师乙", phone: "13911110002", classInUid: "99112", status: "在职" };
   await send({ type: "teacher.save", teacher: teacherA });
   await send({ type: "teacher.save", teacher: teacherB });
-  const bookingOwner = state.accounts.find(a=>a.roleId === "ops" && a.classInUid)!;
   await send({type:"student.details.update",id:opening.id,patch:{owner:bookingOwner.name,ownerAccountId:bookingOwner.id},expected:{owner:opening.owner,ownerAccountId:opening.ownerAccountId}});
   await send({ type: "student.bindClassIn", id: opening.id, phone: "13911110003", uid: "99113" });
-  await send({ type: "lesson.schedule", studentId: opening.id, teacherId: teacherA.id, slots: [{ date: "2026-12-21", time: "10:00" }], duration: 25, kind: "临时课", material: "专项教材", confirmedTeacher: true });
+  const todayBeijing = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const scheduleDate = addDays(todayBeijing, 5);
+  const lockDate = addDays(todayBeijing, 10);
+  await send({ type: "lesson.schedule", studentId: opening.id, teacherId: teacherA.id, slots: [{ date: scheduleDate, time: "11:00" }], duration: 25, kind: "临时课", material: "专项教材", confirmedTeacher: true });
   let lesson = (await read()).lessons.find(l => l.studentId === opening.id)!;
-  await send({ type: "lesson.reschedule", id: lesson.id, date: "2026-12-22", time: "11:00", teacherId: teacherA.id, reason: "调整时间", confirmedTeacher: true });
-  lesson = (await read()).lessons.find(l => l.id === lesson.id)!;
-  assert.equal(lesson.date, "2026-12-22");
+  assert.equal(lesson.date, scheduleDate);
   assert.equal(lesson.sync, "处理中");
-  await send({ type: "teacher.leave", teacherId: teacherA.id, start: "2026-12-22T00:00", end: "2026-12-22T23:59", reason: "请假专项", cancelLessons: false });
+  await send({ type: "teacher.leave", teacherId: teacherA.id, start: `${scheduleDate}T00:00`, end: `${scheduleDate}T23:59`, reason: "请假专项", cancelLessons: false });
   state = await read();
   assert.ok(state.leaves.some(l => l.teacherId === teacherA.id));
   assert.equal(state.lessons.find(l => l.id === lesson.id)!.leaveFlag, true);
+  await send({ type: "lesson.cancel", id: lesson.id, responsibility: "老师", kind: "老师请假/取消", reason: "先取消后换师" });
   await send({type:"lesson.changeTeacher",studentId:opening.id,originalTeacherId:teacherA.id,reason:"换师专项"});
   assert.equal((await read()).lessons.find(l=>l.id===lesson.id)!.status,"已取消");
   assert.equal((await read()).lessons.find(l=>l.id===lesson.id)!.teacherId,teacherA.id);
@@ -121,14 +124,14 @@ export async function verifyModules(origin: string, headers: Record<string, stri
   state = await read();
   assert.equal(state.students.find(s => s.id === student.id)!.legacyComplaints, "历史投诉已核对");
   assert.ok((await readStudentEvents(student.id)).some(e => e.studentId === student.id && JSON.stringify(e).includes("导入历史更正")));
-  const lock = { type: "slot.lock", studentId: opening.id, slots: [{ teacherId: teacherB.id, date: "2026-12-28", time: "10:00" }], duration: 25, expiresAt: new Date(Date.now() + 1200).toISOString() };
+  const lock = { type: "slot.lock", studentId: opening.id, slots: [{ teacherId: teacherB.id, date: lockDate, time: "10:00" }], duration: 25, expiresAt: new Date(Date.now() + 1200).toISOString() };
   await send(lock);
   await send({ ...lock, studentId: student.id }, 400);
   await new Promise(resolve => setTimeout(resolve, 1250));
   await send({ ...lock, studentId: student.id, expiresAt: new Date(Date.now() + 60000).toISOString() });
   state = await read();
-  assert.equal(state.slotLocks?.filter(l => l.teacherId === teacherB.id && l.date === "2026-12-28").length, 1);
-  assert.equal(state.slotLocks?.find(l => l.teacherId === teacherB.id && l.date === "2026-12-28")?.studentId, student.id);
+  assert.equal(state.slotLocks?.filter(l => l.teacherId === teacherB.id && l.date === lockDate).length, 1);
+  assert.equal(state.slotLocks?.find(l => l.teacherId === teacherB.id && l.date === lockDate)?.studentId, student.id);
   await send({ type: "slot.release", studentId: student.id });
   assert.equal((await read()).slotLocks?.some(l => l.studentId === student.id), false);
   await send({ type: "teacher.save", teacher: { ...(await read()).teachers.find(t => t.id === teacherB.id), availabilityNote: "老师可用时间专项", availability: [{ day: 1, start: "09:00", end: "18:00" }] } });

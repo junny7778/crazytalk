@@ -75,7 +75,7 @@ export function TeacherPortalProvider({
   const navigate = useNavigate();
   const { data, act } = demo;
   const language: Language = data.language;
-  const studentCancelMinutes = rulesForPeriod(data).studentCancelMinutes;
+  const studentCancelMinutes = rulesForPeriod(data).studentCancelMinutes ?? 0;
 
   const teacher = useMemo(
     () =>
@@ -180,10 +180,12 @@ export function TeacherPortalProvider({
           lesson.status === "已取消" ||
           isTeacherAbsent(lesson) ||
           isTeacherStudentAbsent(lesson, studentCancelMinutes) ||
+          lesson.outcome?.code === "in_teacher_early" ||
           lesson.outcome?.code === "in_teacher_network" ||
           lesson.outcome?.code === "in_teacher_material" ||
-          lesson.outcome?.code === "post_cs_error_student_notified" ||
-          lesson.outcome?.code === "post_cs_error_teacher_notified"
+          lesson.outcome?.code === "in_both_absent" ||
+          lesson.outcome?.code === "post_error_student_notified" ||
+          lesson.outcome?.code === "post_error_teacher_notified"
         ) {
           return false;
         }

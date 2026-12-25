@@ -35,7 +35,8 @@ class RenderWatchdog extends Component<
   }
 }
 function mount(path = "/students") {
-  let renders = 0;
+  let rendersInTask = 0;
+  let resetScheduled = false;
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -53,7 +54,14 @@ function mount(path = "/students") {
                       <Profiler
                         id="navigation"
                         onRender={() => {
-                          if (++renders > 45)
+                          if (!resetScheduled) {
+                            resetScheduled = true;
+                            setTimeout(() => {
+                              rendersInTask = 0;
+                              resetScheduled = false;
+                            }, 0);
+                          }
+                          if (++rendersInTask > 45)
                             throw new Error(
                               "UI render loop: more than 45 commits during one task",
                             );

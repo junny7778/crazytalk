@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { Select } from "@crazytalk/ui";
 export const LIST_PAGE_SIZE = 25;
 export function useListPage<T>(rows: T[]) {
   const [requested, setPage] = useState(1);
@@ -23,17 +24,38 @@ export default function ListPagination({
   total,
   page,
   onChange,
+  pageSize = LIST_PAGE_SIZE,
+  pageSizeOptions,
+  onPageSizeChange,
 }: {
   total: number;
   page: number;
   onChange: (page: number) => void;
+  pageSize?: number;
+  pageSizeOptions?: number[];
+  onPageSizeChange?: (pageSize: number) => void;
 }) {
-  const count = Math.max(1, Math.ceil(total / LIST_PAGE_SIZE));
+  const effectiveSize = Math.max(1, pageSize);
+  const count = Math.max(1, Math.ceil(total / effectiveSize));
   return (
     <nav className="pagination" aria-label="列表分页">
       <span>
-        共 {total} 条 · 每页 {LIST_PAGE_SIZE} 条
+        共 {total} 条 · 每页 {effectiveSize} 条
       </span>
+      {pageSizeOptions && pageSizeOptions.length > 1 && onPageSizeChange && (
+        <Select
+          className="pagination-size-select"
+          aria-label="每页条数"
+          value={String(effectiveSize)}
+          onValueChange={(value) => onPageSizeChange(Number(value))}
+        >
+          {pageSizeOptions.map((size) => (
+            <option key={size} value={String(size)}>
+              {size} 条/页
+            </option>
+          ))}
+        </Select>
+      )}
       <button
         aria-label="上一页"
         disabled={page <= 1}

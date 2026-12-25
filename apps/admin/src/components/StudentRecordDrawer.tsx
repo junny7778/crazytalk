@@ -276,7 +276,13 @@ export default function StudentRecordDrawer({
                       ["登记日期", item.date],
                       ["回访月份", month],
                       ["回访标签", tags.length ? tags.join("、") : "无"],
-                      ["星级评价", `${item.visit.stars} 星`],
+                      ["综合评价", `${item.visit.stars} 星`],
+                      ...(item.visit.classStatusStars !== undefined
+                        ? ([["上课状态", `${item.visit.classStatusStars} 星`]] as [
+                            string,
+                            string,
+                          ][])
+                        : []),
                       ["回访内容", item.visit.text],
                       ["经办人", item.operator],
                       ["登记时间", recordTime(item.recordedAt)],

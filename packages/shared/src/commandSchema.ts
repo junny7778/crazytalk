@@ -1,5 +1,8 @@
 import { halfMonthCommand } from "./halfMonthPayrollSchema";
-import { lessonOutcomeCodeSchema } from "./lessonOutcome";
+import {
+  lessonCancelCategorySchema,
+  lessonOutcomeCodeSchema,
+} from "./lessonOutcome";
 import { z } from "zod";
 import { accountPasswordSchema, teacherLoginSchema } from "./accountPassword";
 import {
@@ -107,8 +110,71 @@ export const commandSchema = z.discriminatedUnion("type", [
     slots: z.array(z.object({ teacherId: id, date, time })).min(1),
     duration,
     expiresAt: text.datetime(),
+    overrideBookingRules: z.boolean().optional(),
   }),
   z.object({ type: z.literal("slot.release"), studentId: id }),
+  z.object({
+    type: z.literal("teacherSlotLock.lock"),
+    teacherId: id,
+    slots: z
+      .array(
+        z.object({
+          date,
+          time: text.regex(/^([01]\d|2[0-3]):(00|30)$/),
+        }),
+      )
+      .min(1)
+      .max(400),
+    applyFollowing: z.boolean().optional(),
+    note: text.max(300).optional(),
+  }),
+  z.object({
+    type: z.literal("teacherSlotLock.unlockAssign"),
+    teacherId: id,
+    slots: z
+      .array(
+        z.object({
+          date,
+          time: text.regex(/^([01]\d|2[0-3]):(00|30)$/),
+        }),
+      )
+      .min(1)
+      .max(400),
+    applyFollowing: z.boolean().optional(),
+    assignedToAccountId: id,
+    mode: z.enum(["unlock", "reassign"]).optional(),
+    note: text.max(300).optional(),
+  }),
+  z.object({
+    type: z.literal("teacherSlotLock.relock"),
+    teacherId: id,
+    slots: z
+      .array(
+        z.object({
+          date,
+          time: text.regex(/^([01]\d|2[0-3]):(00|30)$/),
+        }),
+      )
+      .min(1)
+      .max(400),
+    applyFollowing: z.boolean().optional(),
+    note: text.max(300).optional(),
+  }),
+  z.object({
+    type: z.literal("teacherSlotLock.release"),
+    teacherId: id,
+    slots: z
+      .array(
+        z.object({
+          date,
+          time: text.regex(/^([01]\d|2[0-3]):(00|30)$/),
+        }),
+      )
+      .min(1)
+      .max(400),
+    applyFollowing: z.boolean().optional(),
+    note: text.max(300).optional(),
+  }),
   z.object({
     type: z.literal("lesson.incident"),
     id,
@@ -118,6 +184,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     deduct: z.boolean().optional(),
     units: positive.optional(),
     outcomeCode: lessonOutcomeCodeSchema.optional(),
+    outcomeCategory: lessonCancelCategorySchema.optional(),
     waived: z.boolean().optional(),
     waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
   }),
@@ -235,6 +302,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     content: id,
     satisfaction: text.optional(),
     stars: number.int().min(1).max(5).optional(),
+    classStatusStars: number.int().min(1).max(5).optional(),
     stage: text.optional(),
     month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "请选择有效月份").optional(),
     tags: z.array(text).max(8).optional(),
@@ -281,6 +349,8 @@ export const commandSchema = z.discriminatedUnion("type", [
     material: text,
     confirmedTeacher: z.boolean().optional(),
     confirmationNote: text.optional(),
+    nearTermAcknowledged: z.boolean().optional(),
+    overrideBookingRules: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("lesson.plannedUnits.update"),
@@ -304,9 +374,18 @@ export const commandSchema = z.discriminatedUnion("type", [
     reason: id,
     responsibility: z.enum(["学员", "老师", "平台"]),
     kind: text.optional(),
+    outcomeCategory: lessonCancelCategorySchema.optional(),
     cancelledAt: text.datetime({ offset: true }).optional(),
     waived: z.boolean().optional(),
     waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
+  }),
+  z.object({
+    type: z.literal("lesson.cancelBatch"),
+    ids: z.array(id).min(1).max(500),
+    reason: id,
+    responsibility: z.enum(["学员", "老师", "平台"]),
+    kind: id,
+    outcomeCategory: lessonCancelCategorySchema.optional(),
   }),
   z.object({
     type: z.literal("lesson.verifyCancel"),
@@ -314,6 +393,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     reason: id,
     responsibility: z.enum(["学员", "老师", "平台"]),
     kind: id,
+    outcomeCategory: lessonCancelCategorySchema.optional(),
     cancelledAt: text.datetime({ offset: true }).optional(),
     waived: z.boolean().optional(),
     waiverMode: z.enum(["none", "entitlement", "leader_override"]).optional(),
@@ -333,6 +413,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     reason: id,
     conclusion: text.optional(),
     outcomeCode: lessonOutcomeCodeSchema.optional(),
+    outcomeCategory: lessonCancelCategorySchema.optional(),
     cancelledAt: text.datetime({offset:true}).optional(),
     networkOutcome: z.enum(["正常完课","取消"]).optional(),
     minutes: nonnegative.optional(),
@@ -349,6 +430,7 @@ export const commandSchema = z.discriminatedUnion("type", [
     attendance: lessonSchema.shape.attendance.optional(),
     result: z.enum(["已完成", "缺席", "已取消"]).optional(),
     outcomeCode: lessonOutcomeCodeSchema.optional(),
+    outcomeCategory: lessonCancelCategorySchema.optional(),
     minutes: nonnegative.optional(),
     cancelledAt: text.datetime({ offset: true }).optional(),
     waived: z.boolean().optional(),

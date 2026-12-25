@@ -61,3 +61,6 @@ export * from "./studentRisk";
 export * from "./studentVisits";
 export { CommandAccessError } from "./access";
 export * from "./renewals";
+export * from "./teacherMessageLocale";
+export * from "./bookingRules";
+export * from "./teacherSlotLocks";

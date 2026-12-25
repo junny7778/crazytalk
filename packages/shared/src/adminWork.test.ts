@@ -1185,6 +1185,12 @@ describe("通知与全局待办事项核心规则（第一期）", () => {
     const state = createSeed();
     const opsA = state.accounts.find((a) => a.id === "u2")!;
     const student = state.students.find((s) => s.ownerAccountId === opsA.id)!;
+    // V3：退费前先取消未开始课程
+    state.lessons = state.lessons.map((l) =>
+      l.studentId === student.id && l.status === "未开始"
+        ? { ...l, status: "已取消" as const }
+        : l,
+    );
     const afterRefund = transition(state, {
       type: "student.lifecycle",
       studentId: student.id,
@@ -1908,7 +1914,12 @@ describe("通知与全局待办事项核心规则（第一期）", () => {
       operatorAccountId: opsA.id,
     }).data;
 
-    // 2. 学员退费停用 (status: "退费")
+    // 2. 先取消剩余未开始课程，再办理学员退费停用 (status: "退费")
+    cur.lessons = cur.lessons.map((l) =>
+      l.studentId === student.id && l.status === "未开始"
+        ? { ...l, status: "已取消" as const }
+        : l,
+    );
     cur = transition(cur, {
       type: "student.lifecycle",
       studentId: student.id,

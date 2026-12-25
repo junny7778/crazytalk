@@ -218,30 +218,18 @@ describe("教师可用时间与临时排课", () => {
     ).toThrow("只能安排在老师可上课时间内");
     expect(data).toEqual(before);
   });
-  it("调课超出常规时间一律禁止，仅允许调至常规时间内", () => {
+  it("系统已下线单节调课命令，调整时间需先取消原课再重新排课", () => {
     const { data } = fixture();
     const booked = transition(data, schedule()).data;
-    const outsideCommand: Extract<Command, { type: "lesson.reschedule" }> = {
+    const rescheduleCmd: Extract<Command, { type: "lesson.reschedule" }> = {
       type: "lesson.reschedule",
       id: booked.lessons[0].id,
-      date: "2026-11-03",
-      time: "19:00",
+      date: "2026-11-02",
+      time: "20:00",
       teacherId: "t1",
       reason: "协商改期",
     };
-    expect(() => transition(booked, outsideCommand)).toThrow("只能安排在老师可上课时间内");
-    expect(() =>
-      transition(booked, { ...outsideCommand, confirmedTeacher: true }),
-    ).toThrow("只能安排在老师可上课时间内");
-    const regularResult = transition(booked, {
-      ...outsideCommand,
-      date: "2026-11-02",
-      time: "20:00",
-    }).data;
-    expect(regularResult.lessons[0]).toMatchObject({
-      date: "2026-11-02",
-      time: "20:00",
-    });
+    expect(() => transition(booked, rescheduleCmd)).toThrow("系统已取消单节调课功能");
   });
   it("换师取消原预约，不需要新老师覆盖原时间", () => {
     const { data } = fixture();
@@ -256,7 +244,17 @@ describe("教师可用时间与临时排课", () => {
       confirmedTeacher: true,
     };
 
-    const result = transition(booked, command).data;
+    // V3：存在原老师名下未开始课程时先拦截换老师；手动取消后可办理换老师
+    expect(() => transition(booked, command)).toThrow(/请先取消相关课程后再办理换老师/);
+    const afterCancel = transition(booked, {
+      type: "lesson.cancel",
+      id: booked.lessons[0].id,
+      responsibility: "学员",
+      kind: "换老师",
+      outcomeCategory: "change_teacher",
+      reason: "换老师先取消原预约",
+    }).data;
+    const result = transition(afterCancel, command).data;
     expect(result.lessons[0].teacherId).toBe(booked.lessons[0].teacherId);
     expect(result.lessons[0].status).toBe("已取消");
     expect(result.teachers).toEqual(booked.teachers);

@@ -1,5 +1,3 @@
-import { schedulingBookingIssue } from "@crazytalk/shared";
-import { TimePicker } from "@crazytalk/ui";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
 import { DatePicker } from "@crazytalk/ui";
 import StudentProfileEditor from "./StudentProfileEditor";
@@ -12,17 +10,15 @@ import {
   type Student,
   type Command,
   type FeedbackScreenshot,
-  canChangeStudentLesson,
   DEMO_TODAY,
+  findChangeTeacherBlockingLessons,
+  findStudentLifecycleBlockingLessons,
   operationsNow,
   getStudentSummary,
-  addDays,
   teacherName,
-  isLessonInClassInChangeLockWindow,
-  isRegularTime,
+  isLessonWithin3hCutoff,
   schedulingNow,
   availabilitySummary,
-  isAvailable,
   currentVisitMonth,
   findActiveNotRenewingForStudent,
   findActivePendingRenewalForStudent,
@@ -48,7 +44,6 @@ import {
 import "./student-actions.css";
 export type StudentAction =
   | "credit"
-  | "reschedule"
   | "changeTeacher"
   | "visit"
   | "停课"
@@ -101,6 +96,7 @@ export function StudentActionModal({
   const sharedMembers = linkedAccount?.studentIds.filter(id => id !== student.id) ?? [];
   const isCredit = action === "credit" || action === "compensate";
   const [stars, setStars] = useState(0);
+  const [classStatusStars, setClassStatusStars] = useState(0);
   const [visitMonth, setVisitMonth] = useState(initialVisitMonth || currentVisitMonth());
   const [visitTags, setVisitTags] = useState<VisitTag[]>([]);
   const [visitScreenshots, setVisitScreenshots] = useState<FeedbackScreenshot[]>([]);
@@ -117,12 +113,8 @@ export function StudentActionModal({
   const [feedbackId, setFeedbackId] = useState("");
   const [referrerId, setReferrerId] = useState("");
   const [note, setNote] = useState("");
-  const [date, setDate] = useState(addDays(DEMO_TODAY, 2));
-  const [time, setTime] = useState("18:00");
   const [teacherId, setTeacher] = useState(student.teacherId || (businessMode() ? data.teachers[0]?.id || "" : "t1"));
-  const [lessonId, setLesson] = useState("");
   const [ack, setAck] = useState(false);
-  const [moveResponsibility, setMoveResponsibility] = useState<"老师" | "学员" | "平台">("平台");
   const [error, setError] = useState("");
   const [visitAttempted, setVisitAttempted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -130,13 +122,6 @@ export function StudentActionModal({
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const initialValues = useRef("");
   const targetTeacher = data.teachers.find((t) => t.id === teacherId);
-  const chosenLesson = data.lessons.find((l) => l.id === lessonId);
-  const outsideRegular = Boolean(
-    action === "reschedule" &&
-      targetTeacher &&
-      chosenLesson &&
-      !isRegularTime(targetTeacher, date, time, chosenLesson.duration),
-  );
   const future = data.lessons
     .filter(
       (l) =>
@@ -146,13 +131,11 @@ export function StudentActionModal({
     )
     .sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const nowMs = schedulingNow();
-  const reschedulable = future.filter((l) =>
-    canChangeStudentLesson(student, l, nowMs),
-  );
   useEffect(() => {
     setError("");
     setVisitAttempted(false);
     setStars(0);
+    setClassStatusStars(0);
     setVisitScreenshots([]);
     setVisitUploading(false);
     setVisitScreenshotError("");
@@ -176,7 +159,6 @@ export function StudentActionModal({
     orderKey.current=crypto.randomUUID();
     setNote("");
     setAck(false);
-    setMoveResponsibility("平台");
     const nextFeedbackId = data.feedback.some(
       (item) => item.id === initialFeedbackId && item.studentId === student.id,
     )
@@ -186,26 +168,12 @@ export function StudentActionModal({
     setKind(nextKind);
     setReferrerId("");
     setBusinessDate(DEMO_TODAY);
-    const selected =
-      (action === "reschedule" ? reschedulable : future).find(
-        (lesson) => lesson.id === initialLessonId,
-      ) ?? (action === "reschedule" ? reschedulable[0] : future[0]);
-    const nextDate =
-      action === "reschedule" && selected
-        ? selected.date
-        : addDays(DEMO_TODAY, 2);
-    const nextTime =
-      action === "reschedule" && selected ? selected.time : "18:00";
     const nextTeacher =
-      action === "reschedule" && selected
-        ? selected.teacherId
-        : student.teacherId || (businessMode() ? data.teachers[0]?.id || "" : "t1");
-    setLesson(selected?.id || "");
-    setDate(nextDate);
-    setTime(nextTime);
+      student.teacherId || (businessMode() ? data.teachers[0]?.id || "" : "t1");
     setTeacher(nextTeacher);
     initialValues.current = JSON.stringify({
       stars: 0,
+      classStatusStars: 0,
       visitMonth: resolvedVisitMonth,
       visitTags: [],
       visitScreenshots: [],
@@ -215,54 +183,21 @@ export function StudentActionModal({
       feedbackId: nextFeedbackId,
       referrerId: "",
       note: "",
-      date: nextDate,
-      time: nextTime,
       teacherId: nextTeacher,
-      lessonId: selected?.id || "",
       ack: false,
     });
     setConfirmDiscard(false);
   }, [action, student.id, initialLessonId, initialFeedbackId, initialVisitMonth, initialKind, initialVisitTags]);
   useEffect(() => {
     setAck(false);
-  }, [teacherId, date, time, lessonId]);
-  const affectedLessons =
+  }, [teacherId]);
+  const blockingUnstartedLessons =
     action === "changeTeacher"
-      ? future.filter((lesson) => lesson.teacherId === teacherId)
-      : action === "reschedule" && chosenLesson
-        ? [chosenLesson]
-        : future;
-  const rescheduleConflicts =
-    action === "reschedule" && chosenLesson
-      ? [
-          schedulingBookingIssue(data, student.id, [teacherId]),
-          ...isAvailable(
-            data,
-            teacherId,
-            date,
-            time,
-            chosenLesson.duration,
-            student.id,
-            chosenLesson.id,
-            false,
-          ),
-          date &&
-          time &&
-          isLessonInClassInChangeLockWindow({ date, time }, nowMs)
-            ? "新上课时间距离当前不足 20 分钟（或已过时），请选择更晚的时间"
-            : "",
-        ].filter(Boolean)
-      : [];
-  const hasConflicts = rescheduleConflicts.length > 0;
-  function selectLesson(nextId: string) {
-    const lesson = reschedulable.find((item) => item.id === nextId);
-    setLesson(nextId);
-    if (lesson) {
-      setDate(lesson.date);
-      setTime(lesson.time);
-      setTeacher(lesson.teacherId);
-    }
-  }
+      ? findChangeTeacherBlockingLessons(data, student.id, teacherId, nowMs)
+      : action === "停课" || action === "结课" || action === "退费"
+        ? findStudentLifecycleBlockingLessons(data, student.id, action, nowMs)
+        : [];
+  const blockedByUnstartedLessons = blockingUnstartedLessons.length > 0;
   function requestClose() {
     if (action === "credit" || action === "visit") {
       onClose();
@@ -272,6 +207,7 @@ export function StudentActionModal({
       visitUploading ||
       JSON.stringify({
         stars,
+        classStatusStars,
         visitMonth,
         visitTags,
         visitScreenshots,
@@ -281,10 +217,7 @@ export function StudentActionModal({
         feedbackId,
         referrerId,
         note,
-        date,
-        time,
         teacherId,
-        lessonId,
         ack,
       }) !== initialValues.current;
     if (changed) setConfirmDiscard(true);
@@ -293,7 +226,6 @@ export function StudentActionModal({
   const titles: Record<StudentAction, string> = {
     credit: `给 ${student.name} 加课时`,
     compensate: "登记补偿课时",
-    reschedule: `给 ${student.name} 调课`,
     changeTeacher: `给 ${student.name} 换老师`,
     visit: "记录回访",
     停课: "办理停课",
@@ -342,7 +274,6 @@ export function StudentActionModal({
         )
       )
         throw new Error("这条反馈不属于当前学员，请重新打开补偿操作");
-      if (hasConflicts) throw new Error("所选安排有冲突，请调整后再确认");
       let cmd: Command;
       switch (action) {
         case "credit":
@@ -399,6 +330,7 @@ export function StudentActionModal({
             studentId: student.id,
             content: note,
             stars,
+            ...(classStatusStars ? { classStatusStars } : {}),
             month: visitMonth,
             ...(visitTags.length ? { tags: visitTags } : {}),
             ...(visitScreenshots.length
@@ -413,19 +345,6 @@ export function StudentActionModal({
                   notRenewedReason: notRenewedReason.trim(),
                 }
               : {}),
-          };
-          break;
-        case "reschedule":
-          if (!ack) throw new Error("请确认已与学员和老师沟通本次调整");
-          cmd = {
-            type: "lesson.reschedule",
-            id: lessonId,
-            date,
-            time,
-            teacherId,
-            reason: note,
-            responsibility: moveResponsibility,
-            confirmationNote: note,
           };
           break;
         case "changeTeacher":
@@ -488,14 +407,12 @@ export function StudentActionModal({
               submitting ||
               visitUploading ||
               (isCredit && memberOrders.length > 1) ||
-              hasConflicts ||
-              outsideRegular ||
-              (action === "reschedule" && !chosenLesson)
+              blockedByUnstartedLessons
             }
             variant={action === "退费" ? "danger-solid" : "primary"}
             onClick={submit}
           >
-            {submitting ? (action === "changeTeacher" ? "正在取消原预约" : action === "reschedule" ? "正在改期" : "正在处理") : <>确认
+            {submitting ? (action === "changeTeacher" ? "正在解除排课关系" : "正在处理") : <>确认
             {isCredit
               ? `加 ${units} 课时`
               : action === "退费"
@@ -649,38 +566,14 @@ export function StudentActionModal({
             </Field>
           </>
         )}
-        {action === "reschedule" && reschedulable.length === 0 && (
-          <p className="muted">
-            {future.length > 0
-              ? "当前待上课程均距开课不足 20 分钟或已开课，ClassIn 已锁定调课；请前往课程详情使用「异常登记」处理。"
-              : "暂无待上课程，可先到排课管理安排上课。"}
-          </p>
-        )}
-        {action === "reschedule" && (
-          <Field label="哪节课">
-            <Select
-              aria-label="选择课程"
-              value={lessonId}
-              onValueChange={selectLesson}
-            >
-              <option value="">请选择课程</option>
-              {reschedulable.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.date} {l.time} · {teacherName(data, l.teacherId)}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        )}
-        {["reschedule", "changeTeacher"].includes(action || "") && (
-          <Field label={action === "changeTeacher" ? "要更换的原老师" : "老师"} required>
+        {action === "changeTeacher" && (
+          <Field label="要更换的原老师" required>
             <Select
               value={teacherId}
-              disabled={action === "reschedule"}
               onValueChange={(value) => setTeacher(value)}
             >
               {data.teachers
-                .filter((t) => action === "changeTeacher" ? t.id === student.teacherId || future.some(l => l.teacherId === t.id) || data.slotLocks?.some(l => l.studentId === student.id && l.teacherId === t.id) : t.status === "在职" && !t.offboarding)
+                .filter((t) => t.id === student.teacherId || future.some(l => l.teacherId === t.id) || data.slotLocks?.some(l => l.studentId === student.id && l.teacherId === t.id))
                 .map((t) => (
                   <option value={t.id} key={t.id}>
                     {t.name} · {t.so}
@@ -689,113 +582,55 @@ export function StudentActionModal({
             </Select>
           </Field>
         )}
-        {action === "reschedule" && (
-          <Field label="从哪天开始" required>
-            <DatePicker
-              placeholder="从哪天开始"
-              mode="date"
-              min={DEMO_TODAY}
-              value={date}
-              onValueChange={(nextValue) => setDate(nextValue)}
-            />
-          </Field>
+        {action === "changeTeacher" && targetTeacher && (
+          <small>老师常规时间：{availabilitySummary(targetTeacher)}</small>
         )}
-        {action === "reschedule" && (
-          <Field label="新的上课时间">
-            <TimePicker
-              label="新的上课时间"
-              value={time}
-              onChange={(value) => setTime(value)}
-            />
-          </Field>
-        )}
-        {(action === "reschedule" || action === "changeTeacher") &&
-          targetTeacher && (
-            <small>老师常规时间：{availabilitySummary(targetTeacher)}</small>
-          )}
-        {action === "reschedule" && <Field label="调课发起方">
-          <Select value={moveResponsibility} onValueChange={value => setMoveResponsibility(value === "老师" || value === "学员" ? value : "平台")}>
-            <option>平台</option><option>老师</option><option>学员</option>
-          </Select>
-        </Field>}
-        {action === "reschedule" && chosenLesson && (
-          <div className="student-change-preview" aria-label="调课安排预览">
-            <div>
-              <small>原安排</small>
-              <strong>
-                {chosenLesson.date} {chosenLesson.time}
-              </strong>
-              <span>
-                {teacherName(data, chosenLesson.teacherId)} ·{" "}
-                {chosenLesson.duration} 分钟
-              </span>
-            </div>
-            <div>
-              <small>新安排</small>
-              <strong>
-                {date || "请选择日期"} {time}
-              </strong>
-              <span>
-                {teacherName(data, teacherId)} · {chosenLesson.duration} 分钟
-              </span>
-            </div>
-            <p
-              className={
-                rescheduleConflicts.length
-                  ? "danger"
-                  : "student-availability-ok"
-              }
-            >
-              {rescheduleConflicts.length
-                ? rescheduleConflicts.join("；")
-                : "老师和学员均无时间冲突"}
-            </p>
-            <small>本次仅调整这一节课</small>
+        {action === "changeTeacher" && (
+          <div className="student-change-preview" aria-label="换老师影响预览">
+            {blockedByUnstartedLessons ? (
+              <>
+                <strong className="danger">
+                  原老师 {teacherName(data, teacherId)} 名下仍有{" "}
+                  {blockingUnstartedLessons.length} 节未开始课程，暂不可办理换老师
+                </strong>
+                <ul>
+                  {blockingUnstartedLessons.map((lesson) => {
+                    const within3h = isLessonWithin3hCutoff(lesson, nowMs);
+                    return (
+                      <li key={lesson.id}>
+                        {lesson.date} {lesson.time} · {lesson.duration} 分钟{" "}
+                        <Badge tone={within3h ? "danger" : "info"}>
+                          {within3h ? "距开课不足 3h" : "≥3h 可去取消"}
+                        </Badge>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p>
+                  请先在上课记录/学员课表中取消上述未开始课程（≥3h 可选「CS 发起 → 换老师」免扣取消；&lt;3h 不可按换老师取消），完成后再办理换老师。
+                </p>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    onClose();
+                    navigate(`/lessons?student=${encodeURIComponent(student.id)}&status=待上课`);
+                  }}
+                >
+                  去取消相关课程
+                </Button>
+              </>
+            ) : (
+              <>
+                <strong>
+                  已确认 {teacherName(data, teacherId)} 名下无未开始预约，可办理换老师
+                </strong>
+                <p>
+                  确认后将解除与原老师的排课关系并释放临时锁定，可到排课页面重新选择老师、日期和时间。
+                </p>
+              </>
+            )}
           </div>
-        )}
-        {action === "reschedule" && targetTeacher && chosenLesson && (
-          <details className="student-time-options">
-            <summary>查看常规空档参考</summary>
-            <div className="row wrap">
-              {Array.from(
-                { length: 48 },
-                (_, index) =>
-                  `${String(Math.floor(index / 2)).padStart(2, "0")}:${index % 2 ? "30" : "00"}`,
-              )
-                .filter(
-                  (slot) =>
-                    isAvailable(
-                      data,
-                      teacherId,
-                      date,
-                      slot,
-                      chosenLesson.duration,
-                      student.id,
-                      chosenLesson.id,
-                    ).length === 0,
-                )
-                .map((slot) => (
-                  <Button
-                    key={slot}
-                    size="xs"
-                    variant={time === slot ? "primary" : "secondary"}
-                    onClick={() => setTime(slot)}
-                  >
-                    {slot}
-                  </Button>
-                ))}
-            </div>
-          </details>
-        )}
-        {action === "changeTeacher" && <div className="student-change-preview" aria-label="换老师影响预览">
-          <strong>将取消 {teacherName(data,teacherId)} 的 {affectedLessons.length} 节未开始预约</strong>
-          <ul>{affectedLessons.map(lesson => <li key={lesson.id}>{lesson.date} {lesson.time} · {lesson.duration} 分钟</li>)}</ul>
-          <p>同时释放该老师的固定课表占位和临时锁定。取消确认后，到排课页面重新选择老师、日期和时间。</p>
-        </div>}
-        {outsideRegular && (
-          <p className="danger" role="alert">
-            只能安排在老师可上课时间内，请选择老师常规可用时段。
-          </p>
         )}
         {action === "changeTeacher" && (
           <small>
@@ -804,24 +639,37 @@ export function StudentActionModal({
         )}
         {action === "visit" && (
           <>
+            <Field label="回访月份" required>
+              <DatePicker
+                placeholder="选择回访月份"
+                mode="month"
+                value={visitMonth}
+                onValueChange={(nextValue) =>
+                  setVisitMonth(nextValue || currentVisitMonth())
+                }
+              />
+            </Field>
             <div className="form-grid">
-              <Field label="回访月份" required>
-                <DatePicker
-                  placeholder="选择回访月份"
-                  mode="month"
-                  value={visitMonth}
-                  onValueChange={(nextValue) =>
-                    setVisitMonth(nextValue || currentVisitMonth())
-                  }
-                />
-              </Field>
               <Field
-                label="星级评价"
+                label="综合评价"
                 required
-                error={visitAttempted && !stars ? "请选择星级" : undefined}
+                error={visitAttempted && !stars ? "请选择综合评价星级" : undefined}
               >
                 <Select value={String(stars)} onValueChange={(v) => setStars(Number(v))}>
                   <option value="0">请选择星级</option>
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <option key={n} value={String(n)}>
+                      {n} 星
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="上课状态">
+                <Select
+                  value={String(classStatusStars)}
+                  onValueChange={(v) => setClassStatusStars(Number(v))}
+                >
+                  <option value="0">请选择星级（选填）</option>
                   {[1, 2, 3, 4, 5].map((n) => (
                     <option key={n} value={String(n)}>
                       {n} 星
@@ -959,7 +807,6 @@ export function StudentActionModal({
           "结课",
           "退费",
           "在读",
-          "reschedule",
           "changeTeacher",
         ].includes(action || "") && (
           <>
@@ -969,15 +816,15 @@ export function StudentActionModal({
                 {action === "退费" ? (
                   <>
                     <li>{businessMode() ? "账号共享课时清零，所有关联学员停止排课，保留账号及历史记录" : "订单状态更新为退款，保留历史记录和账面课时余额"}</li>
-                    <li>{businessMode() ? "取消该账号所有关联学员由本系统安排的未来未开始课程，并同步 ClassIn" : `取消后续 ${future.length} 节未开始课程`}</li>
+                    <li>需先取消当前学员{businessMode() ? "及共享账号关联学员" : ""}全部未开始课程后，方可办理退费停用</li>
                     {businessMode() && <li>关联学员：{[...refundMembers(data, student.id)].map(memberName).join("、")}</li>}
                     <li>停用处理结果可在服务跟进的对应退费记录中查看</li>
                     <li>{businessMode() ? "本次清零课时并登记服务停用，不执行资金支付退款" : "本次仅登记服务状态，不执行资金退款"}</li>
                   </>
                 ) : action === "停课" || action === "结课" ? (
                   <>
-                    <li>订单状态改为{action}</li>
-                    <li>取消未来 {future.length} 节课，保留剩余课时</li>
+                    <li>订单状态改为{action}，保留剩余课时</li>
+                    <li>需先取消全部未开始课程后，方可办理{action}</li>
                   </>
                 ) : action === "在读" ? (
                   <li>
@@ -990,20 +837,38 @@ export function StudentActionModal({
                   </>
                 )}
               </ul>
-              {affectedLessons.length > 0 &&
-                action !== "changeTeacher" &&
-                action !== "reschedule" && (
-                  <details>
-                    <summary>查看后续课程 {affectedLessons.length} 节</summary>
+              {blockedByUnstartedLessons && action !== "changeTeacher" && (
+                  <div className="stack" style={{ marginTop: 8 }}>
+                    <p className="danger" role="alert">
+                      仍有 {blockingUnstartedLessons.length} 节未开始课程未取消，请先取消后再办理{action}：
+                    </p>
                     <ul>
-                      {affectedLessons.map((lesson) => (
-                        <li key={lesson.id}>
-                          {lesson.date} {lesson.time} ·{" "}
-                          {teacherName(data, lesson.teacherId)}
-                        </li>
-                      ))}
+                      {blockingUnstartedLessons.map((lesson) => {
+                        const within3h = isLessonWithin3hCutoff(lesson, nowMs);
+                        return (
+                          <li key={lesson.id}>
+                            {lesson.date} {lesson.time} ·{" "}
+                            {teacherName(data, lesson.teacherId)}{" "}
+                            <Badge tone={within3h ? "danger" : "info"}>
+                              {within3h ? "距开课不足 3h" : "≥3h 可去取消"}
+                            </Badge>
+                          </li>
+                        );
+                      })}
                     </ul>
-                  </details>
+                    <div>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          onClose();
+                          navigate(`/lessons?student=${encodeURIComponent(student.id)}&status=待上课`);
+                        }}
+                      >
+                        去取消相关课程
+                      </Button>
+                    </div>
+                  </div>
                 )}
             </div>
             <label className="select-row">
@@ -1087,7 +952,7 @@ export function StudentQuickView({
       <Drawer
         open={!!id}
         onClose={onClose}
-        width={420}
+        width={440}
         title={s.name}
         description={[
           s.groupName,
@@ -1098,10 +963,17 @@ export function StudentQuickView({
           .join(" · ")}
         footer={
           <div className="row wrap">
-            {can("student.reschedule") &&
+            {can("schedule.view") &&
+              can("schedule.create") &&
               !["停课", "结课", "退费"].includes(s.status) && (
-                <Button size="sm" onClick={() => setAction("reschedule")}>
-                  调课
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    onClose();
+                    navigate(`/schedule?student=${encodeURIComponent(s.id)}`);
+                  }}
+                >
+                  排课
                 </Button>
               )}
             {can("student.reschedule") &&

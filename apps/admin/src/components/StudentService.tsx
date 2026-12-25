@@ -184,9 +184,23 @@ export default function StudentService({
                               : "neutral"
                         }
                       >
-                        {item.visitStars} 星
+                        综合 {item.visitStars} 星
                       </Badge>
                     )}
+                    {item.type === "回访" &&
+                      item.visitClassStatusStars !== undefined && (
+                        <Badge
+                          tone={
+                            item.visitClassStatusStars <= 2
+                              ? "danger"
+                              : item.visitClassStatusStars === 5
+                                ? "success"
+                                : "neutral"
+                          }
+                        >
+                          上课状态 {item.visitClassStatusStars} 星
+                        </Badge>
+                      )}
                   </div>
                   {item.status && (
                     <Badge

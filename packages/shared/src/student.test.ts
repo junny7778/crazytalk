@@ -265,6 +265,11 @@ describe("student digital profiles", () => {
         reason: "核对",
       }),
     ).toThrow();
+    before.lessons = before.lessons.map((l) =>
+      l.studentId === before.students[1].id && l.status === "未开始"
+        ? { ...l, status: "已取消" as const }
+        : l,
+    );
     const stopped = transition(before, {
       type: "student.lifecycle",
       studentId: before.students[1].id,

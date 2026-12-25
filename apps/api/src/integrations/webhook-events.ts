@@ -30,6 +30,7 @@ const clock = (seconds: number) => new Date(seconds * 1000 + 8 * 3600000).toISOS
 
 const GRACE_SECONDS = 5;
 const ABSENCE_LIMIT_SECONDS = 600;
+const TEACHER_SEVERE_EARLY_SECONDS = 300;
 type AttendanceTag = NonNullable<Lesson["teacherAttendance"]>[number];
 type ParsedMemberFact = {
   person: "老师" | "学员";
@@ -93,12 +94,34 @@ function summaryFact(
   const lateMinutes = lateSec ? Math.ceil(lateSec / 60) : 0;
   const earlyMinutes = earlySec ? Math.ceil(earlySec / 60) : 0;
   const tags: AttendanceTag[] = [];
-  if (lateSec > ABSENCE_LIMIT_SECONDS || earlySec > ABSENCE_LIMIT_SECONDS) {
-    tags.push("缺席");
+  let exceptionMinutes: number | undefined;
+  if (person === "老师") {
+    if (lateSec >= ABSENCE_LIMIT_SECONDS) {
+      tags.push("缺席");
+    } else if (earlySec >= TEACHER_SEVERE_EARLY_SECONDS) {
+      // 老师早退 >= 5 分钟：归入「课中异常-老师早退」（不判缺席，返学员课时，不计薪）
+      tags.push("早退");
+      exceptionMinutes = earlyMinutes;
+    } else if (lateSec > 0) {
+      // 迟到判定 > 轻微早退：同时迟到与轻微早退时，只显示迟到并仅按迟到扣款
+      tags.push("迟到");
+      exceptionMinutes = lateMinutes;
+    } else if (earlySec > 0) {
+      tags.push("早退");
+      exceptionMinutes = earlyMinutes;
+    } else {
+      tags.push("正常");
+      exceptionMinutes = 0;
+    }
   } else {
-    if (lateSec > 0) tags.push("迟到");
-    if (earlySec > 0) tags.push("早退");
-    if (!tags.length) tags.push("正常");
+    if (lateSec >= ABSENCE_LIMIT_SECONDS) {
+      tags.push("缺席");
+    } else {
+      if (lateSec > 0) tags.push("迟到");
+      if (earlySec > 0) tags.push("早退");
+      if (!tags.length) tags.push("正常");
+      exceptionMinutes = lateMinutes + earlyMinutes;
+    }
   }
   return {
     person,
@@ -112,7 +135,7 @@ function summaryFact(
     earlySec,
     lateMinutes,
     earlyMinutes,
-    minutes: tags.includes("缺席") ? undefined : lateMinutes + earlyMinutes,
+    minutes: exceptionMinutes,
     entered: true,
   };
 }
@@ -321,14 +344,18 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
     const student = summaryFact("学员", mapping.studentUid, summary.Data, start, end, teacherOnly);
     let studentAbsentByRule = false;
     if (!teacher.issue && !student.issue) {
-      const teacherAbsentOnEntry = !teacher.entered || teacher.lateSec > ABSENCE_LIMIT_SECONDS;
-      if (!teacherAbsentOnEntry && student.entered && student.lateSec > ABSENCE_LIMIT_SECONDS) {
+      const teacherAbsentOnEntry =
+        !teacher.entered || teacher.lateSec >= ABSENCE_LIMIT_SECONDS;
+      if (
+        !teacherAbsentOnEntry &&
+        student.entered &&
+        student.lateSec >= ABSENCE_LIMIT_SECONDS
+      ) {
         const overlap = (teacher.lastSec ?? 0) >= (student.firstSec ?? Infinity);
         if (overlap) {
           const sTags: AttendanceTag[] = [];
           if (student.lateSec > 0) sTags.push("迟到");
-          if (student.earlySec > ABSENCE_LIMIT_SECONDS) sTags.push("缺席");
-          else if (student.earlySec > 0) sTags.push("早退");
+          if (student.earlySec > 0) sTags.push("早退");
           if (!sTags.length) sTags.push("正常");
           student.tags = sTags;
         } else if ((teacher.lastSec ?? 0) >= start + ABSENCE_LIMIT_SECONDS) {
@@ -416,11 +443,17 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
     }
     if (!lesson.classInAttendanceIssue) {
       lesson.attendance = "正常";
-      const absentTargets = teacher.tags.includes("缺席") ? [teacher] : facts.filter(fact => fact.tags.includes("缺席"));
+      const absentTargets = facts.filter((fact) => fact.tags.includes("缺席"));
       for (const fact of absentTargets) {
-        state = transition(state, { type: "lesson.attendance", id: lesson.id, person: fact.person, result: "缺席",
-          at: new Date(summary.ClassEndTime * 1000).toISOString(), operator: "ClassIn 回调" }).data;
-        lesson = state.lessons.find(item => item.id === mapping.lessonId)!;
+        state = transition(state, {
+          type: "lesson.attendance",
+          id: lesson.id,
+          person: fact.person,
+          result: "缺席",
+          at: new Date(summary.ClassEndTime * 1000).toISOString(),
+          operator: "ClassIn 回调",
+        }).data;
+        lesson = state.lessons.find((item) => item.id === mapping.lessonId)!;
       }
       if (hasFinalPayrollAttendance(lesson)) {
         if (!state.lessonPayBasis || state.lessonPayBasis === before.lessonPayBasis) {

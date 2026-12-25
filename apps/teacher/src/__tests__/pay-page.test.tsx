@@ -41,7 +41,7 @@ describe("Teacher PayPage", () => {
     const view = mountPay("/me/pay");
 
     // Defaults to 2026-10-1 latest confirmed payslip when current 2026-10-2 is pending
-    expect(screen.getByText("2,128")).toBeTruthy();
+    expect(screen.getByText("2,088")).toBeTruthy();
     expect(screen.getByText("已发放")).toBeTruthy();
     expect(screen.getByText("PHP (₱)")).toBeTruthy();
     expect(screen.queryByText(/单位：/)).toBeNull();
@@ -49,7 +49,7 @@ describe("Teacher PayPage", () => {
 
     // Summary rows with clean amounts & units
     expect(screen.getByText("5 节 · 6 课时")).toBeTruthy();
-    expect(screen.getByText("+990")).toBeTruthy();
+    expect(screen.getByText("+950")).toBeTruthy();
     expect(screen.getByText("+1,050")).toBeTruthy();
     expect(screen.getByText("−62")).toBeTruthy();
     expect(screen.getAllByText("+150").length).toBeGreaterThanOrEqual(2);
@@ -90,13 +90,13 @@ describe("Teacher PayPage", () => {
     demoRepository.execute({ type: "language.set", language: "en" });
     const view = mountPay("/me/pay");
 
-    expect(screen.getByText("2,128")).toBeTruthy();
+    expect(screen.getByText("2,088")).toBeTruthy();
     expect(screen.getByText("PHP (₱)")).toBeTruthy();
     expect(screen.queryByText(/Unit:/)).toBeNull();
     expect(screen.getByText("Paid")).toBeTruthy();
     expect(screen.getAllByText("Completed lesson")).toHaveLength(4);
     expect(screen.getByText("Renewal bonus")).toBeTruthy();
-    expect(screen.getByText("Late / early leave")).toBeTruthy();
+    expect(screen.getByText(/Teacher late|Late \/ early leave/)).toBeTruthy();
     expect(screen.getByText("Manual addition")).toBeTruthy();
 
     const text = view.container.textContent || "";
@@ -120,7 +120,7 @@ describe("Teacher PayPage", () => {
       name: /查看最近已确认工资单.*2026\/10 上半月/,
     });
     fireEvent.click(jumpLatest);
-    expect(screen.getByText("2,128")).toBeTruthy();
+    expect(screen.getByText("2,088")).toBeTruthy();
   });
 
   it("OP 老师工资单正确显示时段与净课时统计，请假扣回文案准确且不泄露 SO", () => {

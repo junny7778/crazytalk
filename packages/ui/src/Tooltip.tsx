@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import * as Popover from "@radix-ui/react-popover";
 
 export function Tooltip({
@@ -12,6 +18,8 @@ export function Tooltip({
   align = "start",
   openDelay = 120,
   closeDelay = 100,
+  anchorClassName,
+  anchorStyle,
 }: {
   content: ReactNode;
   title?: string;
@@ -23,6 +31,8 @@ export function Tooltip({
   align?: "start" | "center" | "end";
   openDelay?: number;
   closeDelay?: number;
+  anchorClassName?: string;
+  anchorStyle?: CSSProperties;
 }) {
   const [open, setOpen] = useState(false);
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -106,9 +116,16 @@ export function Tooltip({
     >
       <Popover.Anchor asChild>
         <span
-          className="ct-tooltip-anchor"
+          className={
+            anchorClassName
+              ? `ct-tooltip-anchor ${anchorClassName}`
+              : "ct-tooltip-anchor"
+          }
+          style={anchorStyle}
           onMouseEnter={handleOpen}
           onMouseLeave={handleClose}
+          onFocus={handleOpen}
+          onBlur={handleClose}
           onClick={closeOnClick ? closeImmediately : undefined}
         >
           {children}

@@ -62,8 +62,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("二级课程状态与新薪资项 · 老师端 H5 专项测试", () => {
-  it("PayPage 中英文正确展示 CS失误完课底薪、老师网络设备问题扣款与 1-5 天取消 0.5 倍扣款", () => {
+describe("三级课程状态与固定金额薪资项 · 老师端 H5 专项测试", () => {
+  it("PayPage 中英文正确展示操作失误完课固定底薪(50p)、老师网络设备问题扣款(-100p)与 1-5 天取消扣款(-50p)", () => {
     saveState((data) => {
       const teacher = data.teachers[0];
       const student = data.students[0];
@@ -90,7 +90,7 @@ describe("二级课程状态与新薪资项 · 老师端 H5 专项测试", () =>
           status: "已完成",
           attendance: "正常",
           deducted: false,
-          outcome: { code: "post_cs_error_student_notified", source: "manual" },
+          outcome: { code: "post_error_student_notified", source: "manual" },
         },
         {
           ...base,
@@ -127,6 +127,7 @@ describe("二级课程状态与新薪资项 · 老师端 H5 专项测试", () =>
       ];
       data.feedback = [];
       data.leaves = [];
+      data.actions = [];
       data.language = "zh";
       const snapshot = halfMonthStatement(
         data,
@@ -145,14 +146,14 @@ describe("二级课程状态与新薪资项 · 老师端 H5 专项测试", () =>
       ];
     });
 
-    // 中文核验
+    // 中文核验（固定金额：操作失误学员已通知 +50p、老师网络 -100p、1-5天取消 -50p）
     const zhView = mountTeacher("/me/pay");
     expect(screen.getByText("CS失误完课底薪")).toBeTruthy();
     expect(screen.getByText("老师网络设备问题扣款")).toBeTruthy();
     expect(screen.getByText("取消课扣款")).toBeTruthy();
-    expect(screen.getAllByText("+180").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("−360")).toBeTruthy();
-    expect(screen.getByText("−90")).toBeTruthy();
+    expect(screen.getAllByText("+50").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("−100").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("−50").length).toBeGreaterThanOrEqual(1);
     zhView.unmount();
 
     // 英文核验

@@ -3,9 +3,9 @@ import { bindSchedulingStaff } from "../../../tests/fixtures/scheduling";
 import { createSeed } from "./seed";
 import { isAvailable, transition } from "./domain";
 import { buildAdminNotifications, buildAdminTodos } from "./adminWork";
-import { halfMonthStatement } from "./halfMonthPayroll";
+import { estimateTeacherLeaveImpact, halfMonthStatement } from "./halfMonthPayroll";
 import { defaultPayRules } from "./halfMonthPayrollSchema";
-import { assertCommandAccess } from "./access";
+import { assertCommandAccess, scopeState } from "./access";
 
 const FULL_CAN = () => true;
 
@@ -344,11 +344,11 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
       Date.parse("2026-11-20T12:00:00+08:00"),
     );
     const fineRow = payrollWithSubmittedAt.rows.find(
-      (r) => r.source === "lv-less-target" && r.title === "老师取消",
+      (r) => r.source === "lv-less-target" && r.title === "老师取消1-5天",
     );
     expect(fineRow).toBeTruthy();
-    // earlyCancelMultiple (0.5) vs shortCancelMultiple (2): rate 200 -> fine is -100, not -400
-    expect(fineRow!.teacher).toBe(-100);
+    // V3 固定金额：26h 属于 1-5 天取消（-50p/课时），而非 24h 内（-100p/课时）
+    expect(fineRow!.teacher).toBe(-50);
 
     // Now repeat with waiveCancelPenalty: true on leave.review -> cancel fine is 0
     vi.setSystemTime(new Date("2026-11-01T18:00:00+08:00"));
@@ -383,7 +383,9 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
     );
     expect(
       payrollWaived.rows.some(
-        (r) => r.source === "lv-less-target" && r.title === "老师取消",
+        (r) =>
+          r.source === "lv-less-target" &&
+          (r.title === "老师取消" || r.title === "老师取消1-5天" || r.title === "老师取消24h内"),
       ),
     ).toBe(false);
   });
@@ -1094,20 +1096,18 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
     const leaveTasks = state.tasks.filter((t) => t.sourceId === `leave:${leaveId}`);
     expect(leaveTasks).toHaveLength(2);
 
-    // Reschedule l1 to Wednesday 19:00 -> clears leaveFlag
+    // Cancel l1 (single-lesson reschedule removed -> cancel + rebook flow)
     state = transition(state, {
-      type: "lesson.reschedule",
+      type: "lesson.cancel",
       id: "lv-resched-l1",
-      date: "2026-11-04",
-      time: "19:00",
-      teacherId: teacher.id,
       responsibility: "老师",
-      reason: "老师请假调至周三",
-      confirmedTeacher: true,
+      kind: "老师请假/取消",
+      reason: "老师请假取消后另约周三",
       operator: "Rita",
       operatorAccountId: "u2",
     }).data;
-    expect(state.lessons.find((l) => l.id === "lv-resched-l1")?.leaveFlag).toBe(false);
+    expect(state.lessons.find((l) => l.id === "lv-resched-l1")?.status).toBe("已取消");
+    expect(state.lessons.find((l) => l.id === "lv-resched-l1")?.leaveFlag).toBe(true);
 
     // Cancel l2 -> keeps leaveFlag = true for traceability
     state = transition(state, {
@@ -1235,5 +1235,140 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
       buildAdminNotifications(state, { roleId: "tm", accountId: "u4", can: FULL_CAN })
         .some((n) => n.kind === "teacher_leave_resolved"),
     ).toBe(false);
+  });
+
+  it("estimateTeacherLeaveImpact: accurately calculates multi-tier fines, 50m=2 units, multi-period PAB, 0-lesson PAB, and teacher-scoped custom rules", () => {
+    const { data, teacher, student } = makeOpTeacherState();
+    const baseLesson = data.lessons[0];
+    const now = Date.parse("2026-12-14T10:00:00+08:00");
+    data.lessons = [
+      // Within 24h, 50min (2 units) -> 2 * 100 = 200 PHP
+      {
+        ...baseLesson,
+        id: "est-24h-50m",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-12-14",
+        time: "18:00",
+        duration: 50,
+        plannedUnits: 2,
+        status: "未开始",
+      },
+      // 1-5 days (3 days ahead), 25min (1 unit) -> 1 * 50 = 50 PHP
+      {
+        ...baseLesson,
+        id: "est-1-5d-25m",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-12-17",
+        time: "18:00",
+        duration: 25,
+        plannedUnits: 1,
+        status: "未开始",
+      },
+      // >5 days (7 days ahead), 25min (1 unit) -> 0 PHP fine
+      {
+        ...baseLesson,
+        id: "est-gt5d-25m",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-12-21",
+        time: "18:00",
+        duration: 25,
+        plannedUnits: 1,
+        status: "未开始",
+      },
+    ];
+
+    // 1. Cross-period range covering all 3 tiers and 2 half-month periods (12-1 & 12-2)
+    const multi = estimateTeacherLeaveImpact(
+      data,
+      teacher,
+      { mode: "time_range", start: "2026-12-14T00:00:00", end: "2026-12-21T23:59:59" },
+      now,
+    );
+    expect(multi).toMatchObject({
+      ready: true,
+      lessonCount: 3,
+      totalUnits: 4,
+      totalFine: 250,
+      affectedPeriods: ["2026-12-1", "2026-12-2"],
+      pabAmountPerPeriod: 500,
+      totalPabAtRisk: 1000,
+      isOpTeacher: true,
+    });
+    expect(multi.tiers).toEqual([
+      { code: "pre_teacher_cancel_24h", lessonCount: 1, units: 2, unitFine: 100, fine: 200 },
+      { code: "pre_teacher_cancel_1_5d", lessonCount: 1, units: 1, unitFine: 50, fine: 50 },
+      { code: "pre_teacher_leave_gt_5d", lessonCount: 1, units: 1, unitFine: 0, fine: 0 },
+    ]);
+
+    // 2. Time range with 0 lessons still reports PAB at risk
+    const zeroLessons = estimateTeacherLeaveImpact(
+      data,
+      teacher,
+      { mode: "time_range", start: "2026-12-25T00:00:00", end: "2026-12-26T23:59:59" },
+      now,
+    );
+    expect(zeroLessons).toMatchObject({
+      ready: true,
+      lessonCount: 0,
+      totalUnits: 0,
+      totalFine: 0,
+      affectedPeriods: ["2026-12-2"],
+      totalPabAtRisk: 500,
+    });
+
+    // 3. Lessons mode with selected 50m lesson
+    const byLesson = estimateTeacherLeaveImpact(
+      data,
+      teacher,
+      { mode: "lessons", lessonIds: ["est-24h-50m"] },
+      now,
+    );
+    expect(byLesson).toMatchObject({
+      ready: true,
+      lessonCount: 1,
+      totalUnits: 2,
+      totalFine: 200,
+      affectedPeriods: ["2026-12-1"],
+      totalPabAtRisk: 500,
+    });
+
+    // 4. Custom pay rules are projected via teacherLeavePenaltyPolicy while payRuleChanges stays hidden
+    data.payRuleChanges = [
+      {
+        at: "2026-12-01T00:00:00+08:00",
+        values: {
+          ...defaultPayRules,
+          teacherCancel24hFine: 150,
+          teacherCancel1To5dFine: 80,
+          attendanceAward: 600,
+        },
+      },
+    ];
+    const teacherAccount = data.accounts.find((a) => a.teacherId === teacher.id);
+    if (teacherAccount) {
+      const scoped = scopeState(data, {
+        accountId: teacherAccount.id,
+        roleId: teacherAccount.roleId,
+        teacherId: teacher.id,
+        name: teacherAccount.name,
+      });
+      expect(scoped.payRuleChanges).toBeUndefined();
+      expect(scoped.teacherLeavePenaltyPolicy).toEqual({
+        teacherCancel24hFine: 150,
+        teacherCancel1To5dFine: 80,
+        attendanceAward: 600,
+      });
+      const scopedEst = estimateTeacherLeaveImpact(
+        scoped,
+        scoped.teachers[0],
+        { mode: "lessons", lessonIds: ["est-24h-50m", "est-1-5d-25m"] },
+        now,
+      );
+      expect(scopedEst.totalFine).toBe(380); // 2*150 + 1*80
+      expect(scopedEst.totalPabAtRisk).toBe(1200); // 2 periods * 600
+    }
   });
 });

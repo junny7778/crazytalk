@@ -54,14 +54,13 @@ it("负责教务缺失、停用或未绑定时不能排课", () => {
   expect(schedulingBookingIssue(data, student.id)).toContain("负责教务");
 });
 
-it.each(["teacher", "student", "owner"] as const)("已排课程改期也复核 %s 绑定；取消不受影响", actor => {
+it.each(["teacher", "student", "owner"] as const)("取消不受 %s 未绑定 ClassIn 影响；重新排课需复核绑定", actor => {
   const { data, student, command } = fixture();
   const next = transition(data, command).data;
   const lesson = next.lessons[0];
   if (actor === "teacher") delete next.teachers[0].classInUid;
   if (actor === "student") next.classInAccounts = [];
   if (actor === "owner") delete next.accounts.find(a => a.id === student.ownerAccountId)!.classInUid;
-  expect(() => transition(next, { type: "lesson.reschedule", id: lesson.id, teacherId: lesson.teacherId, date: lesson.date, time: "20:00", reason: "调整时间" })).toThrow("ClassIn");
-  expect(next.lessons[0].time).toBe("19:00");
+  expect(() => transition(next, { type: "lesson.reschedule", id: lesson.id, teacherId: lesson.teacherId, date: lesson.date, time: "20:00", reason: "调整时间" })).toThrow("系统已取消单节调课功能");
   expect(transition(next, { type: "lesson.cancel", id: lesson.id, reason: "取消预约", responsibility: "平台" }).data.lessons[0].status).toBe("已取消");
 });

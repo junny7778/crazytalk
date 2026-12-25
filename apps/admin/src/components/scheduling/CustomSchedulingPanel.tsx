@@ -4,11 +4,16 @@ import { SchedulingAccountNotice, TeacherSchedulingAccountNotice } from "./Sched
 import { useCallback, useMemo, useState } from "react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
+  BOOKING_OVERRIDE_PERMISSION,
   DEMO_TODAY,
+  evaluateBookingTimeRule,
+  evaluateTeacherSlotLock,
   expandTeacherFixedRemainingSlots,
   isAvailable,
   getScheduleCredits,
+  resolveEffectiveActorAccountId,
   scheduleUnits,
+  schedulingNow,
   matchesScheduleWindow,
   studentMaterials,
   type ScheduleIntent,
@@ -42,7 +47,9 @@ export function CustomSchedulingPanel({
   onClose: () => void;
   onComplete: (studentId: string, count: number, teachers: string) => void;
 }) {
-  const { data, can, preview, act } = useDemo();
+  const { data, can, preview, act, roleId, accountId } = useDemo();
+  const canOverrideBooking = can(BOOKING_OVERRIDE_PERMISSION);
+  const actorAccountId = resolveEffectiveActorAccountId(data, roleId, accountId);
   const [studentId, setStudent] = useState(initialStudent);
   const student = data.students.find((s) => s.id === studentId);
   const teacher = data.teachers.find((t) => t.id === teacherId);
@@ -162,6 +169,9 @@ export function CustomSchedulingPanel({
       baseSlots: pickedTimes,
       duration,
       unitsPerLesson: units,
+      nowMs: schedulingNow(),
+      canOverrideBaseSlots: canOverrideBooking,
+      actorAccountId,
     });
   }, [
     teacherReview,
@@ -173,6 +183,8 @@ export function CustomSchedulingPanel({
     data,
     pickedTimes,
     duration,
+    canOverrideBooking,
+    actorAccountId,
   ]);
   const reviewTimes = useMemo(() => {
     const source = expansion ? expansion.slots : pickedTimes;
@@ -224,6 +236,10 @@ export function CustomSchedulingPanel({
         const key = `${slotDate}/${slotTime}`;
         setRemovedSlotKeys((prev) => (prev.includes(key) ? prev : [...prev, key]));
       },
+      onRemoveSlots: (items: { date: string; time: string }[]) => {
+        const nextKeys = items.map((item) => `${item.date}/${item.time}`);
+        setRemovedSlotKeys((prev) => [...new Set([...prev, ...nextKeys])]);
+      },
     };
   }, [
     teacherReview,
@@ -248,7 +264,37 @@ export function CustomSchedulingPanel({
         if (!common.length) return [];
         const credits = getScheduleCredits(data, s.id, pickedTimes.length, units ?? NaN);
         if (credits.available <= 0 || credits.error) return [];
-        if (pickedTimes.some(slot => isAvailable(data, teacher.id, slot.date, slot.time, duration, s.id, undefined, false, true).length)) return [];
+        if (
+          pickedTimes.some(
+            (slot) =>
+              evaluateBookingTimeRule(data, {
+                teacherId: teacher.id,
+                date: slot.date,
+                time: slot.time,
+                nowMs: schedulingNow(),
+                canOverride: canOverrideBooking,
+              }).blocked ||
+              evaluateTeacherSlotLock(data, {
+                teacherId: teacher.id,
+                date: slot.date,
+                time: slot.time,
+                duration,
+                actorAccountId,
+              }).blocked ||
+              isAvailable(
+                data,
+                teacher.id,
+                slot.date,
+                slot.time,
+                duration,
+                s.id,
+                undefined,
+                false,
+                true,
+              ).length,
+          )
+        )
+          return [];
 
         const intent = s.scheduleIntent;
         const matches = intent?.windows.length
@@ -256,7 +302,7 @@ export function CustomSchedulingPanel({
         return [{ student: s, common, available: credits.available, matches, hasIntent: !!intent?.windows.length }];
       })
       .sort((a, b) => b.matches - a.matches || Number(b.hasIntent) - Number(a.hasIntent));
-  }, [choosingStudent, teacher, pickedTimes, data, query, duration, units]);
+  }, [choosingStudent, teacher, pickedTimes, data, query, duration, units, canOverrideBooking, actorAccountId]);
   return (
     <div className="stack">
       {teacher && <TeacherSchedulingAccountNotice key={teacher.id} teacher={teacher}/>}
@@ -526,9 +572,40 @@ export function CustomSchedulingPanel({
                 显示更多学员
               </Button>
             )}
-            {!candidates.length && (
-              <p className="muted">{query ? "没有找到匹配的待排学员" : "当前时段暂无可排课的学员"}</p>
-            )}
+            {!candidates.length && (() => {
+              const blockedSlot =
+                teacher
+                  ? pickedTimes
+                      .map((slot) => {
+                        const timeRule = evaluateBookingTimeRule(data, {
+                          teacherId: teacher.id,
+                          date: slot.date,
+                          time: slot.time,
+                          nowMs: schedulingNow(),
+                          canOverride: canOverrideBooking,
+                        });
+                        if (timeRule.blocked) return timeRule.blockReason;
+                        const lockEval = evaluateTeacherSlotLock(data, {
+                          teacherId: teacher.id,
+                          date: slot.date,
+                          time: slot.time,
+                          duration,
+                          actorAccountId,
+                        });
+                        return lockEval.blocked ? lockEval.blockReason : "";
+                      })
+                      .find(Boolean)
+                  : undefined;
+              return (
+                <p className="muted">
+                  {blockedSlot
+                    ? blockedSlot
+                    : query
+                      ? "没有找到匹配的待排学员"
+                      : "当前时段暂无可排课的学员"}
+                </p>
+              );
+            })()}
             </div>
           </Modal>
         )}

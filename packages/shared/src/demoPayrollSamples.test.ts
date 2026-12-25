@@ -25,9 +25,9 @@ it("links both settlement periods to lessons, package transactions and verified 
   expect(rows.map((r) => [r.title, r.teacher, r.office])).toEqual([
     ["NP 正常完课", 250, 60],
     ["NP 正常完课", 500, 120],
-    ["迟到或早退", -6, 0],
+    ["老师迟到", -6, 0],
     ["NP 正常完课", 250, 60],
-    ["NP 学员缺席", 125, 30],
+    ["NP 学员缺席", 50, 0],
     ["好评奖", 50, 0],
     ["复购奖", 1000, 0],
   ]);
@@ -42,7 +42,7 @@ it("links both settlement periods to lessons, package transactions and verified 
   const praise = rows.find((r) => r.title === "好评奖")!;
   expect(praise).toMatchObject({quantity: 1, quantityUnit: "次", teacherUnitPrice: 50});
   expect(rows.find(r => r.title === "NP 学员缺席")).toMatchObject({
-    quantity: 1, quantityUnit: "课时", teacherUnitPrice: 250, officeUnitPrice: 60, payRatio: 0.5,
+    quantity: 1, quantityUnit: "课时", teacherUnitPrice: 50, officeUnitPrice: 0, payRatio: 1,
   });
   expect(data.feedback.find((f) => f.id === praise.source)?.lessonId).toBe(praise.lessonId);
   expect(withDemoPayrollSamples(data)).toBe(data);
@@ -164,7 +164,7 @@ it("最终回传的老师缺席不扣学员课时，刚结束的课继续等待�
   expect(data.credits.filter(c => c.lessonId === absent.id && c.type === "补偿")).toHaveLength(1);
   const teacher = data.teachers.find(t => t.id === absent.teacherId)!;
   const rows = halfMonthStatement(data, teacher, "2026-10-2", DEMO_NOW).rows.filter(r => r.source === absent.id);
-  expect(rows.map(r => [r.title, r.teacher, r.office])).toEqual([["老师缺席", -3 * teacher.rate * absent.confirmedUnits!, 0]]);
+  expect(rows.map(r => [r.title, r.teacher, r.office])).toEqual([["老师缺席", -200 * absent.confirmedUnits!, 0]]);
   const waiting = data.lessons.find(l => l.id === "l25")!;
   expect(lessonAttendanceBlocker(waiting, DEMO_NOW)).toMatchObject({dataStatus: "等待回传"});
   expect(data.credits.some(c => c.lessonId === waiting.id)).toBe(false);
@@ -190,12 +190,12 @@ it("为默认老师 T. Carol 生成 2026-10-1 完整已发放工资单供老师�
     rows
       .filter((r) => r.category === cat)
       .reduce((acc, r) => acc + r.teacher, 0);
-  expect(sum("底薪")).toBe(990);
+  expect(sum("底薪")).toBe(950);
   expect(sum("奖金")).toBe(1050);
   expect(sum("扣款")).toBe(-62);
   expect(sum("人工调整")).toBe(150);
-  expect(rows.reduce((acc, r) => acc + r.teacher, 0)).toBe(2128);
+  expect(rows.reduce((acc, r) => acc + r.teacher, 0)).toBe(2088);
   expect(
     rows.reduce((acc, r) => acc + r.office, 0),
-  ).toBe(330);
+  ).toBe(300);
 });

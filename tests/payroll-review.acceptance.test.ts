@@ -72,7 +72,7 @@ function fixture() {
 }
 describe("核定结果贯通学员账和双方工资单", () => {
   it.each([
-    ["老师24小时内取消", "2025-01-05T19:00:00+08:00", "已取消", -360],
+    ["老师24小时内取消", "2025-01-05T19:00:00+08:00", "已取消", -100],
     ["学员提前3小时取消", "2025-01-06T16:00:00+08:00", "已取消", 0],
     ["教材错误或重复", undefined, "已完成", 0],
   ] as const)("%s", (conclusion, cancelledAt, expectedStatus, fine) => {
@@ -132,54 +132,53 @@ describe("核定结果贯通学员账和双方工资单", () => {
     });
     expect(f.rows().map((r) => [r.teacher, r.office])).toEqual([[180, 60]]);
   });
-  it("老师网络设备问题：默认不返还课时，NP不计底薪且扣2倍违约金；学员设备网络问题正常计薪", () => {
+  it("老师网络设备问题：默认返还 1 课时，NP 不计底薪且扣固定 100p；学员设备网络问题正常计薪", () => {
     const f = fixture();
     f.resolve("老师网络设备问题", {
       outcomeCode: "in_teacher_network",
-      decision: "扣课",
-      units: 1,
+      decision: "不扣",
     });
     expect(f.state().lessons[0]).toMatchObject({
       status: "已完成",
-      deducted: true,
+      deducted: false,
       outcome: expect.objectContaining({ code: "in_teacher_network" }),
     });
-    expect(f.state().orders![0].balance).toBe(9);
+    expect(f.state().orders![0].balance).toBe(10);
     expect(f.rows().map((r) => [r.title, r.teacher, r.office])).toEqual([
-      ["老师网络设备问题", -360, 0],
+      ["老师网络设备问题", -100, 0],
     ]);
     f.confirm();
 
     const f2 = fixture();
     f2.resolve("学员设备网络问题", {
-      outcomeCode: "in_student_network",
+      outcomeCode: "completed_student_network",
       decision: "扣课",
       units: 1,
     });
     expect(f2.state().lessons[0]).toMatchObject({
       status: "已完成",
       deducted: true,
-      outcome: expect.objectContaining({ code: "in_student_network" }),
+      outcome: expect.objectContaining({ code: "completed_student_network" }),
     });
     expect(f2.rows().map((r) => [r.teacher, r.office])).toEqual([[180, 60]]);
     f2.confirm();
   });
-  it("同一半月两节学员缺席课，改全局比例及双方单价只影响之后核定的课", () => {
+  it("同一半月两节学员缺席课，改全局固定金额规则只影响之后核定的课（SO 固定不计薪）", () => {
     const f = fixture();
     f.state().lessons.push({ ...f.course, id: "new-lesson", date: "2025-01-07" });
     f.resolve("学员缺席", { decision: "缺席", units: 1 });
     f.send({ type: "halfPay.teacherRate", teacherId: f.a.id, rate: 240 });
     f.send({ type: "halfPay.officeRate", so: f.a.so, rate: 80 });
-    f.send({ type: "halfPay.rules", values: { ...defaultPayRules, absentRatio: 0.75 } });
+    f.send({ type: "halfPay.rules", values: { ...defaultPayRules, studentAbsentNpPay: 75 } });
     f.resolve("学员缺席", { ids: ["new-lesson"], decision: "缺席", units: 1 });
     expect(f.rows().map(r => [r.source, r.teacher, r.office])).toEqual([
-      [f.course.id, 90, 30], ["new-lesson", 180, 60],
+      [f.course.id, 50, 0], ["new-lesson", 75, 0],
     ]);
   });
-  it("跨期工资单冻结半薪90后差评只扣90", () => {
+  it("跨期工资单冻结学员缺席固定课酬 50 后差评只扣 50", () => {
     const f = fixture();
     f.resolve("学员缺席", { decision: "缺席", units: 1 });
-    expect(f.rows().map((r) => [r.teacher, r.office])).toEqual([[90, 30]]);
+    expect(f.rows().map((r) => [r.teacher, r.office])).toEqual([[50, 0]]);
     f.confirm();
     f.send({ type: "halfPay.teacherRate", teacherId: f.a.id, rate: 300 });
     f.state().feedback.push({
@@ -194,7 +193,7 @@ describe("核定结果贯通学员账和双方工资单", () => {
     });
     expect(
       f.rows(f.a.id, "2025-01-2").map((r) => [r.teacher, r.office]),
-    ).toEqual([[-90, 0]]);
+    ).toEqual([[-50, 0]]);
   });
 });
 
@@ -304,9 +303,9 @@ it("上期仍开放，差评先在下期结算也只扣原课半薪", () => {
     period: "2025-01-2",
     status: "已确认",
   });
-  expect(f.rows(f.a.id, "2025-01-2").map((r) => r.teacher)).toEqual([-90]);
+  expect(f.rows(f.a.id, "2025-01-2").map((r) => r.teacher)).toEqual([-50]);
   f.confirm();
-  expect(f.rows().map((r) => r.teacher)).toEqual([90]);
+  expect(f.rows().map((r) => r.teacher)).toEqual([50]);
 });
 it("未核定原课程时差评没有可扣金额，不能用备注确认", () => {
   const f = fixture();
@@ -385,9 +384,9 @@ it("两份工资单均已锁定，归属更正在下份账单处理一次", () =
   ).toEqual([]);
 });
 
-it("历史半薪单价缺失，先补当日单价再核次期差评", () => {
+it("历史正常完课单价缺失，先补当日单价再核次期差评", () => {
   const f = fixture();
-  f.resolve("学员缺席", { decision: "缺席", units: 1 });
+  f.resolve("正常上课", { decision: "扣课", units: 1 });
   delete f.state().lessonPayBasis?.[f.course.id];
   f.state().teachers[0].payRateHistory = [{ until: "2025-01-08", rate: 0 }];
   f.state().feedback.push({
@@ -422,8 +421,8 @@ it("历史半薪单价缺失，先补当日单价再核次期差评", () => {
       .rows()
       .filter((r) => r.category === "底薪")
       .map((r) => r.teacher),
-  ).toEqual([90]);
-  expect(f.rows(f.a.id, "2025-01-2").map((r) => r.teacher)).toEqual([-90]);
+  ).toEqual([180]);
+  expect(f.rows(f.a.id, "2025-01-2").map((r) => r.teacher)).toEqual([-180]);
 });
 
 it("学员早于三小时取消覆盖原来的缺席考勤", () => {
@@ -441,14 +440,14 @@ it("学员早于三小时取消覆盖原来的缺席考勤", () => {
   expect(f.rows().filter((r) => r.teacher !== 0 || r.office !== 0)).toEqual([]);
 });
 
-it("OP 老师网络设备问题冲减本节底薪并另扣 2 倍违约金", () => {
+it("OP 老师网络设备问题冲减本节底薪并另扣固定 100p 违约金", () => {
   const f = fixture();
   Object.assign(f.a, {
     payMode: "OP",
     availability: [{ day: 1, start: "19:00", end: "20:00" }],
     availabilityFrom: "2025-01-01",
   });
-  f.resolve("老师网络设备问题", { outcomeCode: "in_teacher_network", decision: "扣课", units: 1 });
+  f.resolve("老师网络设备问题", { outcomeCode: "in_teacher_network", decision: "不扣" });
   const rows = () => f.rows().filter((r) => r.date === f.course.date);
   expect(rows()).toContainEqual(
     expect.objectContaining({
@@ -461,15 +460,15 @@ it("OP 老师网络设备问题冲减本节底薪并另扣 2 倍违约金", () =
     expect.objectContaining({
       key: "attendance:verified",
       title: "老师网络设备问题",
-      teacher: -360,
+      teacher: -100,
       office: 0,
     }),
   );
   f.confirm();
-  // 2 OP slots (360/120) - 1 reversed (-180/-60) - 2x fine (-360/0) = (-180, 60)
+  // 2 OP slots (360/120) - 1 reversed (-180/-60) - fixed 100p fine (-100/0) = (80, 60)
   expect(
     rows().reduce(([t, o], r) => [t + r.teacher, o + r.office], [0, 0]),
-  ).toEqual([-180, 60]);
+  ).toEqual([80, 60]);
 });
 
 it("好评与续费保留事件当时的规则，全勤采用周期末的规则", () => {

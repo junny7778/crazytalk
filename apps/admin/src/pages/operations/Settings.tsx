@@ -43,6 +43,7 @@ import {
   isChannelScope,
   isOpsRole,
   isSoaScope,
+  superAdminRole,
   isSystemRole,
   isTeacherAccount,
   permissionGroups,
@@ -254,7 +255,15 @@ export default function Settings() {
   }
   function createRole(source?: Role) {
     const copy: Role = source
-      ? { ...source, id: `role${Date.now()}`, name: source.name + " 副本" }
+      ? {
+          ...source,
+          id: `role${Date.now()}`,
+          name: source.name + " 副本",
+          permissions:
+            source.id === "admin"
+              ? [...superAdminRole().permissions]
+              : [...source.permissions],
+        }
       : {
           id: `role${Date.now()}`,
           name: "新角色",
@@ -669,7 +678,13 @@ export default function Settings() {
                             }{" "}
                             个账号
                           </td>
-                          <td>{item.permissions.length} 项</td>
+                          <td>
+                            {(item.id === "admin"
+                              ? superAdminRole().permissions
+                              : item.permissions
+                            ).length}{" "}
+                            项
+                          </td>
                           <td>
                             <Button
                               variant="ghost"
@@ -745,7 +760,11 @@ export default function Settings() {
                       </span>
                       <span>
                         <ShieldCheck size={16} />
-                        {role.permissions.length} 项操作权限
+                        {(role.id === "admin"
+                          ? superAdminRole().permissions
+                          : role.permissions
+                        ).length}{" "}
+                        项操作权限
                       </span>
                     </div>
                     {role.id === "admin" ? (
@@ -788,8 +807,12 @@ export default function Settings() {
                       )}
                     </div>
                     {permissionGroups.map((group) => {
+                      const effectiveRolePermissions =
+                        role.id === "admin"
+                          ? superAdminRole().permissions
+                          : role.permissions;
                       const selectedCount = group.keys.filter((key) =>
-                        role.permissions.includes(key),
+                        effectiveRolePermissions.includes(key),
                       ).length;
                       const allSelected = selectedCount === group.keys.length;
                       return (
@@ -842,7 +865,7 @@ export default function Settings() {
                                 <input
                                   type="checkbox"
                                   disabled={!draftRole || role.id === "admin"}
-                                  checked={role.permissions.includes(key)}
+                                  checked={effectiveRolePermissions.includes(key)}
                                   onChange={(e) =>
                                     togglePermission(key, e.target.checked)
                                   }
@@ -1104,6 +1127,18 @@ export default function Settings() {
                       <div>
                         <dt>可固定判断</dt>
                         <dd>向后检查 4 周</dd>
+                      </div>
+                      <div>
+                        <dt>课前禁约窗口</dt>
+                        <dd>课前 30 分钟内（含 30 分钟）禁止约课（具备突破权限的管理员可特批）</dd>
+                      </div>
+                      <div>
+                        <dt>临近约课提醒</dt>
+                        <dd>课前 30 分钟–2 小时弹窗提醒通知 TM 和老师，并向对应 TM 推送飞书提醒</dd>
+                      </div>
+                      <div>
+                        <dt>首节课前与无课日限制</dt>
+                        <dd>目标上课日前一日 18:00 起，禁止约该老师当日首节已约课前的空时段；若当日无已约课则全天禁止约课（具备突破权限的管理员可特批）</dd>
                       </div>
                     </dl>
                   </section>

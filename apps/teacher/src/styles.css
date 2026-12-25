@@ -1642,11 +1642,19 @@
 }
 
 /* Inbox / Messages */
+.th5-inbox-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .th5-chips {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 7px;
+  min-width: 0;
 }
 
 .th5-chip {
@@ -1667,6 +1675,120 @@
   background: var(--ct-h5-ink);
   color: var(--ct-white);
   font-weight: 500;
+}
+
+.th5-filter-btn {
+  position: relative;
+  flex-shrink: 0;
+  min-width: 44px;
+  padding: 6px 12px;
+  color: var(--ct-h5-ink);
+}
+
+.th5-filter-btn.on {
+  color: var(--ct-white);
+}
+
+.th5-filter-dot {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ct-brand-500);
+}
+
+.th5-active-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.th5-active-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px 5px 11px;
+  border-radius: 999px;
+  background: var(--ct-brand-50);
+  color: var(--ct-brand-800);
+  border: 1px solid var(--ct-brand-200);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.th5-active-filter-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: rgba(194, 82, 15, 0.12);
+  color: var(--ct-brand-800);
+}
+
+.th5-topic-hint {
+  margin: -4px 0 10px;
+}
+
+.th5-topic-list {
+  display: grid;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+.th5-topic-option {
+  width: 100%;
+  min-height: 48px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ct-h5-card-border);
+  background: var(--ct-h5-surface);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  color: var(--ct-h5-ink);
+}
+
+.th5-topic-option.on {
+  border-color: var(--ct-brand-200);
+  background: var(--ct-brand-50);
+}
+
+.th5-topic-option-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.th5-topic-option-label {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.th5-topic-option-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.th5-topic-count {
+  min-width: 22px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--ct-h5-muted);
+}
+
+.th5-topic-check {
+  color: var(--ct-brand-700);
 }
 
 .th5-message {
@@ -1832,6 +1954,120 @@
 
 .th5-services {
   overflow: hidden;
+}
+
+.th5-tiles .th5-tile-wide {
+  grid-column: 1 / -1;
+  min-height: 70px;
+  padding: 15px 17px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+}
+
+.th5-tiles .th5-pastel-sky .th5-tileicon {
+  color: var(--ct-pastel-sky-ink);
+}
+
+.th5-tile-wide-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.th5-tiles .th5-tile-wide .th5-tag {
+  position: static;
+  flex: none;
+}
+
+.th5-tile-wide-arrow {
+  flex: none;
+  color: var(--ct-h5-muted);
+}
+
+.th5-leave-estimate {
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--ct-pastel-peach);
+  border: 1px solid var(--ct-h5-card-border);
+  display: grid;
+  gap: 6px;
+  color: var(--ct-h5-notice-ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.th5-leave-estimate-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.th5-leave-estimate-head svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ct-h5-action);
+}
+
+.th5-leave-estimate-head strong {
+  font-weight: 600;
+  color: var(--ct-h5-ink);
+}
+
+.th5-leave-estimate-tiers {
+  font-size: 12px;
+  color: var(--ct-h5-deep);
+}
+
+.th5-leave-estimate-pab {
+  font-size: 12px;
+  color: var(--ct-h5-red);
+}
+
+.th5-leave-estimate-pab strong {
+  font-weight: 600;
+}
+
+.th5-leave-estimate-note {
+  font-size: 12px;
+  color: var(--ct-h5-muted);
+}
+
+.th5-leave-amount-warn {
+  color: var(--ct-h5-red);
+}
+
+.th5-leave-confirm-card {
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--ct-h5-soft-surface);
+  border: 1px solid var(--ct-h5-card-border);
+  display: grid;
+  gap: 10px;
+}
+
+.th5-leave-confirm-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.th5-leave-confirm-row > span {
+  flex: none;
+  color: var(--ct-h5-muted);
+}
+
+.th5-leave-confirm-row > strong {
+  text-align: right;
+  font-weight: 600;
+  color: var(--ct-h5-ink);
+}
+
+.th5-leave-confirm-pab {
+  padding-top: 8px;
+  border-top: 1px solid var(--ct-h5-divider);
 }
 
 .th5-notice {

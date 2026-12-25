@@ -18,7 +18,6 @@ function mountDrawer(lessonId: string) {
             <StudentLessonDrawer
               lessonId={lessonId}
               onClose={() => {}}
-              onReschedule={() => {}}
             />
           </MemoryRouter>
         </ToastProvider>
@@ -81,7 +80,7 @@ describe("StudentLessonDrawer 20 分钟锁窗 UI 校验", () => {
     expect(screen.getByRole("heading", { name: "登记课中异常" })).toBeTruthy();
   });
 
-  it("距开课超过 20 分钟（25 分钟）仍正常提供取消课程与调课入口", () => {
+  it("距开课 >= 3h 正常提供取消课程入口（不提供单节调课）；距开课 25 分钟管理员仍可特批取消", () => {
     const fixture = demoRepository.read();
     const student = fixture.students.find((s) => !["停课", "结课", "退费"].includes(s.status))!;
     const lesson = {
@@ -98,12 +97,19 @@ describe("StudentLessonDrawer 20 分钟锁窗 UI 校验", () => {
     localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(fixture));
     demoRepository.refresh();
 
-    // 18:35（距 19:00 开课 25 分钟）
+    // 15:00（距 19:00 开课 4 小时 >= 3h）：取消可用，无单节调课入口
+    configureBusinessClock(Date.parse("2026-11-10T15:00:00+08:00"));
+    const v1 = mountDrawer(lesson.id);
+    expect(screen.getByRole("button", { name: "取消课程" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /调课/ })).toBeNull();
+    expect(screen.queryByText(/距开课不足 20 分钟或已开课/)).toBeNull();
+    v1.unmount();
+
+    // 18:35（距 19:00 开课 25 分钟，>20m 但 <3h）：无单节调课入口，管理员仍可通过特批取消
     configureBusinessClock(Date.parse("2026-11-10T18:35:00+08:00"));
     mountDrawer(lesson.id);
-
+    expect(screen.queryByRole("button", { name: /调课/ })).toBeNull();
     expect(screen.getByRole("button", { name: "取消课程" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "调课" })).toBeTruthy();
     expect(screen.queryByText(/距开课不足 20 分钟或已开课/)).toBeNull();
   });
 });

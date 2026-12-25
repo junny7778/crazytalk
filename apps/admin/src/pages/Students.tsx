@@ -762,9 +762,17 @@ export default function Students() {
                     content={
                       <div className="visit-tooltip-stack">
                         <div className="visit-tooltip-row">
-                          <span className="visit-tooltip-label">回访星级</span>
+                          <span className="visit-tooltip-label">综合评价</span>
                           <span className="visit-tooltip-value">{resolved.stars}星</span>
                         </div>
+                        {resolved.classStatusStars !== undefined && (
+                          <div className="visit-tooltip-row">
+                            <span className="visit-tooltip-label">上课状态</span>
+                            <span className="visit-tooltip-value">
+                              {resolved.classStatusStars}星
+                            </span>
+                          </div>
+                        )}
                         {resolved.tags.length > 0 && (
                           <div className="visit-tooltip-row">
                             <span className="visit-tooltip-label">回访标签</span>
@@ -1012,6 +1020,7 @@ export default function Students() {
             month: ev.visit?.month || ev.date.slice(0, 7),
             tags: visitEventTags(ev),
             stars: ev.visit?.stars ?? null,
+            classStatusStars: ev.visit?.classStatusStars ?? null,
             content: ev.visit?.text || ev.content,
             operator: ev.operator || "",
             screenshotCount: visitScreenshots(ev.visit).length,

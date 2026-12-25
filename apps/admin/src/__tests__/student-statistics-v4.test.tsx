@@ -24,7 +24,6 @@ function Page({ mode }: { mode: "courses" | "credits" }) {
   return mode === "courses" ? (
     <StudentCourses
       student={student}
-      onReschedule={() => {}}
       onOpenLesson={openLesson}
     />
   ) : (

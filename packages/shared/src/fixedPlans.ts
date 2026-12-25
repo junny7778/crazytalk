@@ -5,12 +5,15 @@ import { teacherFit, compareTeacherFit } from "./teacherMatch";
 import {
   addDays,
   DEMO_TODAY,
+  schedulingNow,
   type DemoState,
   type ScheduleIntent,
 } from "./model";
 import { isAvailable, minutes } from "./domain";
 import { getStateIndexes } from "./stateIndexes";
 import { scheduleIntentSchema } from "./model";
+import { evaluateBookingTimeRule } from "./bookingRules";
+import { evaluateTeacherSlotLock } from "./teacherSlotLocks";
 
 export type FixedPlanSlot = {
   date: string;
@@ -26,6 +29,8 @@ export type FixedPlan = {
   coveredCount: number;
   primaryCount: number;
   teacherCount: number;
+  matchedWeeklySlots: number;
+  requiredWeeklySlots: number;
   complete: boolean;
   positions: { day: number; time: string }[];
 };
@@ -36,6 +41,7 @@ export function getFixedSchedulePlans(
   data: DemoState,
   studentId: string,
   intent: ScheduleIntent,
+  actorAccountId?: string,
 ): FixedPlan[] {
   const indexes = getStateIndexes(data);
   const student = indexes.studentsById.get(studentId);
@@ -95,6 +101,7 @@ export function getFixedSchedulePlans(
     );
   const required = new Set((intent.dailyLimit ? [] : booked).map((l) => `${dayOf(l.date)}-${l.time}`));
   if (required.size > intent.frequency) return [];
+  const planNowMs = schedulingNow();
   const keys = new Set<string>();
   const candidates: {
     start: number;
@@ -133,6 +140,21 @@ export function getFixedSchedulePlans(
                 : teachers
                     .filter(
                       (t) =>
+                        !evaluateBookingTimeRule(data, {
+                          teacherId: t.id,
+                          date: occurrence,
+                          time,
+                          nowMs: planNowMs,
+                          canOverride: false,
+                          lessonsOverride: dayLessons,
+                        }).blocked &&
+                        !evaluateTeacherSlotLock(data, {
+                          teacherId: t.id,
+                          date: occurrence,
+                          time,
+                          duration: intent.duration,
+                          actorAccountId,
+                        }).blocked &&
                         !isAvailable(
                           data,
                           t.id,
@@ -168,40 +190,45 @@ export function getFixedSchedulePlans(
     )
     .sort((a, b) => a.start - b.start);
   const count = intent.frequency - locked.length;
-  const previous = free.map((c, i) => {
-    let lo = 0,
-      hi = i;
-    while (lo < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (free[mid].start + intent.duration <= c.start) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  });
   const requiredCount = intent.targetLessons ?? intent.frequency * intent.weeks;
   const plans = teachers.map((primary) => {
-    // Always prioritize primary-teacher coverage (teacher-first).
-    const score = (c: (typeof candidates)[number]) => {
-      const primaryCount = c.series.filter(s => s.ids.includes(primary.id)).length;
-      const coveredCount = c.series.filter(s => s.ids.length > 0).length;
-      return (primaryCount * (requiredCount + 1) + coveredCount) * (intent.frequency + 1) + 1;
-    };
+    // Single-teacher matching: only select weekly positions where the primary teacher can teach.
+    const primaryFree = free.filter((c) =>
+      c.series.some((s) => !s.lessonId && s.ids.includes(primary.id)),
+    );
+    const previous = primaryFree.map((c, i) => {
+      let lo = 0,
+        hi = i;
+      while (lo < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (primaryFree[mid].start + intent.duration <= c.start) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    });
+    const score = (c: (typeof candidates)[number]) =>
+      c.series.filter((s) => !s.lessonId && s.ids.includes(primary.id)).length;
     type Choice = { score: number; indices: number[] };
-    const empty = (): Choice => ({score: 0, indices: []});
-    let weekly = Array.from({length: count + 1}, empty);
-    for (let start = 0; start < free.length;) {
+    const zero = (): Choice => ({ score: 0, indices: [] });
+    const unreachable = (): Choice => ({ score: Number.NEGATIVE_INFINITY, indices: [] });
+    let weekly = Array.from({ length: count + 1 }, (_, k) =>
+      k === 0 ? zero() : unreachable(),
+    );
+    for (let start = 0; start < primaryFree.length;) {
       let end = start + 1;
-      while (end < free.length && free[end].day === free[start].day) end++;
-      const lockedToday = locked.filter(c => c.day === free[start].day).length;
+      while (end < primaryFree.length && primaryFree[end].day === primaryFree[start].day) end++;
+      const lockedToday = locked.filter(c => c.day === primaryFree[start].day).length;
       const limit = Math.min(count, Math.max(0, (intent.dailyLimit ?? intent.frequency) - lockedToday));
-      const day = Array.from({length: end - start + 1}, () => Array.from({length: limit + 1}, empty));
+      const day = Array.from({ length: end - start + 1 }, () =>
+        Array.from({ length: limit + 1 }, (_, k) => (k === 0 ? zero() : unreachable())),
+      );
       for (let i = start; i < end; i++) {
-        const slotScore = score(free[i]) * (intent.frequency + 1);
+        const slotScore = score(primaryFree[i]) * (intent.frequency + 1);
         for (let k = 1; k <= limit; k++) {
           const skip = day[i - start][k];
           const base = day[Math.max(0, previous[i] - start)][k - 1];
           const value = base.score + slotScore;
-          day[i - start + 1][k] = value > skip.score ? {score: value, indices: [...base.indices, i]} : skip;
+          day[i - start + 1][k] = value > skip.score ? { score: value, indices: [...base.indices, i] } : skip;
         }
       }
       const next = weekly.slice();
@@ -209,15 +236,17 @@ export function getFixedSchedulePlans(
         for (let n = 1; n <= Math.min(k, limit); n++) {
           const today = day[end - start][n];
           const before = weekly[k - n];
+          if (!Number.isFinite(before.score) || !Number.isFinite(today.score)) continue;
           const spread = intent.dailyLimit && !lockedToday && today.indices.length ? 1 : 0;
           const value = before.score + today.score + spread;
-          if (value > next[k].score) next[k] = {score: value, indices: [...before.indices, ...today.indices]};
+          if (value > next[k].score) next[k] = { score: value, indices: [...before.indices, ...today.indices] };
         }
       }
       weekly = next;
       start = end;
     }
-    const positions = [...locked, ...weekly[count].indices.map(i => free[i])].sort((a,b) => a.start - b.start);
+    const chosen = weekly.reduce((best, cur) => (cur.score > best.score ? cur : best), weekly[0]);
+    const positions = [...locked, ...chosen.indices.map(i => primaryFree[i])].sort((a, b) => a.start - b.start);
     const all = Array.from({length: intent.weeks}, (_, week) => {
       const from = addDays(intent.startDate, week * 7);
       const to = addDays(from, 7);
@@ -234,9 +263,11 @@ export function getFixedSchedulePlans(
       });
       const quota = Math.min(intent.frequency, requiredCount - week * intent.frequency);
       if (already.length + occurrences.length <= quota) return [...already, ...occurrences];
-      const ranked = occurrences.sort((a,b) => Number(!!b.lessonId) - Number(!!a.lessonId)
-        || Number(b.ids.includes(primary.id)) - Number(a.ids.includes(primary.id))
-        || Number(!!b.ids.length) - Number(!!a.ids.length));
+      const ranked = occurrences.sort(
+        (a, b) =>
+          Number(!!b.lessonId) - Number(!!a.lessonId) ||
+          Number(b.ids.includes(primary.id)) - Number(a.ids.includes(primary.id)),
+      );
       return [...already, ...ranked].slice(0, quota);
     }).flat();
     const assignments = all.map((s) => ({
@@ -247,46 +278,45 @@ export function getFixedSchedulePlans(
           ? primary.id
           : "",
     }));
-    const remaining = new Set(
-      assignments
-        .map((s, i) => (!s.teacherId && s.ids.length ? i : -1))
-        .filter((i) => i >= 0),
-    );
-    while (remaining.size) {
-      const best = teachers.filter(t => [...remaining].some(i => assignments[i].ids.includes(t.id))).sort(
-        (a, b) =>
-          compareTeacherFit(data, student, a, b) ||
-          [...remaining].filter((i) => assignments[i].ids.includes(b.id))
-            .length -
-          [...remaining].filter((i) => assignments[i].ids.includes(a.id))
-            .length,
-      )[0];
-      if (!best) break;
-      for (const i of remaining)
-        if (assignments[i].ids.includes(best.id)) {
-          assignments[i].teacherId = best.id;
-          remaining.delete(i);
-        }
-    }
     const slots = assignments
       .map(({ date, time, teacherId, lessonId }) => ({
         date,
         time,
         teacherId,
-        material: lessonId ? booked.find(l => l.id === lessonId)!.material : materials.find(c => data.teachers.find(t => t.id === teacherId)?.materialIds?.includes(c.id))?.name || materials[0].name,
+        material: lessonId
+          ? booked.find(l => l.id === lessonId)!.material
+          : materials.find(c => primary.materialIds?.includes(c.id))?.name || materials[0].name,
         ...(lessonId ? { lessonId } : {}),
       }))
       .sort(
         (a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time),
       );
     const coveredCount = slots.filter((s) => s.teacherId).length;
+    const primaryCount = slots.filter((s) => s.teacherId === primary.id).length;
+    const primaryWeeklyKeys = new Set([
+      ...positions
+        .filter((p) =>
+          p.series.some((s) =>
+            s.lessonId ? s.ids[0] === primary.id : s.ids.includes(primary.id),
+          ),
+        )
+        .map((p) => `${p.day}-${p.time}`),
+      ...(intent.dailyLimit
+        ? booked
+            .filter((l) => l.teacherId === primary.id)
+            .map((l) => `${dayOf(l.date)}-${l.time}`)
+        : []),
+    ]);
+    const matchedWeeklySlots = Math.min(intent.frequency, primaryWeeklyKeys.size);
     return {
       primaryTeacherId: primary.id,
       slots,
       requiredCount,
       coveredCount,
-      primaryCount: slots.filter((s) => s.teacherId === primary.id).length,
+      primaryCount,
       teacherCount: new Set(slots.map((s) => s.teacherId).filter(Boolean)).size,
+      matchedWeeklySlots,
+      requiredWeeklySlots: intent.frequency,
       complete: coveredCount === requiredCount,
       positions: positions.map(({ day, time }) => ({ day, time })),
     };
@@ -294,12 +324,13 @@ export function getFixedSchedulePlans(
   return plans
     .sort(
       (a, b) =>
+        Number(b.primaryCount > 0) - Number(a.primaryCount > 0) ||
         Number(b.primaryTeacherId === student.teacherId) -
           Number(a.primaryTeacherId === student.teacherId) ||
         compareTeacherFit(data, student, teachers.find(t => t.id === a.primaryTeacherId)!, teachers.find(t => t.id === b.primaryTeacherId)!) ||
-        b.coveredCount - a.coveredCount ||
         b.primaryCount - a.primaryCount ||
-        a.teacherCount - b.teacherCount ||
+        b.matchedWeeklySlots - a.matchedWeeklySlots ||
+        b.coveredCount - a.coveredCount ||
         a.primaryTeacherId.localeCompare(b.primaryTeacherId),
     );
 }

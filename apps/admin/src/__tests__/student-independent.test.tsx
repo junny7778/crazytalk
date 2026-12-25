@@ -136,12 +136,12 @@ describe("独立学员数字化验收", () => {
     });
     const fields: Record<string, string> = {
       学生中文名: "完整建档验收",
-      年龄: "/",
       喜欢的老师类型: "幽默耐心",
       教材: "New Book",
     };
     for (const [label, value] of Object.entries(fields))
       await change(label, value);
+    await choose("年龄段", "少儿(6-9岁)");
     await choose("负责教务", "Roma · B队 / 一组");
     const activeTeacher = demoRepository
       .read()
@@ -198,7 +198,7 @@ describe("独立学员数字化验收", () => {
       name: "完整建档验收",
       phone: "",
       age: null,
-      ageText: "/",
+      ageGroup: "少儿(6-9岁)",
       totalUnits: 0,
       purchaseDate: "2026-07-02",
       material: "New Book",
@@ -242,9 +242,11 @@ describe("独立学员数字化验收", () => {
     expect(screen.queryByRole("combobox", { name: "订单状态" })).toBeNull();
     expect(screen.queryByLabelText("上课老师")).toBeNull();
     expect(screen.queryByLabelText("总课时")).toBeNull();
+    expect(screen.queryByLabelText("邮箱")).toBeNull();
+    expect(screen.queryByLabelText("年龄")).toBeNull();
     await change("学生中文名", "更新后的原表群名");
     await change("手机号码", "");
-    await change("年龄", "0");
+    await choose("年龄段", "大童 (10-12岁+)");
     await testAct(async () => {
       fireEvent.click(screen.getByRole("button", { name: "保存学员资料" }));
     });
@@ -260,8 +262,9 @@ describe("独立学员数字化验收", () => {
       teacherId: student.teacherId,
       status: student.status,
       phone: "",
-      age: 0,
-      ageText: "",
+      age: student.age,
+      ageText: student.ageText,
+      ageGroup: "大童 (10-12岁+)",
       totalUnits: student.totalUnits,
       balance: student.balance,
     });

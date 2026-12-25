@@ -1,13 +1,22 @@
 import { CourseWeekNavigation } from "./CourseCalendarControls";
 import type { ReactNode } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
-import { addDays, DEMO_TODAY, type Lesson } from "@crazytalk/shared";
-import { lessonEnd } from "./StudentLessonDrawer";
 import {
-  CalendarStatusLegend,
-  calendarLessonPrimary,
-  calendarLessonStatus,
-} from "./CalendarStatusLegend";
+  addDays,
+  DEMO_TODAY,
+  lessonConflictLabel,
+  operationsNow,
+  teacherName,
+  type Lesson,
+} from "@crazytalk/shared";
+import { useDemo } from "@crazytalk/shared/react";
+import { CalendarStatusLegend } from "./CalendarStatusLegend";
+import {
+  CALENDAR_HALF_HOUR_HEIGHT,
+  CALENDAR_PIXELS_PER_HOUR,
+  CalendarLessonCard,
+  calendarMinuteOffset,
+} from "./CalendarLessonCard";
 import "./student-courses.css";
 import "./weekly-calendar.css";
 const timeMinutes = (time: string) => {
@@ -27,6 +36,8 @@ export default function LessonWeekCalendar({
   onOpen: (id: string) => void;
   available?: (date: string, time: string) => boolean;
 }) {
+  const { data } = useDemo();
+  const now = operationsNow();
   const [week, setWeek] = useState(() =>
     addDays(
       DEMO_TODAY,
@@ -48,7 +59,7 @@ export default function LessonWeekCalendar({
   useLayoutEffect(() => {
     if (scroll.current) {
       scroll.current.scrollTop = Number.isFinite(firstLessonMinute)
-        ? (firstLessonMinute - startHour * 60) * 2
+        ? calendarMinuteOffset(firstLessonMinute - startHour * 60)
         : 0;
     }
   }, [week, firstLessonMinute, startHour, visibleLessonIds]);
@@ -83,10 +94,10 @@ export default function LessonWeekCalendar({
           ))}
           <div
             className="sc-time-axis"
-            style={{ height: (endHour - startHour) * 120 }}
+            style={{ height: (endHour - startHour) * CALENDAR_PIXELS_PER_HOUR }}
           >
             {Array.from({ length: endHour - startHour }, (_, index) => (
-              <span key={index} style={{ top: index * 120 }}>
+              <span key={index} style={{ top: index * CALENDAR_PIXELS_PER_HOUR }}>
                 {String(startHour + index).padStart(2, "0")}:00
               </span>
             ))}
@@ -132,7 +143,7 @@ export default function LessonWeekCalendar({
               <div
                 className="sc-calendar-day"
                 key={day}
-                style={{ height: (endHour - startHour) * 120 }}
+                style={{ height: (endHour - startHour) * CALENDAR_PIXELS_PER_HOUR }}
               >
                 {available &&
                   Array.from({ length: (endHour - startHour) * 2 }, (_, i) => {
@@ -146,8 +157,8 @@ export default function LessonWeekCalendar({
                         aria-label={`${day} ${time} ${open ? "可排课（25分钟）" : "不可安排"}`}
                         style={{
                           position: "absolute",
-                          top: i * 60,
-                          height: 60,
+                          top: i * CALENDAR_HALF_HOUR_HEIGHT,
+                          height: CALENDAR_HALF_HOUR_HEIGHT,
                           left: 0,
                           right: 0,
                         }}
@@ -160,37 +171,42 @@ export default function LessonWeekCalendar({
                     className="sc-course-group"
                     style={{
                       position: "absolute",
-                      top: (start - startHour * 60) * 2,
+                      top: calendarMinuteOffset(start - startHour * 60),
                       left: 0,
                       right: 0,
-                      height: Math.max((end - start) * 2, 72),
+                      height: Math.max(
+                        calendarMinuteOffset(end - start),
+                        CALENDAR_HALF_HOUR_HEIGHT,
+                      ),
                     }}
                   >
                     {placed.map(({ lesson, lane }) => {
-                      const primary = calendarLessonPrimary(lesson);
+                      const personLabel = label(lesson);
+                      const student = data.students.find(
+                        (item) => item.id === lesson.studentId,
+                      );
                       return (
-                      <button
-                        key={lesson.id}
-                        aria-label={`查看课程 ${label(lesson)}`}
-                        data-status={primary}
-                        className={`sc-calendar-lesson ${lesson.status === "已取消" ? "sc-cancelled" : lesson.status === "已完成" ? "sc-completed" : ""} ${lesson.duration < 35 ? "sc-calendar-lesson-compact" : ""}`}
-                        onClick={() => onOpen(lesson.id)}
-                        style={{
-                          top: (timeMinutes(lesson.time) - start) * 2,
-                          height: Math.max(lesson.duration * 2 - 4, 44),
-                          left: `calc(${(lane / lanes) * 100}% + 3px)`,
-                          width: `calc(${100 / lanes}% - 6px)`,
-                        }}
-                      >
-                        <strong>
-                          {lesson.time}–
-                          {lessonEnd(lesson.time, lesson.duration)}
-                        </strong>
-                        <span>
-                          {label(lesson)} ·{" "}
-                          {calendarLessonStatus(lesson)}
-                        </span>
-                      </button>
+                        <CalendarLessonCard
+                          key={lesson.id}
+                          lesson={lesson}
+                          personLabel={personLabel}
+                          studentName={student?.name || "未关联学员"}
+                          teacherName={teacherName(data, lesson.teacherId)}
+                          ariaLabel={`查看课程 ${personLabel}`}
+                          conflictLabel={
+                            lesson.status !== "已取消" && lesson.conflict
+                              ? lessonConflictLabel(data, lesson)
+                              : undefined
+                          }
+                          tasks={data.tasks}
+                          now={now}
+                          top={calendarMinuteOffset(
+                            timeMinutes(lesson.time) - start,
+                          )}
+                          left={`calc(${(lane / lanes) * 100}% + 3px)`}
+                          width={`calc(${100 / lanes}% - 6px)`}
+                          onOpen={onOpen}
+                        />
                       );
                     })}
                   </div>
@@ -200,7 +216,11 @@ export default function LessonWeekCalendar({
           })}
         </div>
       </div>
-      <CalendarStatusLegend lessons={weekly} availability={!!available} />{" "}
+      <CalendarStatusLegend
+        lessons={weekly}
+        availability={!!available}
+        tasks={data.tasks}
+      />
     </>
   );
 }

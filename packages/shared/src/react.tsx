@@ -11,6 +11,7 @@ import {
   scopeLabel,
 } from "./organization";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
+import { TEACHER_SLOT_LOCK_PERMISSION } from "./teacherSlotLocks";
 import { buildAdminTodos, effectiveAckAccountId } from "./adminWork";
 import { useMemo, createContext, useContext, useState, useEffect, type ReactNode } from "react";
 import { getStateIndexes, type StateIndexes } from "./stateIndexes";
@@ -230,7 +231,7 @@ function useLocalDemo() {
     if (scope !== "全部" && !allowCrossScopeTodo) {
       const within=(studentId:string|undefined)=>{if(!studentId || !ids.has(studentId))throw new Error("记录不在当前数据范围内");};
       if(command.type==="survey.issue")within(command.id);
-      if(command.type==="lesson.resolve")command.ids.forEach(id=>within(data.lessons.find(l=>l.id===id)?.studentId));
+      if(command.type==="lesson.resolve" || command.type==="lesson.cancelBatch")command.ids.forEach(id=>within(data.lessons.find(l=>l.id===id)?.studentId));
       if(command.type.startsWith("lesson.") && "id" in command)within(data.lessons.find(l=>l.id===command.id)?.studentId);
       if(command.type.startsWith("feedback.") && "id" in command)within(data.feedback.find(f=>f.id===command.id)?.studentId);
       if(command.type==="feedback.create" || command.type==="feedback.edit")within(command.feedback.studentId);
@@ -251,6 +252,10 @@ function useLocalDemo() {
       (command.type === "teacher.save" ||
         command.type === "teacher.account.create" ||
         command.type === "teacher.account.status" ||
+        command.type === "teacherSlotLock.lock" ||
+        command.type === "teacherSlotLock.unlockAssign" ||
+        command.type === "teacherSlotLock.relock" ||
+        command.type === "teacherSlotLock.release" ||
         command.type === "teacher.leave" ||
         command.type === "leave.review" ||
         command.type === "leave.withdraw" ||
@@ -307,17 +312,21 @@ function useLocalDemo() {
       ? "org.manage" : commandPermissions[command.type];
     if (command.type !== "teacher.offboard.notifyStudent" && permission && !can(permission))
       throw new Error("你没有执行这个操作的权限");
-    const operator = activeAccount?.name ||
-      data.accounts.find(
-        (account) => account.enabled && account.roleId === access.roleId,
-      )?.name ||
+    const fallbackRoleAccount = data.accounts.find(
+      (account) => account.enabled && account.roleId === access.roleId,
+    );
+    const operator =
+      activeAccount?.name ||
+      fallbackRoleAccount?.name ||
       role?.name ||
       "教务";
     const result = demoRepository.execute({
       ...command,
       operator,
       operatorAccountId:
-        activeAccount?.id || (access.roleId === "admin" ? "u1" : undefined),
+        activeAccount?.id ||
+        fallbackRoleAccount?.id ||
+        (access.roleId === "admin" ? "u1" : undefined),
     });
     queryClient.setQueryData(["demo"], demoRepository.read());
     return result;
@@ -432,6 +441,25 @@ function useLocalDemo() {
               ids.has(l.studentId) &&
               (!vis.restrictLessonsByTeacher || teacherIds.has(l.teacherId)),
           ),
+          teacherFirstLessonTimes:
+            vis && !vis.isChannel && !vis.isSoa && access.roleId !== "admin"
+              ? (() => {
+                  const map: Record<string, string> = {};
+                  for (const l of data.lessons) {
+                    if (
+                      l.status === "已取消" ||
+                      !teacherIds.has(l.teacherId)
+                    ) {
+                      continue;
+                    }
+                    const key = `${l.teacherId}|${l.date}`;
+                    if (!map[key] || l.time < map[key]) {
+                      map[key] = l.time;
+                    }
+                  }
+                  return map;
+                })()
+              : undefined,
           feedback: data.feedback.filter(
             (f) =>
               ids.has(f.studentId) &&
@@ -470,6 +498,18 @@ function useLocalDemo() {
             : (data.renewals ?? []).filter((item) =>
                 item.studentIds.some((id) => ids.has(id)),
               ),
+          teacherSlotLocks:
+            vis.isChannel || vis.isSoa
+              ? []
+              : (data.teacherSlotLocks ?? []).filter((item) =>
+                  teacherIds.has(item.teacherId),
+                ),
+          teacherSlotLockLogs:
+            vis.isChannel || vis.isSoa
+              ? []
+              : (data.teacherSlotLockLogs ?? []).filter((item) =>
+                  teacherIds.has(item.teacherId),
+                ),
         };
   const hideExternalTodos = isExternalScope(
     activeAccount ?? { roleId: access.roleId, scope: role?.scope ?? "" },
@@ -511,12 +551,16 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "student.import": "student.import",
   "lesson.attendance":"classin.manage", "lesson.incident":"lesson.correct", "lesson.notice":"lesson.confirm",
   "slot.lock":"schedule.create", "slot.release":"schedule.create",
+  "teacherSlotLock.lock": TEACHER_SLOT_LOCK_PERMISSION,
+  "teacherSlotLock.unlockAssign": TEACHER_SLOT_LOCK_PERMISSION,
+  "teacherSlotLock.relock": TEACHER_SLOT_LOCK_PERMISSION,
+  "teacherSlotLock.release": TEACHER_SLOT_LOCK_PERMISSION,
   "survey.issue":"student.edit",
   "order.join": "credit.add",
   "order.buy": "credit.add",
   "credit.add": "credit.add",
   "credit.deduct": "credit.add",
-  "student.lifecycle": "student.reschedule",
+  "student.lifecycle": "student.lifecycle",
   "service.add": "student.edit",
   "renewal.markNotRenewing": "student.edit",
   "renewal.restorePending": "student.edit",
@@ -530,6 +574,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "student.scheduleIntent.update": "schedule.create",
   "lesson.reschedule": "student.reschedule",
   "lesson.cancel": "student.reschedule",
+  "lesson.cancelBatch": "student.reschedule",
   "lesson.changeTeacher": "student.reschedule",
   "lesson.resolve": "lesson.confirm",
   "lesson.correct": "lesson.correct",

@@ -89,6 +89,7 @@ describe("独立需求验收：学生档案与老师结课", () => {
     const before = createSeed();
     const s = before.students[0];
     const historic = before.lessons.filter(l => l.studentId === s.id && l.date < DEMO_TODAY);
+    before.lessons = before.lessons.map(l => l.studentId === s.id && l.status === "未开始" ? { ...l, status: "已取消" as const } : l);
     const after = transition(before, { type: "student.lifecycle", studentId: s.id, status: "退费", reason: "客户确认" }).data;
     expect(after.students[0].balance).toBe(s.balance);
     expect(after.students[0].orderStatus).toBe("退款");
@@ -101,6 +102,7 @@ describe("独立需求验收：学生档案与老师结课", () => {
   it.each(["补偿", "续费"])("给结课学生登记%s不会隐式复课，明确复课才恢复正常", kind => {
     const before = createSeed();
     const student = before.students[0];
+    before.lessons = before.lessons.map(l => l.studentId === student.id && l.status === "未开始" ? { ...l, status: "已取消" as const } : l);
     const ended = transition(before, { type: "student.lifecycle", studentId: student.id, status: "结课", reason: "服务已结束" }).data;
     const after = transition(ended, { type: "credit.add", studentId: student.id, units: 1, kind, date: "2026-10-01", note: "补记历史业务" }).data;
     expect(after.students[0]).toMatchObject({ status: "结课", orderStatus: "结课", balance: student.balance + 1 });

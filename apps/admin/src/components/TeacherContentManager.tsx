@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Plus, Send, Trash2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Plus, Send, Trash2, X } from "lucide-react";
 import { useDemo } from "@crazytalk/shared/react";
 import type {
   Announcement,
@@ -21,6 +21,22 @@ import {
   TrainingCourseModal,
   type TrainingCourseDraft,
 } from "./TrainingCourseModal";
+import "./teacher-content-manager.css";
+
+const ALL_ACTIVE_TEACHERS = "__all__";
+
+function normalizeTeacherRecipients(
+  prev: string[],
+  next: string[],
+): string[] {
+  const hadAll = prev.includes(ALL_ACTIVE_TEACHERS);
+  const hasAll = next.includes(ALL_ACTIVE_TEACHERS);
+  if (!hadAll && hasAll) return [ALL_ACTIVE_TEACHERS];
+  if (hadAll && hasAll && next.length > 1) {
+    return next.filter((id) => id !== ALL_ACTIVE_TEACHERS);
+  }
+  return next.filter((id) => id !== ALL_ACTIVE_TEACHERS);
+}
 
 export function TeacherCommunicationsPanel() {
   const { data, accountId } = useDemo();
@@ -30,7 +46,10 @@ export function TeacherCommunicationsPanel() {
   const currentAccountName =
     data.accounts.find((a) => a.id === accountId)?.name || "教务管理员";
   const announcements = data.announcements ?? [];
-  const activeTeachers = data.teachers.filter((t) => t.status === "在职");
+  const activeTeachers = useMemo(
+    () => data.teachers.filter((t) => t.status === "在职"),
+    [data.teachers],
+  );
 
   const [annModal, setAnnModal] = useState<{
     id?: string;
@@ -39,12 +58,34 @@ export function TeacherCommunicationsPanel() {
     active: boolean;
   } | null>(null);
 
-  const [targetTeacherId, setTargetTeacherId] = useState("__all__");
+  const [selectedRecipients, setSelectedRecipients] = useState<string[]>([
+    ALL_ACTIVE_TEACHERS,
+  ]);
   const [category, setCategory] = useState<TeacherMessage["category"]>("academic");
   const [msgTitle, setMsgTitle] = useState("");
   const [msgBody, setMsgBody] = useState("");
   const [targetPath, setTargetPath] = useState("/");
   const [sendingMsg, setSendingMsg] = useState(false);
+
+  const isAllTeachersSelected = selectedRecipients.includes(ALL_ACTIVE_TEACHERS);
+  const activeTeacherIdSet = useMemo(
+    () => new Set(activeTeachers.map((t) => t.id)),
+    [activeTeachers],
+  );
+  const effectiveSelectValue = useMemo(
+    () =>
+      isAllTeachersSelected
+        ? [ALL_ACTIVE_TEACHERS]
+        : selectedRecipients.filter((id) => activeTeacherIdSet.has(id)),
+    [isAllTeachersSelected, selectedRecipients, activeTeacherIdSet],
+  );
+  const selectedTeachers = useMemo(
+    () =>
+      isAllTeachersSelected
+        ? activeTeachers
+        : activeTeachers.filter((t) => effectiveSelectValue.includes(t.id)),
+    [isAllTeachersSelected, activeTeachers, effectiveSelectValue],
+  );
 
   async function saveAnnouncement() {
     if (!annModal || !annModal.title.trim()) return;
@@ -83,12 +124,11 @@ export function TeacherCommunicationsPanel() {
 
   async function sendMessage() {
     if (!msgTitle.trim() || !msgBody.trim() || sendingMsg) return;
-    const teacherIds =
-      targetTeacherId === "__all__"
-        ? activeTeachers.map((t) => t.id)
-        : [targetTeacherId];
+    const teacherIds = selectedTeachers.map((t) => t.id);
     if (!teacherIds.length) {
-      toast("暂无可发送的在职老师");
+      toast(
+        activeTeachers.length ? "请至少选择一位接收老师" : "暂无可发送的在职老师",
+      );
       return;
     }
     setSendingMsg(true);
@@ -197,16 +237,26 @@ export function TeacherCommunicationsPanel() {
           <div className="form-grid">
             <Field label="接收老师">
               <Select
+                multiple
+                checkboxOptions
+                searchable
+                size="form"
                 aria-label="接收老师"
-                value={targetTeacherId}
-                onValueChange={setTargetTeacherId}
+                placeholder="请选择接收老师（可多选）"
+                searchPlaceholder="按老师名称搜索"
+                value={effectiveSelectValue}
+                onValueChange={(next) =>
+                  setSelectedRecipients((prev) =>
+                    normalizeTeacherRecipients(prev, next),
+                  )
+                }
               >
-                <option value="__all__">
+                <option value={ALL_ACTIVE_TEACHERS}>
                   全部在职老师（{activeTeachers.length} 位）
                 </option>
                 {activeTeachers.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.name}（{t.so}）
+                    {t.so ? `${t.name}（${t.so}）` : t.name}
                   </option>
                 ))}
               </Select>
@@ -227,6 +277,50 @@ export function TeacherCommunicationsPanel() {
               </Select>
             </Field>
           </div>
+          {!isAllTeachersSelected && selectedTeachers.length > 0 && (
+            <div className="tcm-selected-bar" aria-label="已选接收老师">
+              <div className="tcm-selected-head">
+                <span>已选 {selectedTeachers.length} 位老师</span>
+                <div className="tcm-selected-actions">
+                  <button
+                    type="button"
+                    className="tcm-text-btn"
+                    onClick={() =>
+                      setSelectedRecipients([ALL_ACTIVE_TEACHERS])
+                    }
+                  >
+                    切换为全部在职
+                  </button>
+                  <button
+                    type="button"
+                    className="tcm-text-btn is-muted"
+                    onClick={() => setSelectedRecipients([])}
+                  >
+                    清空
+                  </button>
+                </div>
+              </div>
+              <div className="tcm-selected-chips">
+                {selectedTeachers.map((t) => (
+                  <span key={t.id} className="tcm-chip">
+                    <span>{t.so ? `${t.name}（${t.so}）` : t.name}</span>
+                    <button
+                      type="button"
+                      className="tcm-chip-remove"
+                      aria-label={`移除 ${t.name}`}
+                      onClick={() =>
+                        setSelectedRecipients((prev) =>
+                          prev.filter((id) => id !== t.id),
+                        )
+                      }
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="form-grid">
             <Field label="消息标题" required>
               <input
@@ -261,11 +355,20 @@ export function TeacherCommunicationsPanel() {
           <div>
             <Button
               variant="primary"
-              disabled={!msgTitle.trim() || !msgBody.trim() || sendingMsg}
+              disabled={
+                !msgTitle.trim() ||
+                !msgBody.trim() ||
+                selectedTeachers.length === 0 ||
+                sendingMsg
+              }
               onClick={sendMessage}
             >
               <Send size={15} />
-              发送站内消息
+              {selectedTeachers.length > 0
+                ? isAllTeachersSelected
+                  ? `发送站内消息（全部 ${selectedTeachers.length} 位）`
+                  : `发送站内消息（已选 ${selectedTeachers.length} 位）`
+                : "发送站内消息"}
             </Button>
           </div>
         </div>

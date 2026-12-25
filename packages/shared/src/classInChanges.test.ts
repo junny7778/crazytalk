@@ -114,7 +114,7 @@ describe("ClassIn 取消后重新排课", () => {
     expect(pending.students.find((s) => s.id === b.id)!.balance).toBe(17);
     expect(pending.students.find((s) => s.id === a.id)!.balance).toBe(10);
   });
-  it("AC-28/29 只取消 A 与原老师的预约和锁，保留其他老师、B、已上记录", () => {
+  it("AC-28/29 换师前先取消 A 与原老师的预约，换师只清原老师锁并保留其他老师、B、已上记录", () => {
     const { state, a } = fixture();
     state.lessons.push(
       { ...state.lessons[0], id: "a-other", teacherId: "t2" },
@@ -140,7 +140,23 @@ describe("ClassIn 取消后重新排课", () => {
         expiresAt: "2099-01-05",
       },
     ];
-    const after = transition(state, {
+    expect(() =>
+      transition(state, {
+        type: "lesson.changeTeacher",
+        studentId: a.id,
+        originalTeacherId: "t1",
+        reason: "重新匹配",
+      }),
+    ).toThrow(/请先取消相关课程后再办理换老师/);
+    const afterCancel = transition(state, {
+      type: "lesson.cancel",
+      id: "a-future",
+      responsibility: "学员",
+      kind: "换老师",
+      outcomeCategory: "change_teacher",
+      reason: "重新匹配先取消原课",
+    }).data;
+    const after = transition(afterCancel, {
       type: "lesson.changeTeacher",
       studentId: a.id,
       originalTeacherId: "t1",

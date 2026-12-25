@@ -303,6 +303,7 @@ async function main() {
     );
     const teacher = {
       ...state.teachers[0],
+      team: bookingOwner.team,
       materialIds:["m1"],
       trained: true,
       classInUid: state.teachers[0].classInUid || "998002",

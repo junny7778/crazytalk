@@ -29,10 +29,9 @@ useToast
 import {
 Plus
 } from "lucide-react";
-import { useEffect,useMemo,useState } from "react";
+import { useEffect,useMemo,useRef,useState } from "react";
 import { Link,useBlocker,useSearchParams } from "react-router-dom";
 import DataTransferButton from "../components/DataTransferButton";
-import { RescheduleLessonModal } from "../components/RescheduleLessonModal";
 import { CustomSchedulingPanel } from "../components/scheduling/CustomSchedulingPanel";
 import { FixedPlanCalendar } from "../components/scheduling/FixedPlanCalendar";
 import { ScheduleOverview } from "../components/scheduling/ScheduleOverview";
@@ -112,7 +111,6 @@ export default function Schedule() {
     count: number;
   } | null>(null);
   const [selected, setSelected] = useState<Slot[]>([]);
-  const [rescheduleLessonId, setRescheduleLessonId] = useState<string | null>(null);
   const [modal, setModal] = useState<"schedule" | null>(null);
   const [error, setError] = useState("");
   const [reason, setReason] = useState("");
@@ -129,6 +127,8 @@ export default function Schedule() {
       resetWorkflow();
       setStudent(routeStudentId);
       setPanel("pending");
+      setStudentQuery("");
+      setStudentFilter("all");
     }
   }, [routeStudentId, canStudentSchedule]);
   const hasDraft = workflowDirty || !!fixedPlan;
@@ -151,13 +151,11 @@ export default function Schedule() {
   const indexes = getStateIndexes(data);
   const [studentLimit, setStudentLimit] = useState(50);
   const [teacherLimit, setTeacherLimit] = useState(50);
+  const studentRosterRef = useRef<HTMLDivElement>(null);
   const student = studentId ? indexes.studentsById.get(studentId) : undefined;
   const teacher =
     (selectedTeacher ? indexes.teachersById.get(selectedTeacher) : undefined) ||
     data.teachers[0];
-  const rescheduleLesson = rescheduleLessonId
-    ? (indexes.lessonsById.get(rescheduleLessonId) ?? null)
-    : null;
   function navigateView(
     next: string,
     date = base,
@@ -220,6 +218,35 @@ export default function Schedule() {
       `${s.name} ${s.id}`.toLowerCase().includes(studentQuery.toLowerCase()) &&
       (studentFilter === "all" || studentFilter === String(studentRank(s))),
   );
+  const selectedStudentIndex = studentId
+    ? pending.findIndex((s) => s.id === studentId)
+    : -1;
+  const effectiveStudentLimit =
+    selectedStudentIndex >= studentLimit
+      ? Math.ceil((selectedStudentIndex + 1) / 50) * 50
+      : studentLimit;
+  useEffect(() => {
+    if (effectiveStudentLimit > studentLimit) {
+      setStudentLimit(effectiveStudentLimit);
+    }
+  }, [effectiveStudentLimit, studentLimit]);
+  useEffect(() => {
+    if (panel !== "pending" || !studentId) return;
+    const list = studentRosterRef.current;
+    const item = list?.querySelector<HTMLElement>(
+      '.roster-person[aria-pressed="true"]',
+    );
+    if (!list || !item) return;
+    const listRect = list.getBoundingClientRect();
+    if (listRect.height <= 0) return;
+    const itemRect = item.getBoundingClientRect();
+    if (itemRect.top < listRect.top || itemRect.bottom > listRect.bottom) {
+      list.scrollTop +=
+        itemRect.top -
+        listRect.top -
+        (list.clientHeight - item.clientHeight) / 2;
+    }
+  }, [panel, studentId, effectiveStudentLimit]);
   const weekDates = useMemo(
     () => Array.from({ length: 7 }, (_, i) => addDays(weekStart, i)),
     [weekStart],
@@ -446,8 +473,12 @@ export default function Schedule() {
                 <option value="2">已排课</option>
                 <option value="3">课时不足</option>
               </Select>
-              <div className="roster-list" aria-label="学员列表">
-                {pending.slice(0, studentLimit).map((s) => (
+              <div
+                className="roster-list"
+                aria-label="学员列表"
+                ref={studentRosterRef}
+              >
+                {pending.slice(0, effectiveStudentLimit).map((s) => (
                   <button
                     key={s.id}
                     className={`roster-person ${studentId === s.id ? "selected" : ""}`}
@@ -471,13 +502,13 @@ export default function Schedule() {
                   </button>
                 ))}
               </div>
-              {pending.length > studentLimit && (
+              {pending.length > effectiveStudentLimit && (
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => setStudentLimit((n) => n + 50)}
+                  onClick={() => setStudentLimit(effectiveStudentLimit + 50)}
                 >
-                  显示更多学员（剩余 {pending.length - studentLimit} 名）
+                  显示更多学员（剩余 {pending.length - effectiveStudentLimit} 名）
                 </Button>
               )}
               {!pending.length && (
@@ -631,9 +662,6 @@ export default function Schedule() {
                   setSelected([]);
                   setModal("schedule");
                 }
-              }}
-              onReschedule={(id) => {
-                setRescheduleLessonId(id);
               }}
               onTeacherProfile={() => setProfileTeacherId(selectedTeacher)}
             />
@@ -846,15 +874,6 @@ export default function Schedule() {
           </div>
         )}
       </Drawer>
-      <RescheduleLessonModal
-        lesson={rescheduleLesson}
-        onClose={() => setRescheduleLessonId(null)}
-        onRescheduled={({ date, teacherId }) => {
-          setTeacher(teacherId);
-          navigateView("week", date, teacherId);
-          setRescheduleLessonId(null);
-        }}
-      />
     </div>
   );
 }

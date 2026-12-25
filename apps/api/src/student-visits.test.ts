@@ -185,6 +185,7 @@ describe("回访汇总 delta 同步与 POST /students/visits/export", () => {
         month: "2026-09",
         tags: ["首月", "续费跟进"],
         stars: 5,
+        classStatusStars: 4,
         text: "很满意",
         evidence: "data:image/png;base64,AAA",
         screenshots: [
@@ -224,6 +225,7 @@ describe("回访汇总 delta 同步与 POST /students/visits/export", () => {
       month: "2026-09",
       tags: ["首月", "续费跟进"],
       stars: 5,
+      classStatusStars: 4,
       content: "很满意",
       operator: "Wendy",
       screenshotCount: 2,

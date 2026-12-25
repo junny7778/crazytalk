@@ -1,5 +1,13 @@
 import { useMemo, useState } from "react";
-import { addDays, DEMO_TODAY, isAvailable, type DemoState } from "@crazytalk/shared";
+import {
+  addDays,
+  DEMO_TODAY,
+  evaluateTeacherSlotLock,
+  isAvailable,
+  resolveEffectiveActorAccountId,
+  type DemoState,
+} from "@crazytalk/shared";
+import { useDemo } from "@crazytalk/shared/react";
 import { Avatar, Badge, Button, useToast } from "@crazytalk/ui";
 import { ChevronLeft, ChevronRight, Copy } from "lucide-react";
 
@@ -24,6 +32,8 @@ export default function TeacherFixedFreeView({
   teacherId: string;
 }) {
   const toast = useToast();
+  const { roleId, accountId } = useDemo();
+  const actorAccountId = resolveEffectiveActorAccountId(data, roleId, accountId);
   const [week, setWeek] = useState(() => mondayOf(DEMO_TODAY));
   const teacher = data.teachers.find((t) => t.id === teacherId);
   const days = useMemo(
@@ -52,20 +62,29 @@ export default function TeacherFixedFreeView({
       const contiguous: [number, number][] = [];
       for (let m = minH * 60; m < maxH * 60; m += 30) {
         const time = clock(m);
-        const fixedFree = [0, 1, 2, 3].every(
-          (w) =>
+        const fixedFree = [0, 1, 2, 3].every((w) => {
+          const occurrence = addDays(date, w * 7);
+          return (
             isAvailable(
               data,
               teacherId,
-              addDays(date, w * 7),
+              occurrence,
               time,
               25,
               undefined,
               undefined,
               false,
               true,
-            ).length === 0,
-        );
+            ).length === 0 &&
+            !evaluateTeacherSlotLock(data, {
+              teacherId,
+              date: occurrence,
+              time,
+              duration: 25,
+              actorAccountId,
+            }).blocked
+          );
+        });
         if (fixedFree) {
           openSet.add(time);
           const last = contiguous.at(-1);
@@ -84,7 +103,7 @@ export default function TeacherFixedFreeView({
     });
 
     return { startHour: minH, endHour: maxH, slotsByDay: map, summaryLines: lines };
-  }, [data, teacher, teacherId, days]);
+  }, [data, teacher, teacherId, days, actorAccountId]);
 
   if (!teacher) return null;
   const totalSlots = [...slotsByDay.values()].reduce((sum, set) => sum + set.size, 0);

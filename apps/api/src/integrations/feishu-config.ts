@@ -16,6 +16,7 @@ export const FEISHU_EVENT_TYPES = [
   "sync_issue",
   "cancel_verify",
   "refund_stop",
+  "near_term_booking",
 ] as const;
 
 export type FeishuEventType = (typeof FEISHU_EVENT_TYPES)[number];
@@ -39,6 +40,7 @@ export const DEFAULT_EVENT_GROUP_SLOTS: Record<FeishuEventType, FeishuGroupSlot[
   sync_issue: ["tech"],
   cancel_verify: ["ops"],
   refund_stop: ["ops"],
+  near_term_booking: ["tm"],
 };
 
 const routeOverrideSchema = z.object({

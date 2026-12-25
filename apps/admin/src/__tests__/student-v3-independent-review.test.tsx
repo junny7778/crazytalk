@@ -447,28 +447,21 @@ describe("学员中心 V3 独立验收", () => {
         }),
       );
     });
+    const detailDialog = within(screen.getByRole("dialog", { name: "课程详情" }));
+    expect(detailDialog.queryByRole("button", { name: "调课" })).toBeNull();
     await testAct(async () => {
-      fireEvent.click(
-        within(screen.getByRole("dialog", { name: "课程详情" })).getByRole(
-          "button",
-          { name: "调课" },
-        ),
-      );
+      fireEvent.click(detailDialog.getByRole("button", { name: "取消课程" }));
     });
-    const dlg = screen.getByRole("dialog", { name: `给 ${studentName} 调课` });
-    expect(
-      (within(dlg).getByLabelText("新的上课时间") as HTMLInputElement).value,
-    ).toBe(l.time);
-    await change("备注 / 原因", "独立验收调整");
+    await change("取消原因", "独立验收取消");
     await testAct(async () => {
-      fireEvent.click(within(dlg).getByRole("button", { name: "取消" }));
+      fireEvent.click(detailDialog.getByRole("button", { name: "返回详情" }));
     });
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "继续填写" }));
+      fireEvent.click(screen.getByRole("button", { name: "继续编辑" }));
     });
     expect(
-      (screen.getByLabelText("备注 / 原因") as HTMLTextAreaElement).value,
-    ).toBe("独立验收调整");
+      (screen.getByLabelText("取消原因") as HTMLTextAreaElement).value,
+    ).toBe("独立验收取消");
   });
   it("反馈在档案内登记查看编辑并补偿，不跳离服务页", async () => {
     mount(`/students/${studentId}?tab=service`);

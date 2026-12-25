@@ -108,10 +108,11 @@ describe("新版跨模块业务验收", () => {
       orderId: "family-order",
     });
   });
-  it("同节课对学员用3小时、对老师用30分钟，TM结果进入双账单，出勤独立于扣课", () => {
+  it("同节课对学员用3小时免扣池与外部取消核实，TM结果进入双账单，出勤独立于扣课", () => {
     const s = scenario();
     const a = s.schedule(s.a.id, "2026-11-23"),
       b = s.schedule(s.b.id, "2026-11-24");
+    // 第 1 次 <3h 学员取消自动消耗套餐 1 次免扣权益（不扣课时，余额保持 144）
     s.run({
       type: "lesson.cancel",
       id: a.id,
@@ -120,15 +121,35 @@ describe("新版跨模块业务验收", () => {
       reason: "一小时前取消",
       cancelledAt: "2026-11-23T08:00:00+08:00",
     });
+    expect(s.data.orders!.find(order => order.id === "family-order")!.balance).toBe(144);
+    // 权益耗尽后第 2 次 <3h 主动取消被拦截，但外部 ClassIn 已删课核实（verifyCancel）可按 3h 内取消扣课平账
+    expect(() =>
+      s.run({
+        type: "lesson.cancel",
+        id: b.id,
+        kind: "学员请假",
+        responsibility: "学员",
+        reason: "二十分钟前取消",
+        cancelledAt: "2026-11-24T08:40:00+08:00",
+      }),
+    ).toThrow(/距离开课不足 3 小时/);
     s.run({
       type: "lesson.cancel",
       id: b.id,
-      kind: "学员请假",
-      responsibility: "学员",
-      reason: "二十分钟前取消",
-      cancelledAt: "2026-11-24T08:40:00+08:00",
+      responsibility: "平台",
+      reason: "ClassIn 外部取消",
+      operator: "ClassIn 同步",
     });
-    expect(s.data.orders!.find(order => order.id === "family-order")!.balance).toBe(142);
+    s.run({
+      type: "lesson.verifyCancel",
+      id: b.id,
+      responsibility: "学员",
+      kind: "学员请假",
+      cancelledAt: "2026-11-24T08:40:00+08:00",
+      waiverMode: "none",
+      reason: "外部已删课，无剩余权益按3h内取消扣课",
+    });
+    expect(s.data.orders!.find(order => order.id === "family-order")!.balance).toBe(143);
     const f = s.data.feedback[0];
     f.teacherId = s.t.id;
     f.rating = "差评";
@@ -148,7 +169,7 @@ describe("新版跨模块业务验收", () => {
       date: "2026-11-25",
       note: "TM 已核实",
     });
-    const metrics = projectMetrics(s.data, s.a, "2026-11");
+    const metrics = projectMetrics(s.data, s.b, "2026-11");
     expect(metrics.used).toBeGreaterThanOrEqual(1);
     expect(metrics.present).toBe(0);
   });

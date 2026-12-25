@@ -267,3 +267,55 @@ it("重新打开编辑器时，原老师的未提交课次已清空", async () =
   expect(screen.getByRole("button", { name: "预览排课" }).hasAttribute("disabled")).toBe(true);
   expect(demoRepository.read().lessons).toHaveLength(0);
 });
+
+it("自定义排课多周重复时支持勾选一键移除后续同一时段课程", async () => {
+  const f = fixture();
+  f.d.teachers[0].availability = [
+    { day: 1, start: "19:00", end: "21:00" },
+    { day: 3, start: "19:00", end: "21:00" },
+  ];
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DemoProvider>
+        <ToastProvider>
+          <FlexStudentCalendar studentId={f.s.id} intent={f.intent} repeatWeeks={3} />
+        </ToastProvider>
+      </DemoProvider>
+    </QueryClientProvider>,
+  );
+
+  // 分别添加周一 19:00（3 周）和周三 19:00（3 周）
+  await select("19:00", f.d.teachers[0].name);
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /2026-11-25 19:00 可排课/ }));
+  });
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(f.d.teachers[0].name) }));
+  });
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "加入课表" }));
+  });
+
+  // 点开第 1 周周三 19:00，勾选同时移除后续 2 节
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("button", { name: /2026-11-25 19:00 待保存 T\./ }));
+  });
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("checkbox", { name: /同时移除后续同一时段的 2 节课/ }));
+  });
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "移除本节及后续 2 节" }));
+  });
+
+  // 预览与最终保存仅包含周一 19:00 的 3 节，周三 19:00 全部移除
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "预览排课" }));
+  });
+  expect(screen.getByText(/本次安排 3 节课程/)).toBeTruthy();
+  await testAct(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "确认排课" }));
+  });
+  const saved = demoRepository.read().lessons;
+  expect(saved).toHaveLength(3);
+  expect(saved.map((l) => l.date)).toEqual(["2026-11-23", "2026-11-30", "2026-12-07"]);
+});

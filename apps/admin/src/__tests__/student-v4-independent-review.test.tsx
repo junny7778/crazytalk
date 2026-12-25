@@ -105,7 +105,8 @@ it("student overview explains card details and preserves navigation", async () =
   expect(screen.queryByRole("heading", { name: /问卷原答/ })).toBeNull();
   expect(screen.queryByRole("heading", { name: "课中相关" })).toBeNull();
   expect(screen.queryByText("月度上课情况")).toBeNull();
-  expect(balance.textContent).toContain("余额状态：已核实");
+  expect(balance.textContent).toContain("剩余课时");
+  expect(balance.textContent).toMatch(/\d+\s*课时/);
   const teacher = screen.getByTitle("查看课程安排");
   expect(teacher.textContent).toMatch(/固定上课：每周[一二三四五六日]/);
   const lesson = screen.getByTitle("查看本节课程");
@@ -309,7 +310,7 @@ it("independent: history correction requires reason and audit includes human rea
   expect(audit?.operator).toBeTruthy();
 });
 it.each(["停课", "结课", "退费"] as const)(
-  "independent: %s cancels future lessons, retains balances/history and resume does not resurrect",
+  "independent: %s requires cancelling future lessons first, retains balances/history and resume does not resurrect",
   (status) => {
     let d = createSeed();
     const s = d.students[0],
@@ -320,7 +321,29 @@ it.each(["停课", "结课", "退费"] as const)(
       studentId: s.id,
       date: "2026-11-09",
       status: "未开始",
+      deducted: false,
+      confirmedUnits: undefined,
     });
+    expect(() =>
+      transition(d, {
+        type: "student.lifecycle",
+        studentId: s.id,
+        status,
+        reason: "独立验收",
+      }),
+    ).toThrow(/请先取消相关课程后再办理/);
+    for (const l of d.lessons.filter(
+      (item) => item.studentId === s.id && item.status === "未开始",
+    )) {
+      d = transition(d, {
+        type: "lesson.cancel",
+        id: l.id,
+        responsibility: "学员",
+        kind: status === "退费" ? "退费" : "停课",
+        outcomeCategory: status === "退费" ? "student_refund" : "student_stop",
+        reason: `${status}前取消未开始课程`,
+      }).data;
+    }
     d = transition(d, {
       type: "student.lifecycle",
       studentId: s.id,
@@ -343,7 +366,11 @@ it.each(["停课", "结课", "退费"] as const)(
   },
 );
 it("independent: stopped profile keeps four tabs, offers resume and human readable history form", async () => {
-  const s = demoRepository.read().students[0];
+  const state = demoRepository.read();
+  const s = state.students[0];
+  for (const l of state.lessons.filter((item) => item.studentId === s.id && item.status === "未开始")) {
+    demoRepository.execute({ type: "lesson.cancel", id: l.id, responsibility: "学员", kind: "停课", outcomeCategory: "student_stop", reason: "停课前取消未开始课程" });
+  }
   demoRepository.execute({
     type: "student.lifecycle",
     studentId: s.id,
@@ -428,6 +455,7 @@ it("independent: suspended student cannot change teacher or move a lesson; compe
   let d = createSeed();
   const s = d.students[0],
     l = d.lessons.find((x) => x.studentId === s.id)!;
+  d.lessons = d.lessons.map((x) => x.studentId === s.id && x.status === "未开始" ? { ...x, status: "已取消" as const } : x);
   d = transition(d, {
     type: "student.lifecycle",
     studentId: s.id,
@@ -534,7 +562,8 @@ it("independent final: real export includes stable student IDs and current roste
     "登记日期",
     "回访月份",
     "回访标签",
-    "星级",
+    "综合评价",
+    "上课状态",
     "回访内容",
     "经办人",
     "截图数",

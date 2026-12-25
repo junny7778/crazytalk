@@ -23,8 +23,10 @@ export async function verifyMatching(origin: string, headers: Record<string, str
   const customTag = { id: randomUUID(), type: "老师标签", name: "API专项特色" + randomUUID().slice(0, 8), detail: "专项匹配验证", enabled: true, tagColor: "purple", tagCategory: "特色兴趣" };
   await send({ type: "catalog.save", entry: customTag });
   assert.equal((await read()).catalog.find(c => c.id === customTag.id)?.name, customTag.name);
+  const bookingOwner = initial.accounts.find(a => a.roleId === "ops" && a.classInUid)!;
   const teacher = {
     ...initial.teachers[0], id: randomUUID(), name: "匹配专项老师" + randomUUID().slice(0, 8),
+    team: bookingOwner.team,
     phone: "13911110101", classInUid: "998101", status: "在职", trained: true,
     materialIds: ["m1"], tags: ["tt-34", "tt-64", customTag.id], availabilityFrom: "", needConfirm: false,
     categories: ["少儿", "成人"],
@@ -33,7 +35,7 @@ export async function verifyMatching(origin: string, headers: Record<string, str
   await send({ type: "teacher.save", teacher });
   assert.deepEqual((await read()).teachers.find(t => t.id === teacher.id)?.tags, teacher.tags);
   const name = "匹配专项学员" + randomUUID().slice(0, 8);
-  await send({ type: "student.create", student: { ...emptyStudentProfile(), name, chineseName: name, level: "L1",material:"Power Up 1",materialIds:["m1"],owner:initial.accounts.find(a=>a.roleId === "ops" && a.classInUid)!.name,ownerAccountId:initial.accounts.find(a=>a.roleId === "ops" && a.classInUid)!.id } });
+  await send({ type: "student.create", student: { ...emptyStudentProfile(), name, chineseName: name, level: "L1",material:"Power Up 1",materialIds:["m1"],owner:bookingOwner.name,ownerAccountId:bookingOwner.id } });
   const student = (await read()).students.find(s => s.name === name)!;
   await send({ type: "credit.add", studentId: student.id, units: 12, kind: "购买", note: "匹配专项课时" });
   await send({ type: "student.bindClassIn", id: student.id, phone: "13911110102", uid: "998102" });

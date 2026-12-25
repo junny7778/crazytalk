@@ -141,6 +141,97 @@ describe("管理端与老师端联动集成测试", () => {
     ).toBe(true);
   });
 
+  it("向老师发送站内消息支持按名称搜索多选、移除已选标签以及清空防误群发", async () => {
+    const activeTeachers = demoRepository
+      .read()
+      .teachers.filter((t) => t.status === "在职");
+    expect(activeTeachers.length).toBeGreaterThanOrEqual(3);
+    const [firstTeacher, secondTeacher, thirdTeacher] = activeTeachers;
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/teachers" element={<Teachers />} />
+      </Routes>,
+      ["/teachers"],
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "公告与消息" }));
+
+    // Open multi-select recipient dropdown
+    const recipientTrigger = screen.getByRole("combobox", { name: "接收老师" });
+    expect(recipientTrigger.textContent).toContain("全部在职老师");
+    fireEvent.click(recipientTrigger);
+
+    // Search by first teacher's name and select
+    const searchInput = screen.getByRole("textbox", { name: "按老师名称搜索" });
+    fireEvent.change(searchInput, { target: { value: firstTeacher.name } });
+    const firstOption = screen.getByRole("option", {
+      name: new RegExp(firstTeacher.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    });
+    fireEvent.click(firstOption);
+
+    // Search by second teacher's name and select (keeps first selected)
+    fireEvent.change(searchInput, { target: { value: secondTeacher.name } });
+    const secondOption = screen.getByRole("option", {
+      name: new RegExp(secondTeacher.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    });
+    fireEvent.click(secondOption);
+
+    // Search by third teacher's name and select too
+    fireEvent.change(searchInput, { target: { value: thirdTeacher.name } });
+    const thirdOption = screen.getByRole("option", {
+      name: new RegExp(thirdTeacher.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+    });
+    fireEvent.click(thirdOption);
+
+    // Close dropdown via Escape
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+
+    // Selected chips bar shows 3 teachers; remove the 3rd via chip × button
+    const selectedBar = screen.getByLabelText("已选接收老师");
+    expect(within(selectedBar).getByText("已选 3 位老师")).toBeTruthy();
+    fireEvent.click(
+      within(selectedBar).getByRole("button", { name: `移除 ${thirdTeacher.name}` }),
+    );
+    expect(within(selectedBar).getByText("已选 2 位老师")).toBeTruthy();
+
+    // Fill title/body and send -> only firstTeacher & secondTeacher receive the message
+    fireEvent.change(screen.getByPlaceholderText("例如：请核对本周排课变更"), {
+      target: { value: "定向多选教研通知" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("输入发送给老师的通知内容"), {
+      target: { value: "请两位老师明晚参加专项沟通" },
+    });
+
+    const sendButton = screen.getByRole("button", {
+      name: /发送站内消息（已选 2 位）/,
+    });
+    await testAct(async () => {
+      fireEvent.click(sendButton);
+    });
+
+    const sent = demoRepository
+      .read()
+      .teacherMessages.filter((m) => m.title === "定向多选教研通知");
+    expect(sent.map((m) => m.teacherId).sort()).toEqual(
+      [firstTeacher.id, secondTeacher.id].sort(),
+    );
+    expect(sent.some((m) => m.teacherId === thirdTeacher.id)).toBe(false);
+
+    // Clearing all recipients disables send instead of silently reverting to all teachers
+    fireEvent.click(within(selectedBar).getByRole("button", { name: "清空" }));
+    fireEvent.change(screen.getByPlaceholderText("例如：请核对本周排课变更"), {
+      target: { value: "未选人测试" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("输入发送给老师的通知内容"), {
+      target: { value: "不应发送" },
+    });
+    expect(
+      screen.getByRole("button", { name: "发送站内消息" }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
   it("管理端学员课程与教材进度展示「学习情况反馈」面板，支持半月周期、字数与一键复制", async () => {
     const state = demoRepository.read();
     const sf = state.studentFeedbacks[0];

@@ -100,24 +100,16 @@ describe("学员跟进自动关联", () => {
     );
   });
 
-  it("老师调整可上课时间仅为受影响学员生成待办", () => {
+  it("老师缩减可上课时间与未开始课程冲突时硬拦截保存并提示冲突课次", () => {
     const before = createSeed();
     const teacher = {
       ...before.teachers[0],
       availability: [],
       availabilitySource: "entered" as const,
     };
-    const changed = transition(before, { type: "teacher.save", teacher }).data;
-    expect(
-      changed.tasks.some(
-        (task) =>
-          task.sourceType === "teacher" &&
-          task.title.includes("调整可上课时间"),
-      ),
-    ).toBe(true);
-    expect(
-      transition(changed, { type: "teacher.save", teacher: changed.teachers[0] }).data.tasks,
-    ).toHaveLength(changed.tasks.length);
+    expect(() => transition(before, { type: "teacher.save", teacher })).toThrow(
+      /新可用时间与 \d+ 节未开始课程冲突/,
+    );
   });
 
   it("提醒必须提供明确演示条件，不把余额高于阈值和停课的学生列为低课时", () => {
@@ -337,21 +329,7 @@ describe("学员跟进自动关联", () => {
     const day = new Date(`${future.date}T12:00:00+08:00`).getUTCDay();
     teacher.availability = [...teacher.availability, { day, start: "06:00", end: "23:00" }];
     teacher.availabilityFrom = "";
-    const rescheduled = transition(before, {
-      type: "lesson.reschedule",
-      id: future.id,
-      teacherId: future.teacherId,
-      date: future.date,
-      time: future.time,
-      reason: "确认本节安排",
-      confirmedTeacher: true,
-    }).data;
-    expect(rescheduled.events[0]).toMatchObject({
-      type: "调课",
-      relatedType: "lesson",
-      relatedId: future.id,
-    });
-    const cancelled = transition(rescheduled, {
+    const cancelled = transition(before, {
       type: "lesson.cancel",
       id: future.id,
       responsibility: "学员",

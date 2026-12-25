@@ -9,13 +9,16 @@ export function useScheduleCredits(
   count: number,
   teacherIds: string[] = [],
   presetUnits?: number,
+  manualState?: [string, (value: string) => void],
 ) {
   const { data, act, can, preview } = useDemo();
-  const [manual, setManual] = useState("");
+  const [internalManual, setInternalManual] = useState("");
+  const manual = manualState ? manualState[0] : internalManual;
+  const setManual = manualState ? manualState[1] : setInternalManual;
   const [legacy, setLegacy] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   useEffect(() => {
-    setManual("");
+    setInternalManual("");
     setError("");
   }, [duration, studentId]);
   const units = scheduleUnits(

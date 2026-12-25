@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { Fragment, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   Building2,
   Calendar,
@@ -22,6 +23,7 @@ import {
 } from "react-router-dom";
 import {
   DEMO_TODAY,
+  effectiveTeacherOfficeRate,
   halfMonthStatement,
   payrollReadiness,
   payDates,
@@ -67,19 +69,57 @@ import ListPagination, {
 } from "../../components/ListPagination";
 import "./operations.css";
 
-type RuleKey = keyof ReturnType<typeof rulesForPeriod>;
-const ruleGroups = [
+type RuleKey = Exclude<
+  keyof ReturnType<typeof rulesForPeriod>,
+  | "absentRatio"
+  | "studentCancelMinutes"
+  | "absenceMultiple"
+  | "shortCancelMultiple"
+  | "earlyCancelMultiple"
+  | "teacherNetworkMultiple"
+>;
+const ruleGroups: {
+  title: string;
+  details: { label: string; text: string }[];
+  fields: [RuleKey, string][];
+}[] = [
   {
     title: "底薪与缺席",
-    note: "开课后学员缺席（超过 10 分钟）时，NP 老师与 SO 按学员缺席比例计酬（课前取消一律不计薪）；老师缺席优先且按倍数扣款。",
+    details: [
+      {
+        label: "学员缺席 / 操作失误（学员已通知）",
+        text: "NP 老师按固定金额发放课酬（50 分钟 2 课时自动 ×2），SO 办公室不计薪；OP 老师按排班底薪正常发放。",
+      },
+      {
+        label: "老师缺席 / 师生双缺席",
+        text: "本节不计底薪（OP 老师同步扣减对应底薪），并按每课时固定金额扣除违约金（50 分钟 2 课时自动 ×2）。",
+      },
+      {
+        label: "操作失误（老师已通知）",
+        text: "属于老师端原因未正常授课，本节不计底薪，不额外扣除违约金。",
+      },
+    ],
     fields: [
-      ["absentRatio", "学员缺席计薪比例（%）"],
-      ["absenceMultiple", "老师缺席扣款倍数"],
+      ["studentAbsentNpPay", "学员缺席 NP 固定课酬（₱/课时）"],
+      ["teacherAbsentFine", "老师缺席/双缺席扣款（₱/课时）"],
     ],
   },
   {
     title: "全勤与奖励",
-    note: "仅老师迟到/早退/缺席/请假/调课/取消、教材或网络故障、TM 核实差评影响全勤奖；好评与续费奖按确认/发生时点规则计算。",
+    details: [
+      {
+        label: "全勤奖（PAB）发放条件",
+        text: "当期有效完课课时达到全勤门槛，且当期无全勤异常记录即可发放。",
+      },
+      {
+        label: "取消当期全勤奖的情形",
+        text: "当期出现老师迟到、早退、缺席、请假、取消课程、离职、教材错误、老师网络故障、操作失误（老师已通知），或存在 TM 核实的差评。",
+      },
+      {
+        label: "好评奖与复购奖",
+        text: "好评按学员评价时间计入当期；复购按学员续费确认并归属后发放对应奖金。",
+      },
+    ],
     fields: [
       ["attendanceUnits", "全勤门槛（课时）"],
       ["attendanceAward", "全勤奖金（₱）"],
@@ -88,23 +128,56 @@ const ruleGroups = [
     ],
   },
   {
-    title: "迟到与取消扣款",
-    note: "迟到/早退 ≤5 秒正常，超过 5 秒向上取整按分钟扣款（设单节上限），超过界线直接判缺席；老师网络设备问题不计底薪并按倍数扣款。",
+    title: "迟到、早退与取消扣款",
+    details: [
+      {
+        label: "老师迟到",
+        text: "开课迟到未满判缺席时长（默认 10 分钟）时按分钟扣款，达到单节上限封顶；达到或超过该时长则直接判定为「老师缺席」。",
+      },
+      {
+        label: "老师早退",
+        text: "早退未满判退课时长（默认 5 分钟）时按分钟扣款，达到单节上限封顶；达到或超过该时长则转为「课中-老师早退」，本节不计底薪、返还学员课时，不再另扣违约金。",
+      },
+      {
+        label: "同时迟到与早退",
+        text: "同一节课既迟到又早退时，仅按迟到口径处理，不重复扣款。",
+      },
+      {
+        label: "老师课前取消与网络问题",
+        text: "开课前 24 小时内取消、1~5 天取消及老师网络设备故障，均不计底薪并按固定金额/课时扣款（50 分钟 ×2）；提前超过 5 天请假不扣款。",
+      },
+    ],
     fields: [
-      ["latePerMinute", "迟到早退每分钟扣款（₱）"],
-      ["lateCap", "迟到早退每节扣款上限（₱）"],
-      ["lateLimit", "按缺席处理的迟到早退界线（分钟）"],
-      ["shortCancelMultiple", "24 小时内取消扣款倍数"],
-      ["earlyCancelMultiple", "超过 24 小时且不超过 5 天取消扣款倍数"],
-      ["teacherNetworkMultiple", "老师网络设备问题扣款倍数"],
+      ["latePerMinute", "老师迟到每分钟扣款（₱）"],
+      ["lateCap", "老师迟到每节扣款上限（₱）"],
+      ["lateLimit", "老师迟到判缺席时长（分钟）"],
+      ["earlyLeavePerMinute", "老师早退每分钟扣款（₱）"],
+      ["earlyLeaveCap", "老师早退每节扣款上限（₱）"],
+      ["earlyLeaveLimit", "老师早退判退课时长（分钟）"],
+      ["teacherCancel24hFine", "老师 24 小时内取消扣款（₱/课时）"],
+      ["teacherCancel1To5dFine", "老师 1-5 天取消扣款（₱/课时）"],
+      ["teacherNetworkFine", "老师网络设备问题扣款（₱/课时）"],
     ],
   },
   {
     title: "差评扣款",
-    note: "差评须经 TM 判定「处理成功」后按涉事课时酬金比例扣款，支持另记抵消记录（不撤扣款）。",
+    details: [
+      {
+        label: "触发条件",
+        text: "学员差评须经 TM 核实并判定「处理成功」后，才会计入当期工资单扣款。",
+      },
+      {
+        label: "扣款计算",
+        text: "按涉事课程对应的老师单节课时酬金 × 差评扣款比例计算。",
+      },
+      {
+        label: "后续抵消",
+        text: "如需减免或退回已扣款项，可另记抵消记录冲回，不直接删除原扣款记录，保证账目可追溯。",
+      },
+    ],
     fields: [["complaintRatio", "差评扣款比例（%）"]],
   },
-] satisfies { title: string; note: string; fields: [RuleKey, string][] }[];
+];
 const groups: PayEntry["category"][] = [
   "底薪",
   "奖金",
@@ -989,16 +1062,196 @@ function previousPeriods(latest: string, count: number) {
   });
 }
 
+type TeacherRateRow = {
+  id: string;
+  name: string;
+  so: string;
+  payMode: "OP" | "NP" | undefined;
+  teacherRate: number;
+  officeRate: number | undefined;
+};
+
+function RateEditorModal({
+  row,
+  focusField,
+  onClose,
+  onSave,
+}: {
+  row: TeacherRateRow;
+  focusField: "teacher" | "office";
+  onClose: () => void;
+  onSave: (command: Extract<HalfMonthCommand, { type: "halfPay.teacherRate" }>) => Promise<boolean>;
+}) {
+  const [teacherRateInput, setTeacherRateInput] = useState(
+    row.teacherRate > 0 ? String(row.teacherRate) : "",
+  );
+  const [officeRateInput, setOfficeRateInput] = useState(
+    row.officeRate !== undefined ? String(row.officeRate) : "",
+  );
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const parsedTeacher =
+    teacherRateInput.trim() === "" ? undefined : Number(teacherRateInput);
+  const parsedOffice =
+    officeRateInput.trim() === "" ? undefined : Number(officeRateInput);
+  const validTeacher =
+    parsedTeacher !== undefined &&
+    Number.isFinite(parsedTeacher) &&
+    parsedTeacher > 0;
+  const validOffice =
+    parsedOffice !== undefined &&
+    Number.isFinite(parsedOffice) &&
+    parsedOffice >= 0;
+  const previewTotal =
+    validTeacher && validOffice
+      ? roundPay(parsedTeacher + parsedOffice)
+      : undefined;
+
+  const description = [row.name, row.so, row.payMode].filter(Boolean).join(" · ");
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="编辑课时单价"
+      description={description}
+      width={440}
+    >
+      <form
+        className="stack"
+        noValidate
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setError("");
+          const teacherTrimmed = teacherRateInput.trim();
+          const officeTrimmed = officeRateInput.trim();
+          const hasExistingTeacher = row.teacherRate > 0;
+          const hasExistingOffice = row.officeRate !== undefined;
+
+          let nextTeacherRate: number | undefined;
+          if (teacherTrimmed !== "") {
+            const value = Number(teacherTrimmed);
+            if (!Number.isFinite(value) || value <= 0) {
+              setError("老师单价必须大于 0");
+              return;
+            }
+            nextTeacherRate = value;
+          } else if (hasExistingTeacher) {
+            setError("老师单价必须大于 0");
+            return;
+          }
+
+          let nextOfficeRate: number | undefined;
+          if (officeTrimmed !== "") {
+            const value = Number(officeTrimmed);
+            if (!Number.isFinite(value) || value < 0) {
+              setError("SO 单价不能小于 0");
+              return;
+            }
+            nextOfficeRate = value;
+          } else if (hasExistingOffice) {
+            setError("SO 单价不能小于 0");
+            return;
+          }
+
+          if (nextTeacherRate === undefined && nextOfficeRate === undefined) {
+            setError("请至少填写一项课时单价");
+            return;
+          }
+
+          const teacherChanged =
+            nextTeacherRate !== undefined && nextTeacherRate !== row.teacherRate;
+          const officeChanged =
+            nextOfficeRate !== undefined && nextOfficeRate !== row.officeRate;
+
+          if (!teacherChanged && !officeChanged) {
+            onClose();
+            return;
+          }
+
+          setSaving(true);
+          try {
+            const command: Extract<HalfMonthCommand, { type: "halfPay.teacherRate" }> = {
+              type: "halfPay.teacherRate",
+              teacherId: row.id,
+              ...(teacherChanged ? { rate: nextTeacherRate } : {}),
+              ...(officeChanged ? { officeRate: nextOfficeRate } : {}),
+            };
+            if (await onSave(command)) onClose();
+          } finally {
+            setSaving(false);
+          }
+        }}
+      >
+        <Field label="老师单价（₱ / 课时）">
+          <input
+            name="teacherRate"
+            type="number"
+            step="0.01"
+            min={0.01}
+            placeholder="请输入老师单价"
+            autoFocus={focusField !== "office"}
+            value={teacherRateInput}
+            onChange={(e) => {
+              setTeacherRateInput(e.target.value);
+              if (error) setError("");
+            }}
+          />
+        </Field>
+        <Field label="SO 单价（₱ / 课时）">
+          <input
+            name="officeRate"
+            type="number"
+            step="0.01"
+            min={0}
+            placeholder="请输入 SO 单价"
+            autoFocus={focusField === "office"}
+            value={officeRateInput}
+            onChange={(e) => {
+              setOfficeRateInput(e.target.value);
+              if (error) setError("");
+            }}
+          />
+        </Field>
+        <div className="payroll-rate-total-box" aria-live="polite">
+          <div className="payroll-rate-total-label">
+            <span>总单价（₱）</span>
+            <small>老师单价 + SO 单价</small>
+          </div>
+          <div className="payroll-rate-total-value">
+            {previewTotal !== undefined ? (
+              <strong>{payNumber(previewTotal)} / 课时</strong>
+            ) : (
+              <span className="muted">待补齐两项单价后自动合计</span>
+            )}
+          </div>
+        </div>
+        {error && (
+          <p className="danger" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="payroll-actions">
+          <Button type="button" onClick={onClose} disabled={saving}>
+            取消
+          </Button>
+          <Button type="submit" variant="primary" loading={saving}>
+            保存
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
 function Rates() {
   const { data, can } = useDemo();
   const run = useBusinessAction();
   const [params, setParams] = useSearchParams();
-  const side = params.get("side") === "office" ? "office" : "teacher";
-  const teacherSide = side === "teacher";
   const [rateSearch, setRateSearch] = useState("");
   const [soFilter, setSoFilter] = useState("");
   const [onlyUnset, setOnlyUnset] = useState(false);
-  const [groupBySo, setGroupBySo] = useState(false);
   const officeNames = useMemo(
     () =>
       [
@@ -1011,87 +1264,66 @@ function Rates() {
       ].sort(),
     [data.teachers, data.catalog],
   );
-  const rawRows = teacherSide
-    ? data.teachers.map((t) => ({
+  const rawRows = useMemo<TeacherRateRow[]>(
+    () =>
+      data.teachers.map((t) => ({
         id: t.id,
         name: t.name,
         so: t.so,
         payMode: t.payMode,
-        rate: t.rate,
-        teacherCount: 1,
-      }))
-    : officeNames.map((so) => ({
-        id: so,
-        name: so,
-        so,
-        payMode: undefined,
-        rate: data.officePayRates?.[so],
-        teacherCount: data.teachers.filter((t) => t.so === so).length,
-      }));
+        teacherRate: t.rate,
+        officeRate: effectiveTeacherOfficeRate(data, t),
+      })),
+    [data],
+  );
   const rows = useMemo(() => {
     const q = rateSearch.trim().toLowerCase();
-    const list = rawRows.filter((row) => {
+    return rawRows.filter((row) => {
       if (q && !row.name.toLowerCase().includes(q) && !row.so.toLowerCase().includes(q))
         return false;
-      if (teacherSide && soFilter && row.so !== soFilter) return false;
-      if (onlyUnset && !(row.rate === undefined || (teacherSide && row.rate <= 0)))
+      if (soFilter && row.so !== soFilter) return false;
+      if (onlyUnset && !(row.teacherRate <= 0 || row.officeRate === undefined))
         return false;
       return true;
     });
-    if (teacherSide && groupBySo) {
-      return [...list].sort(
-        (a, b) => a.so.localeCompare(b.so) || a.name.localeCompare(b.name),
-      );
-    }
-    return list;
-  }, [rawRows, rateSearch, teacherSide, soFilter, onlyUnset, groupBySo]);
+  }, [rawRows, rateSearch, soFilter, onlyUnset]);
   const editable = can("pay_rate.edit");
   const editId = params.get("edit");
+  const focusField = params.get("focus") === "office" ? "office" : "teacher";
   const editing = editable ? rawRows.find((row) => row.id === editId) : undefined;
   const page = useListPage(rows);
-  function updateRateView(side: string, edit?: string) {
+  function updateRateView(edit?: string) {
     const next = new URLSearchParams(params);
-    next.set("side", side);
+    next.delete("side");
+    next.delete("focus");
     if (edit) next.set("edit", edit);
     else next.delete("edit");
     setParams(next, { replace: true });
   }
-  const closeEditor = () => updateRateView(side);
-  let lastGroup = "";
+  const closeEditor = () => updateRateView();
   return (
     <>
-      <Tabs
-        variant="underline"
-        value={side}
-        onChange={(value) => updateRateView(value)}
-        items={[
-          { value: "teacher", label: "老师单价" },
-          { value: "office", label: "SO 单价" },
-        ]}
-      />
       <Panel className="payroll-results">
         <div className="record-list-tools payroll-filters">
           <SearchInput
-            placeholder={teacherSide ? "搜索老师或 SO" : "搜索 SO"}
+            placeholder="搜索老师或 SO"
             value={rateSearch}
             onChange={setRateSearch}
           />
-          {teacherSide && (
-            <Field label="所属 SO">
-              <Select
-                aria-label="所属 SO"
-                value={soFilter ? "so:" + soFilter : ""}
-                onValueChange={(v) => setSoFilter(v ? v.slice(3) : "")}
-              >
-                <option value="">全部 SO</option>
-                {officeNames.map((name) => (
-                  <option key={name} value={"so:" + name}>
-                    {name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
+          <Field label="所属 SO">
+            <Select
+              aria-label="所属 SO"
+              value={soFilter ? "so:" + soFilter : ""}
+              onValueChange={(v) => setSoFilter(v ? v.slice(3) : "")}
+            >
+              <option value="">全部 SO</option>
+              {officeNames.map((name) => (
+                <option key={name} value={"so:" + name}>
+                  {name}
+                </option>
+              ))}
+            </Select>
+          </Field>
           <label className="select-row">
             <input
               type="checkbox"
@@ -1100,70 +1332,72 @@ function Rates() {
             />
             仅看未设置单价
           </label>
-          {teacherSide && (
-            <label className="select-row">
-              <input
-                type="checkbox"
-                checked={groupBySo}
-                onChange={(e) => setGroupBySo(e.target.checked)}
-              />
-              按 SO 分组
-            </label>
-          )}
         </div>
         <div className="table-wrap">
           <table>
             <thead>
               <tr>
-                <th>{teacherSide ? "老师" : "SO"}</th>
-                {teacherSide && <th>计薪方式</th>}
-                {teacherSide ? <th>所属 SO</th> : <th className="payroll-num">关联老师数</th>}
-                <th className="payroll-num">课时单价</th>
+                <th>老师</th>
+                <th>计薪方式</th>
+                <th>所属 SO</th>
+                <th className="payroll-num">老师单价（₱）</th>
+                <th className="payroll-num">SO 单价（₱）</th>
+                <th className="payroll-num">总单价（₱）</th>
                 {editable && <th>操作</th>}
               </tr>
             </thead>
             <tbody>
               {page.rows.map((r) => {
-                const showGroupHeader = teacherSide && groupBySo && r.so !== lastGroup;
-                lastGroup = r.so;
-                const unset = r.rate === undefined || (teacherSide && r.rate <= 0);
+                const teacherUnset = r.teacherRate <= 0;
+                const officeUnset = r.officeRate === undefined;
+                const totalRate =
+                  !teacherUnset && !officeUnset
+                    ? roundPay(r.teacherRate + r.officeRate!)
+                    : undefined;
                 return (
-                  <Fragment key={r.id}>
-                    {showGroupHeader && (
-                      <tr className="payroll-rate-group-row">
-                        <td colSpan={editable ? 5 : 4}>{r.so || "未分配 SO"}</td>
-                      </tr>
-                    )}
-                    <tr>
-                      <td>{r.name}</td>
-                      {teacherSide && (
-                        <td>
-                          <Badge tone={r.payMode === "OP" ? "info" : r.payMode === "NP" ? "neutral" : "warning"}>
-                            {r.payMode ?? "未设置"}
-                          </Badge>
-                        </td>
-                      )}
-                      {teacherSide ? (
-                        <td>{r.so || "—"}</td>
+                  <tr key={r.id}>
+                    <td>{r.name}</td>
+                    <td>
+                      <Badge tone={r.payMode === "OP" ? "info" : r.payMode === "NP" ? "neutral" : "warning"}>
+                        {r.payMode ?? "未设置"}
+                      </Badge>
+                    </td>
+                    <td>{r.so || "—"}</td>
+                    <td className="payroll-num">
+                      {teacherUnset ? (
+                        <Badge tone="warning">待设置</Badge>
                       ) : (
-                        <td className="payroll-num">{r.teacherCount} 位</td>
+                        payNumber(r.teacherRate) + " / 课时"
                       )}
-                      <td className="payroll-num">
-                        {unset ? <Badge tone="warning">待设置</Badge> : money(r.rate!) + " / 课时"}
+                    </td>
+                    <td className="payroll-num">
+                      {officeUnset ? (
+                        <Badge tone="warning">待设置</Badge>
+                      ) : (
+                        payNumber(r.officeRate!) + " / 课时"
+                      )}
+                    </td>
+                    <td className="payroll-num">
+                      {totalRate !== undefined ? (
+                        <span className="payroll-rate-total">
+                          {payNumber(totalRate)} / 课时
+                        </span>
+                      ) : (
+                        <span className="muted">—</span>
+                      )}
+                    </td>
+                    {editable && (
+                      <td>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => updateRateView(r.id)}
+                        >
+                          编辑
+                        </Button>
                       </td>
-                      {editable && (
-                        <td>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() => updateRateView(side, r.id)}
-                          >
-                            编辑
-                          </Button>
-                        </td>
-                      )}
-                    </tr>
-                  </Fragment>
+                    )}
+                  </tr>
                 );
               })}
             </tbody>
@@ -1176,51 +1410,13 @@ function Rates() {
         />
       </Panel>
       {editing && (
-        <Modal
-          key={`${side}:${editing.id}`}
-          open
+        <RateEditorModal
+          key={`${editing.id}:${editing.teacherRate}:${editing.officeRate ?? ""}:${focusField}`}
+          row={editing}
+          focusField={focusField}
           onClose={closeEditor}
-          title="编辑课时单价"
-          description={editing.name}
-          width={400}
-        >
-          <form
-            className="stack"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const rate = Number(new FormData(e.currentTarget).get("rate"));
-              if (
-                await run(
-                  teacherSide
-                    ? {
-                        type: "halfPay.teacherRate",
-                        teacherId: editing.id,
-                        rate,
-                      }
-                    : { type: "halfPay.officeRate", so: editing.id, rate },
-                )
-              )
-                closeEditor();
-            }}
-          >
-            <Field label="课时单价（₱ / 课时）">
-              <input
-                required
-                name="rate"
-                type="number"
-                step="0.01"
-                min={teacherSide ? 0.01 : 0}
-                defaultValue={editing.rate}
-              />
-            </Field>
-            <div className="payroll-actions">
-              <Button onClick={closeEditor}>取消</Button>
-              <Button type="submit" variant="primary">
-                保存
-              </Button>
-            </div>
-          </form>
-        </Modal>
+          onSave={(command) => run(command)}
+        />
       )}
     </>
   );
@@ -1292,20 +1488,17 @@ function RulesEditor({
         }
       >
         <div className="stack">
-          <div className="notice notice-info">
+          <p className="payroll-rule-hint">
             修改并保存后将立即对新发生或新核定的计薪生效；已确认的历史工资单快照不受影响。
-          </div>
+          </p>
           <div className="payroll-rule-cards">
-            {ruleGroups.map(({ title, note, fields }) => (
+            {ruleGroups.map(({ title, details, fields }) => (
               <section
                 key={title}
                 aria-label={title}
                 className="payroll-rule-card"
               >
-                <div>
-                  <h3>{title}</h3>
-                  <small>{note}</small>
-                </div>
+                <h3>{title}</h3>
                 <div className="grid-2 payroll-rule-fields">
                   {fields.map(([key, label]) => (
                     <Field key={key} label={label}>
@@ -1329,6 +1522,33 @@ function RulesEditor({
                       />
                     </Field>
                   ))}
+                </div>
+                <div className="payroll-rule-card-foot">
+                  <Tooltip
+                    title={`${title} · 规则说明`}
+                    side="top"
+                    align="start"
+                    openDelay={80}
+                    content={
+                      <ul className="payroll-rule-tooltip-list">
+                        {details.map((item) => (
+                          <li key={item.label}>
+                            <strong>{item.label}：</strong>
+                            {item.text}
+                          </li>
+                        ))}
+                      </ul>
+                    }
+                  >
+                    <span
+                      className="payroll-rule-help"
+                      tabIndex={0}
+                      aria-label={`${title}规则说明`}
+                    >
+                      <AlertCircle size={14} strokeWidth={1.9} aria-hidden="true" />
+                      <span>规则说明</span>
+                    </span>
+                  </Tooltip>
                 </div>
               </section>
             ))}
@@ -1555,14 +1775,20 @@ function ledgerTypeTone(
 const ledgerTitles: Record<string, string> = {
   "NP 正常完课": "完课底薪",
   "NP 学员缺席": "学员缺席课酬",
+  "NP 操作失误（学员已通知）": "操作失误完课底薪",
   "NP CS失误（学员已通知）": "CS失误完课底薪",
   "OP 固定时段": "固定时段底薪",
   "OP 底薪冲减": "固定时段底薪冲减",
   "OP 请假底薪扣减": "固定时段请假扣减",
   "OP 课表未登记": "固定课表未登记",
   老师缺席: "老师缺席扣款",
+  老师学员缺席: "老师学员缺席扣款",
   老师取消: "老师取消扣款",
+  "老师取消24h内": "老师取消24h内扣款",
+  "老师取消1-5天": "老师取消1-5天扣款",
   老师网络设备问题: "老师网络设备问题扣款",
+  老师迟到: "老师迟到扣款",
+  老师早退: "老师早退扣款",
   迟到或早退: "迟到或早退扣款",
 };
 function ledgerItemTitle(row: PayEntry) {
@@ -1604,10 +1830,15 @@ function formatPayRatioText(row: PayEntry): string {
   if (
     row.category === "扣款" &&
     (row.title === "老师缺席" ||
+      row.title === "老师学员缺席" ||
       row.title === "老师取消" ||
+      row.title === "老师取消24h内" ||
+      row.title === "老师取消1-5天" ||
       row.title === "老师网络设备问题")
   ) {
-    return `${roundPay(row.payRatio)} 倍`;
+    return row.detail.includes("/ 课时")
+      ? "固定金额"
+      : `${roundPay(row.payRatio)} 倍`;
   }
   return `${roundPay(row.payRatio * 100)}%`;
 }
@@ -1643,22 +1874,25 @@ function formatLedgerNote(
       return locked ? "正常完课，按当日锁定单价计薪" : "正常完课，全额计薪";
     }
     if (row.title === "NP 学员缺席") {
-      const pct =
-        row.payRatio !== undefined ? roundPay(row.payRatio * 100) + "%" : "50%";
+      const unitPay =
+        row.teacherUnitPrice !== undefined
+          ? `₱${roundPay(row.teacherUnitPrice)}/课时`
+          : "固定课酬";
       const prefix =
         lesson?.status === "已取消"
           ? "学员临近取消（历史快照）"
           : "课中-学员缺席";
-      if (pendingRateText) return `${prefix}，按 ${pct} 计薪（${pendingRateText}）`;
-      return locked
-        ? `${prefix}，按 ${pct} 计薪（锁定单价）`
-        : `${prefix}，按 ${pct} 计薪`;
+      return `${prefix}，NP 固定计薪 ${unitPay}（SO 不计薪）`;
     }
-    if (row.title === "NP CS失误（学员已通知）") {
-      if (pendingRateText) return `CS 操作失误（学员已通知），${pendingRateText}`;
-      return locked
-        ? "CS 操作失误（学员已通知），老师正常按锁定单价全额计薪"
-        : "CS 操作失误（学员已通知），老师正常全额计薪";
+    if (
+      row.title === "NP 操作失误（学员已通知）" ||
+      row.title === "NP CS失误（学员已通知）"
+    ) {
+      const unitPay =
+        row.teacherUnitPrice !== undefined
+          ? `₱${roundPay(row.teacherUnitPrice)}/课时`
+          : "固定课酬";
+      return `课后操作失误（学员已通知），NP 固定计薪 ${unitPay}（SO 不计薪）`;
     }
     if (row.title === "OP 固定时段") {
       if (pendingRateText) return `固定课表保障时段，${pendingRateText}`;
@@ -1677,8 +1911,10 @@ function formatLedgerNote(
       let text = "课程异常，冲减对应底薪";
       if (code === "in_teacher_material") text = "老师教材错误，冲减对应底薪";
       else if (code === "in_teacher_network") text = "老师网络设备问题，冲减对应底薪";
-      else if (code === "post_cs_error_teacher_notified")
-        text = "CS 操作失误（老师已通知），冲减对应底薪";
+      else if (code === "in_teacher_early") text = "课中-老师早退（≥5分钟），冲减对应底薪";
+      else if (code === "post_error_teacher_notified")
+        text = "课后操作失误（老师已通知），冲减对应底薪";
+      else if (code === "in_both_absent") text = "老师学员缺席，冲减对应底薪";
       else if (code === "in_teacher_absent") text = "老师缺席，冲减对应底薪";
       else if (lesson?.status === "已取消") text = "老师取消/请假，冲减对应底薪";
       else if (lesson) text = "老师缺席，冲减对应底薪";
@@ -1692,25 +1928,31 @@ function formatLedgerNote(
   if (row.category === "扣款") {
     if (
       row.title === "老师缺席" ||
+      row.title === "老师学员缺席" ||
       row.title === "老师取消" ||
+      row.title === "老师取消24h内" ||
+      row.title === "老师取消1-5天" ||
       row.title === "老师网络设备问题"
     ) {
+      const unitPrice =
+        row.teacherUnitPrice !== undefined
+          ? roundPay(Math.abs(row.teacherUnitPrice))
+          : undefined;
+      const qty = row.quantity;
+      if (unitPrice !== undefined && qty !== undefined && row.payRatio === 1) {
+        return `${row.title}，按固定标准 ${qty} 课时 × ${unitPrice}/课时扣款`;
+      }
       const mult =
         row.payRatio !== undefined ? roundPay(Math.abs(row.payRatio)) : undefined;
-      const head =
-        row.title === "老师缺席"
-          ? "老师缺席"
-          : row.title === "老师网络设备问题"
-            ? "老师网络设备问题"
-            : "老师提前取消";
-      if (pendingRateText) {
-        return `${head}，${pendingRateText}${mult ? `（按 ${mult} 倍课时费扣款）` : ""}`;
-      }
       return mult
-        ? `${head}，按 ${mult} 倍课时费扣款`
-        : `${head}扣款`;
+        ? `${row.title}，按 ${mult} 倍课时费扣款`
+        : `${row.title}扣款`;
     }
-    if (row.title === "迟到或早退") {
+    if (
+      row.title === "迟到或早退" ||
+      row.title === "老师迟到" ||
+      row.title === "老师早退"
+    ) {
       const capMatch = row.detail.match(/单节上限\s*₱?([\d.]+)/);
       const splitMatch = row.detail.match(
         /迟到\s*(\d+)\s*分钟\s*\+\s*早退\s*(\d+)\s*分钟/,
@@ -1721,15 +1963,27 @@ function formatLedgerNote(
       if (splitMatch) {
         return `${splitMatch[0]}（共 ${row.quantity} 分钟）${suffix}`;
       }
-      const hint = [lesson?.incident?.reason, lesson?.attendance]
-        .filter(Boolean)
-        .join(" ");
-      const hasLate =
-        /迟到/.test(hint) || Boolean(lesson?.teacherAttendance?.includes("迟到"));
-      const hasEarly =
-        /早退/.test(hint) || Boolean(lesson?.teacherAttendance?.includes("早退"));
       const kind =
-        hasEarly && !hasLate ? "早退" : hasLate && !hasEarly ? "迟到" : "迟到或早退";
+        row.title === "老师迟到"
+          ? "迟到"
+          : row.title === "老师早退"
+            ? "早退"
+            : (() => {
+                const hint = [lesson?.incident?.reason, lesson?.attendance]
+                  .filter(Boolean)
+                  .join(" ");
+                const hasLate =
+                  /迟到/.test(hint) ||
+                  Boolean(lesson?.teacherAttendance?.includes("迟到"));
+                const hasEarly =
+                  /早退/.test(hint) ||
+                  Boolean(lesson?.teacherAttendance?.includes("早退"));
+                return hasEarly && !hasLate
+                  ? "早退"
+                  : hasLate && !hasEarly
+                    ? "迟到"
+                    : "迟到或早退";
+              })();
       return `${kind} ${row.quantity} 分钟${suffix}`;
     }
     if (row.title === "差评扣款") {
@@ -2291,9 +2545,11 @@ function ledgerSource(
     const edit = can("pay_rate.edit");
     const query = new URLSearchParams({
       tab: "rates",
-      side: office ? "office" : "teacher",
     });
-    if (edit) query.set("edit", office ? row.source : teacherId);
+    if (edit) {
+      query.set("edit", teacherId);
+      query.set("focus", office ? "office" : "teacher");
+    }
     return {
       label: "课时单价",
       action: edit

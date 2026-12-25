@@ -7,11 +7,12 @@ import {
   isOpsRole,
   isSoaScope,
   permissionGroups,
+  schedulingNow,
   superAdminRole,
 } from "./model";
 import { operationsNow } from "./clock";
 import { beijingDateString } from "./checkIn";
-import type { HalfMonthRecord, PayEntry } from "./halfMonthPayrollSchema";
+import { defaultPayRules, type HalfMonthRecord, type PayEntry } from "./halfMonthPayrollSchema";
 import { studentImportMatches } from "./domain";
 import { resolveAccountVisibility, studentInScope } from "./organization";
 import { getStudentCancelEntitlement, sharedBalanceGroup } from "./packageBalances";
@@ -19,6 +20,22 @@ import { mapLegacyConclusionToOutcomeCode } from "./lessonOutcome";
 import { withScopedReservations } from "./scheduleCredits";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
 import { buildAdminTodos } from "./adminWork";
+import {
+  BOOKING_OVERRIDE_PERMISSION,
+  evaluateBookingTimeRulesForSlots,
+} from "./bookingRules";
+import {
+  TEACHER_SLOT_LOCK_PERMISSION,
+  evaluateTeacherSlotLocksForSlots,
+} from "./teacherSlotLocks";
+
+const SLOT_LOCK_EVENT_TYPES = new Set([
+  "锁课",
+  "解锁分配",
+  "改派锁课",
+  "收回锁课",
+  "释放锁课",
+]);
 
 export type BusinessIdentity = {
   accountId: string;
@@ -62,6 +79,10 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "lesson.notice": "lesson.confirm",
   "slot.lock": "schedule.create",
   "slot.release": "schedule.create",
+  "teacherSlotLock.lock": TEACHER_SLOT_LOCK_PERMISSION,
+  "teacherSlotLock.unlockAssign": TEACHER_SLOT_LOCK_PERMISSION,
+  "teacherSlotLock.relock": TEACHER_SLOT_LOCK_PERMISSION,
+  "teacherSlotLock.release": TEACHER_SLOT_LOCK_PERMISSION,
   "halfPay.rules": "pay_rate.edit",
   "halfPay.officeRate": "pay_rate.edit",
   "halfPay.teacherRate": "pay_rate.edit",
@@ -74,7 +95,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "order.buy": "credit.add",
   "credit.add": "credit.add",
   "credit.deduct": "credit.add",
-  "student.lifecycle": "student.reschedule",
+  "student.lifecycle": "student.lifecycle",
   "service.add": "student.edit",
   "renewal.markNotRenewing": "student.edit",
   "renewal.restorePending": "student.edit",
@@ -88,6 +109,7 @@ const commandPermissions: Partial<Record<Command["type"], string>> = {
   "student.scheduleIntent.update": "schedule.create",
   "lesson.reschedule": "student.reschedule",
   "lesson.cancel": "student.reschedule",
+  "lesson.cancelBatch": "student.reschedule",
   "lesson.verifyCancel": "student.edit",
   "lesson.changeTeacher": "student.reschedule",
   "lesson.resolve": "lesson.confirm",
@@ -126,6 +148,7 @@ export function assertCommandAccess(
   state: DemoState,
   identity: BusinessIdentity,
   command: Command,
+  options?: { skipBookingTimeRules?: boolean },
 ) {
   const account = state.accounts.find(
     (item) => item.id === identity.accountId && item.enabled,
@@ -285,6 +308,8 @@ export function assertCommandAccess(
     return;
   }
   let permission = commandPermissions[command.type];
+  if (command.type === "student.lifecycle" && command.status === "退费")
+    permission = "student.refund";
   if (command.type === "feedback.followUp")
     permission =
       command.section === "TM跟进" ? "feedback.verdict" : "feedback.process";
@@ -397,20 +422,90 @@ export function assertCommandAccess(
         );
     }
   };
+  if (
+    !options?.skipBookingTimeRules &&
+    (command.type === "lesson.schedule" || command.type === "slot.lock")
+  ) {
+    const canOverride = can(BOOKING_OVERRIDE_PERMISSION);
+    if (command.overrideBookingRules && !canOverride) {
+      throw new CommandAccessError("你没有突破约课时间限制的权限");
+    }
+    const targetSlots =
+      command.type === "lesson.schedule"
+        ? command.slots.map((slot) => ({
+            teacherId: slot.teacherId ?? command.teacherId,
+            date: slot.date,
+            time: slot.time,
+          }))
+        : command.slots;
+    const summary = evaluateBookingTimeRulesForSlots(state, targetSlots, {
+      nowMs: schedulingNow(),
+      canOverride,
+    });
+    const restrictedBlocked = summary.blockedItems.find(
+      (item) => !item.evaluation.pastBlocked,
+    );
+    if (restrictedBlocked) {
+      throw new CommandAccessError(
+        `${restrictedBlocked.date} ${restrictedBlocked.time}：${restrictedBlocked.evaluation.blockReason}`,
+      );
+    }
+  }
+  if (command.type === "lesson.schedule" || command.type === "slot.lock") {
+    const targetSlots =
+      command.type === "lesson.schedule"
+        ? command.slots.map((slot) => ({
+            teacherId: slot.teacherId ?? command.teacherId,
+            date: slot.date,
+            time: slot.time,
+          }))
+        : command.slots;
+    const slotLockSummary = evaluateTeacherSlotLocksForSlots(state, targetSlots, {
+      duration: command.duration,
+      actorAccountId: identity.accountId,
+    });
+    if (slotLockSummary.blockedItems.length > 0) {
+      const firstBlocked = slotLockSummary.blockedItems[0]!;
+      throw new CommandAccessError(
+        `${firstBlocked.date} ${firstBlocked.time}：${firstBlocked.evaluation.blockReason}`,
+      );
+    }
+  }
   if (command.type === "lesson.cancel" || command.type === "lesson.verifyCancel") {
     const targetLesson = state.lessons.find((item) => item.id === command.id);
     const isStudentLeave =
       command.responsibility === "学员" &&
-      (command.kind === "学员请假" || !command.kind);
+      (command.outcomeCategory === "student_leave" ||
+        command.outcomeCategory === "student_cancel" ||
+        (!command.outcomeCategory &&
+          (command.kind === "学员请假" ||
+            command.kind === "学员取消" ||
+            !command.kind)));
     if (targetLesson && isStudentLeave) {
       const cancelAt =
-        command.cancelledAt || new Date(operationsNow()).toISOString();
+        command.cancelledAt || new Date(schedulingNow()).toISOString();
       const leadMinutes =
         (Date.parse(targetLesson.date + "T" + targetLesson.time + ":00+08:00") -
           Date.parse(cancelAt)) /
         60000;
       if (Number.isFinite(leadMinutes) && leadMinutes < 180) {
-        enforceStudentWaiverAccess(targetLesson, command);
+        if (command.type === "lesson.cancel") {
+          const entitlement = getStudentCancelEntitlement(
+            state,
+            targetLesson.studentId,
+            targetLesson.id,
+          );
+          if (entitlement.remaining <= 0 && !can("lesson.waive_extra")) {
+            throw new CommandAccessError(
+              "距离开课不足 3 小时且学员无可用免扣权益，不可取消（仅教务组长或管理员可特批免扣取消）",
+            );
+          }
+          if (command.waiverMode === "leader_override" && !can("lesson.waive_extra")) {
+            throw new CommandAccessError("二次及以上免扣课时仅教务组长或管理员可特批");
+          }
+        } else {
+          enforceStudentWaiverAccess(targetLesson, command);
+        }
       }
     }
   }
@@ -427,11 +522,15 @@ export function assertCommandAccess(
             )
           : targetLesson?.studentAttendance?.includes("缺席") ||
               targetLesson?.attendance === "学员缺席"
-            ? "in_student_absent"
+            ? targetLesson?.teacherAttendance?.includes("缺席") ||
+              targetLesson?.attendance === "老师缺席"
+              ? "in_both_absent"
+              : "in_student_absent"
             : undefined);
       if (
         resolvedCode === "pre_student_cancel_lt_3h" ||
-        resolvedCode === "in_student_absent"
+        resolvedCode === "in_student_absent" ||
+        resolvedCode === "in_both_absent"
       ) {
         enforceStudentWaiverAccess(targetLesson, command);
       }
@@ -448,12 +547,13 @@ export function assertCommandAccess(
           : undefined);
     if (
       resolvedCode === "pre_student_cancel_lt_3h" ||
-      resolvedCode === "in_student_absent"
+      resolvedCode === "in_student_absent" ||
+      resolvedCode === "in_both_absent"
     ) {
       enforceStudentWaiverAccess(targetLesson, command);
     }
   }
-  if (command.type === "lesson.resolve")
+  if (command.type === "lesson.resolve" || command.type === "lesson.cancelBatch")
     command.ids.forEach((id) =>
       checkStudent(state.lessons.find((item) => item.id === id)?.studentId),
     );
@@ -557,12 +657,21 @@ export function assertCommandAccess(
     const original = state.teachers.find(
       (item) => item.id === command.teacher.id,
     );
+    const canSeeOfficeRate =
+      !identity.teacherId && can("payroll.view") && can("field.pay_amount");
     if (
       original &&
       command.teacher.rate !== original.rate &&
       !(!can("field.pay_amount") && command.teacher.rate === 0)
     )
       throw new CommandAccessError("你没有修改老师单价的权限");
+    if (
+      (!original && command.teacher.officeRate !== undefined) ||
+      (original &&
+        command.teacher.officeRate !== original.officeRate &&
+        !(!canSeeOfficeRate && command.teacher.officeRate === undefined))
+    )
+      throw new CommandAccessError("你没有修改 SO 单价的权限");
   }
   if (!can("field.student_phone")) {
     const changedPhone =
@@ -650,7 +759,7 @@ export function assertCommandAccess(
       throw new CommandAccessError("只能操作所属 SO 的老师");
     if (command.type === "teacher.save" && command.teacher.so !== targetSo)
       throw new CommandAccessError("只能保存所属 SO 的老师");
-    if (command.type === "lesson.resolve") {
+    if (command.type === "lesson.resolve" || command.type === "lesson.cancelBatch") {
       for (const id of command.ids) {
         const lesson = state.lessons.find((item) => item.id === id);
         if (
@@ -667,6 +776,7 @@ export function assertCommandAccess(
       command.type === "teacher.leave" ||
       command.type.startsWith("teacher.offboard") ||
       command.type.startsWith("teacher.account.") ||
+      command.type.startsWith("teacherSlotLock.") ||
       command.type === "action.confirm" ||
       command.type === "leave.request" ||
       command.type === "leave.review" ||
@@ -692,6 +802,7 @@ export function assertCommandAccess(
       command.type === "teacher.offboard.cancel" ||
       command.type === "teacher.account.create" ||
       command.type === "teacher.account.status" ||
+      command.type.startsWith("teacherSlotLock.") ||
       command.type === "leave.request" ||
       command.type === "leave.review" ||
       command.type === "leave.withdraw" ||
@@ -815,11 +926,19 @@ export function scopeState(
   const teacherId = identity.teacherId;
   const vis = resolveAccountVisibility(state, account, teacherId);
   const { studentIds, teacherIds } = vis;
-  const lessons = state.lessons.filter(
-    (lesson) =>
-      studentIds.has(lesson.studentId) &&
-      (!vis.restrictLessonsByTeacher || teacherIds.has(lesson.teacherId)),
-  );
+  const hideBookingRuleMeta =
+    Boolean(teacherId) || vis.isChannel || vis.isSoa;
+  const lessons = state.lessons
+    .filter(
+      (lesson) =>
+        studentIds.has(lesson.studentId) &&
+        (!vis.restrictLessonsByTeacher || teacherIds.has(lesson.teacherId)),
+    )
+    .map((lesson) =>
+      hideBookingRuleMeta && (lesson.bookingRuleMeta || lesson.slotLockMeta)
+        ? { ...lesson, bookingRuleMeta: undefined, slotLockMeta: undefined }
+        : lesson,
+    );
   const lessonIds = new Set(lessons.map((lesson) => lesson.id));
   const canSeePay = !teacherId && can("payroll.view") && can("field.pay_amount");
   const role = state.roles.find((item) => item.id === account.roleId);
@@ -888,6 +1007,30 @@ export function scopeState(
     return state.accounts;
   })();
   const todayBeijing = beijingDateString();
+  const teacherFirstLessonTimes =
+    !hideExternalTodos && identity.roleId !== "admin"
+      ? (() => {
+          const map: Record<string, string> = {};
+          for (const lesson of state.lessons) {
+            if (
+              lesson.status === "已取消" ||
+              lesson.date < todayBeijing ||
+              !teacherIds.has(lesson.teacherId)
+            ) {
+              continue;
+            }
+            const key = `${lesson.teacherId}|${lesson.date}`;
+            if (!map[key] || lesson.time < map[key]) {
+              map[key] = lesson.time;
+            }
+          }
+          return map;
+        })()
+      : undefined;
+  const activePayRules = {
+    ...defaultPayRules,
+    ...(state.payRuleChanges?.at(-1)?.values ?? {}),
+  };
   const visible: DemoState = {
     ...state,
     catalog,
@@ -916,14 +1059,21 @@ export function scopeState(
       }),
     teachers: visibleTeachers
       .map((teacher) => {
-        if (!teacher.offboarding) return teacher;
-        const notices = teacher.offboarding.studentNotices ?? [];
+        const baseTeacher = !canSeePay
+          ? {
+              ...teacher,
+              officeRate: undefined,
+              officeRateHistory: undefined,
+            }
+          : teacher;
+        if (!baseTeacher.offboarding) return baseTeacher;
+        const notices = baseTeacher.offboarding.studentNotices ?? [];
         const totalNoticeCount = notices.length;
         const notifiedNoticeCount = notices.filter((n) => n.notified).length;
         return {
-          ...teacher,
+          ...baseTeacher,
           offboarding: {
-            ...teacher.offboarding,
+            ...baseTeacher.offboarding,
             totalNoticeCount,
             notifiedNoticeCount,
             studentNotices: teacherId
@@ -987,15 +1137,18 @@ export function scopeState(
     credits: teacherId
       ? []
       : state.credits.filter((item) => studentIds.has(item.studentId)),
-    events: state.events.filter((item) =>
-      teacherId
+    events: state.events.filter((item) => {
+      if ((teacherId || vis.isSoa || vis.isChannel) && SLOT_LOCK_EVENT_TYPES.has(item.type)) {
+        return false;
+      }
+      return teacherId
         ? item.teacherId === teacherId
         : vis.isSoa
           ? Boolean(item.teacherId && teacherIds.has(item.teacherId))
           : item.studentId
             ? studentIds.has(item.studentId)
-            : can("audit.view"),
-    ),
+            : can("audit.view");
+    }),
     reports: state.reports.filter((item) => lessonIds.has(item.lessonId)),
     tasks: teacherId
       ? []
@@ -1102,7 +1255,28 @@ export function scopeState(
         studentIds.has(item.studentId) &&
         (!vis.restrictLessonsByTeacher || teacherIds.has(item.teacherId)),
     ),
+    teacherSlotLocks:
+      teacherId || vis.isChannel || vis.isSoa
+        ? []
+        : (state.teacherSlotLocks ?? []).filter((item) =>
+            teacherIds.has(item.teacherId),
+          ),
+    teacherSlotLockLogs:
+      teacherId ||
+      vis.isChannel ||
+      vis.isSoa ||
+      !(
+        can("teacher.view") ||
+        can("schedule.view") ||
+        can("schedule.teacher.view") ||
+        can(TEACHER_SLOT_LOCK_PERMISSION)
+      )
+        ? []
+        : (state.teacherSlotLockLogs ?? []).filter((item) =>
+            teacherIds.has(item.teacherId),
+          ),
     notificationAcks: hideExternalTodos ? undefined : state.notificationAcks,
+    teacherFirstLessonTimes,
     adminTodos: hideExternalTodos
       ? undefined
       : buildAdminTodos(state, {
@@ -1110,6 +1284,13 @@ export function scopeState(
           accountId: identity.accountId,
           can,
         }),
+    teacherLeavePenaltyPolicy: teacherId
+      ? {
+          teacherCancel24hFine: activePayRules.teacherCancel24hFine,
+          teacherCancel1To5dFine: activePayRules.teacherCancel1To5dFine,
+          attendanceAward: activePayRules.attendanceAward,
+        }
+      : undefined,
   };
   if (!canSeePay) {
     visible.credits = visible.credits.map(entry => ({ ...entry, renewalPayRuleVersion: undefined }));
@@ -1161,6 +1342,8 @@ export function scopeState(
       ...teacher,
       rate: 0,
       payRateHistory: undefined,
+      officeRate: undefined,
+      officeRateHistory: undefined,
     }));
     visible.actions = visible.actions.map((action) => ({
       ...action,

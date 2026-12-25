@@ -1,6 +1,11 @@
 import { operationsNow } from "./clock";
 import { canSubmitLessonReport, type DemoState, type Lesson, type Report, type ServiceTask } from "./model";
-import { isPreCancelOutcomeCode, resolveLessonOutcome } from "./lessonOutcome";
+import {
+  deriveAttendanceOutcomeCode,
+  isCompletedOutcomeCode,
+  isPreCancelOutcomeCode,
+  resolveLessonOutcome,
+} from "./lessonOutcome";
 export const cancellationAttendanceConflict = "课程已取消，但最终考勤显示师生均已到堂，请核实本节实际上课结果";
 
 /**
@@ -30,15 +35,12 @@ export function requiresPostClassPhoto(
   if (lesson.outcome) {
     if (
       isPreCancelOutcomeCode(lesson.outcome.code) ||
-      [
-        "in_teacher_absent",
-        "in_student_absent",
-        "in_teacher_material",
-        "in_teacher_network",
-        "post_cs_error_student_notified",
-        "post_cs_error_teacher_notified",
-      ].includes(lesson.outcome.code)
+      !isCompletedOutcomeCode(lesson.outcome.code)
     ) {
+      return false;
+    }
+  } else if (lesson.classInAttendanceReceived && !lesson.classInAttendanceIssue) {
+    if (!isCompletedOutcomeCode(deriveAttendanceOutcomeCode(lesson))) {
       return false;
     }
   }
@@ -284,7 +286,7 @@ export function studentCancellationLeadMinutes(lesson: Lesson): number | null {
   const isStudentLeave =
     kind === "学员请假" ||
     kind === "学员取消" ||
-    (responsibility === "学员" && !["换老师", "换时间", "停课"].includes(kind));
+    (responsibility === "学员" && !["换老师", "换时间", "停课", "退费", "结课"].includes(kind));
   if (!isStudentLeave) return null;
   const leadMinutes =
     (Date.parse(lesson.date + "T" + lesson.time + ":00+08:00") - Date.parse(at)) / 60000;
@@ -324,7 +326,10 @@ export function isTeacherStudentAbsent(
 export function isTeacherAbsent(lesson: Lesson): boolean {
   if (lesson.status === "已取消" || lesson.status === "未开始") return false;
   if (lesson.outcome) {
-    return lesson.outcome.code === "in_teacher_absent";
+    return (
+      lesson.outcome.code === "in_teacher_absent" ||
+      lesson.outcome.code === "in_both_absent"
+    );
   }
   return (
     lesson.attendance === "老师缺席" ||
@@ -363,7 +368,8 @@ export function studentAbsenceWaivedTag(lesson: Lesson): "已豁免" | undefined
   const resolved = resolveLessonOutcome(lesson);
   if (
     (resolved.code === "pre_student_cancel_lt_3h" ||
-      resolved.code === "in_student_absent") &&
+      resolved.code === "in_student_absent" ||
+      resolved.code === "in_both_absent") &&
     resolved.waived
   ) {
     return "已豁免";

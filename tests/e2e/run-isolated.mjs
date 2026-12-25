@@ -1,14 +1,27 @@
 import { spawn } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
+const apiPort = Number(process.env.CT_ISOLATED_API_PORT || "3192");
+const webPort = Number(process.env.CT_ISOLATED_PORT || "5177");
+const teacherPort = Number(process.env.CT_ISOLATED_TEACHER_PORT || "5178");
 const children = [];
 const start = (args) => {
-  const p = spawn("pnpm", args, { stdio: "inherit", detached: true, env: { ...process.env, CT_ISOLATED_BROWSER: "1" } });
+  const p = spawn("pnpm", args, {
+    stdio: "inherit",
+    detached: true,
+    env: {
+      ...process.env,
+      CT_ISOLATED_BROWSER: "1",
+      CT_ISOLATED_API_PORT: String(apiPort),
+      CT_ISOLATED_PORT: String(webPort),
+      CT_ISOLATED_TEACHER_PORT: String(teacherPort),
+    },
+  });
   children.push(p);
   return p;
 };
 try {
-  for (const port of [3192, 5177]) {
+  for (const port of [apiPort, webPort, teacherPort]) {
     let occupied = false;
     try {
       await fetch(`http://127.0.0.1:${port}/`);
@@ -36,12 +49,25 @@ try {
     "--host",
     "127.0.0.1",
   ]);
+  start([
+    "--filter",
+    "@crazytalk/teacher",
+    "exec",
+    "vite",
+    "--config",
+    "../../tests/e2e/isolated.teacher.vite.config.ts",
+    "--mode",
+    "business",
+    "--host",
+    "127.0.0.1",
+  ]);
   let ready = false;
   for (let i = 0; i < 100; i++) {
     try {
       if (
-        (await fetch("http://127.0.0.1:3192/api/health")).ok &&
-        (await fetch("http://127.0.0.1:5177/")).ok
+        (await fetch(`http://127.0.0.1:${apiPort}/api/health`)).ok &&
+        (await fetch(`http://127.0.0.1:${webPort}/`)).ok &&
+        (await fetch(`http://127.0.0.1:${teacherPort}/`)).ok
       ) {
         ready = true;
         break;

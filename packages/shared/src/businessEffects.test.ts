@@ -4,7 +4,7 @@ import { transition } from "./domain";
 import { applyBusinessEffects } from "./businessEffects";
 import { DEMO_TODAY, type Command } from "./model";
 
-it("账号退款清零共享余额并取消所有关联学员未来课，保留独立账号及历史", () => {
+it("账号退款前须先取消所有关联学员未开始课程，取消后清零共享余额并保留独立账号及历史", () => {
   const state = createSeed();
   const [a, b, other] = state.students;
   state.packageBalanceVersion = 2;
@@ -12,10 +12,23 @@ it("账号退款清零共享余额并取消所有关联学员未来课，保留�
     { id: "other", studentIds: [other.id], units: 72, balance: 60, date: DEMO_TODAY, kind: "新购", channel: other.channel, project: other.project }];
   for (const s of [a, b, other]) { s.status = "在读"; }
   const base = state.lessons[0];
-  state.lessons = [a, b, other].map((s, i) => ({ ...base, id: `future-${i}`, studentId: s.id, date: DEMO_TODAY, status: "未开始" }));
+  state.lessons = [a, b, other].map((s, i) => ({ ...base, id: `future-${i}`, studentId: s.id, date: DEMO_TODAY, status: "未开始", deducted: false, confirmedUnits: undefined }));
   state.lessons.push({ ...base, id: "history", studentId: a.id, date: "2020-01-01", status: "已取消" });
   const command: Command = { type: "student.lifecycle", studentId: a.id, status: "退费", reason: "账号退款", operator: "验收" };
-  const result = transition(state, command).data;
+  // V3：包含共享账号关联学员在内，只要有未开始课程即先拦截
+  expect(() => transition(state, command)).toThrow(/请先取消相关课程后再办理退费/);
+  let prepared = state;
+  for (const id of ["future-0", "future-1"]) {
+    prepared = transition(prepared, {
+      type: "lesson.cancel",
+      id,
+      responsibility: "学员",
+      kind: "退费",
+      outcomeCategory: "student_refund",
+      reason: "退费前取消未开始课程",
+    }).data;
+  }
+  const result = transition(prepared, command).data;
   applyBusinessEffects(result, command);
   for (const id of [a.id, b.id]) {
     expect(result.students.find(s => s.id === id)).toMatchObject({ balance: 0, status: "退费" });

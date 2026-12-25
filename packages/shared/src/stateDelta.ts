@@ -20,6 +20,8 @@ export const STATE_COLLECTION_KEYS = [
   "tasks",
   "classInAccounts",
   "slotLocks",
+  "teacherSlotLocks",
+  "teacherSlotLockLogs",
   "payTerms",
   "settlements",
   "teacherCheckIns",

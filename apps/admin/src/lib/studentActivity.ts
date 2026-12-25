@@ -22,6 +22,7 @@ export type StudentActivity = {
   visitMonth?: string;
   visitTags?: string[];
   visitStars?: number;
+  visitClassStatusStars?: number;
   screenshots?: FeedbackScreenshot[];
   target:
     | StudentRecordTarget
@@ -221,6 +222,9 @@ export function studentActivities(
         : {}),
       ...(visitTags.length ? { visitTags } : {}),
       ...(visit?.stars !== undefined ? { visitStars: visit.stars } : {}),
+      ...(visit?.classStatusStars !== undefined
+        ? { visitClassStatusStars: visit.classStatusStars }
+        : {}),
       ...(screenshots.length ? { screenshots } : {}),
       target:
         event.relatedType === "feedback" && event.relatedId

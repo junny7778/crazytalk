@@ -53,7 +53,11 @@ it("学员画像卡在年龄分组为空时兜底读取历史年龄分组，且�
  expect(fallbackCard.text).toContain("Age: Child(6-9 years)");
  expect(fallbackCard.text).toContain("Oral level: L1");
  expect(fallbackCard.text).toContain("short sentences");
- const legacyCard=studentProfileCard({...student,age:null,ageGroup:"",ageText:"/",level:"A2"},[]);
- expect(legacyCard.text).toContain("Oral level: Not provided");
- expect(legacyCard.text).toContain("to be completed by the coordinator");
+  const legacyCard=studentProfileCard({...student,age:null,ageGroup:"",ageText:"/",level:"A2"},[]);
+  expect(legacyCard.text).toContain("Oral level: Not provided");
+  expect(legacyCard.text).toContain("to be completed by the coordinator");
+  const ageGroupFirstCard=studentProfileCard({...student,age:7,ageGroup:"大童 (10-12岁+)",ageText:""},[]);
+  expect(ageGroupFirstCard.text).toContain("Age: Older child (10-12 years+)");
+  const legacyAgeOnlyCard=studentProfileCard({...student,age:7,ageGroup:"",ageText:""},[]);
+  expect(legacyAgeOnlyCard.text).toContain("Age: 7 years old");
 });

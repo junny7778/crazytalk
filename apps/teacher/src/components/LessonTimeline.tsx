@@ -7,6 +7,7 @@ import {
 } from "@crazytalk/shared";
 import { Avatar } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
+import { unstartedLessonStatusMeta } from "../utils";
 
 const pastelClasses = ["th5-lav", "th5-mint", "th5-sand"] as const;
 const waterIcons = [BookOpen, Lightbulb, Headphones] as const;
@@ -51,6 +52,9 @@ export function LessonTimeline({
     if (isTeacherAbsent(lesson)) {
       return <span className="th5-tag bad">{t("teacherAbsent")}</span>;
     }
+    if (lesson.outcome?.code === "in_teacher_early") {
+      return <span className="th5-tag bad">{t("earlyLeaveBadge")}</span>;
+    }
     if (lesson.outcome?.code === "in_teacher_network") {
       return <span className="th5-tag bad">{t("teacherNetworkBadge")}</span>;
     }
@@ -75,7 +79,8 @@ export function LessonTimeline({
     if (lesson.leaveFlag) {
       return <span className="th5-tag warn">{t("teacherLeaveBadge")}</span>;
     }
-    return <span className="th5-tag info">{t("upcoming")}</span>;
+    const meta = unstartedLessonStatusMeta(lesson);
+    return <span className={`th5-tag ${meta.cls}`.trim()}>{t(meta.key)}</span>;
   }
 
   function cardSurfaceClass(lesson: Lesson, index: number) {

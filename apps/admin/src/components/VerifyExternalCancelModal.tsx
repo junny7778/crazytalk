@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import {
+  LESSON_CANCEL_CATEGORY_META,
   LESSON_OUTCOME_META,
   cancellationCharge,
-  deriveCancelOutcomeCode,
+  deriveCancelOutcome,
   getStudentCancelEntitlement,
+  mapCancelKindToCategory,
   operationsNow,
   scheduleUnits,
   teacherName as resolveTeacherName,
@@ -17,10 +19,10 @@ import "./student-courses.css";
 
 function cancelKindsFor(responsibility: "学员" | "老师" | "平台"): string[] {
   if (responsibility === "学员") {
-    return ["学员请假", "换老师", "换时间", "停课"];
+    return ["学员请假", "换老师", "换时间", "停课", "退费"];
   }
   if (responsibility === "老师") {
-    return ["老师取消", "老师离职"];
+    return ["老师请假/取消", "老师离职", "老师课表调整"];
   }
   return ["误操作", "其他"];
 }
@@ -100,15 +102,19 @@ export function VerifyExternalCancelModal({
     ? (lesson.plannedUnits ?? scheduleUnits(lesson.duration) ?? 1)
     : 1;
 
-  const derivedOutcomeMeta = lesson
-    ? LESSON_OUTCOME_META[
-        deriveCancelOutcomeCode(lesson, {
-          responsibility,
-          kind: cancelKind,
-          at: cancelAtIso,
-        })
-      ]
+  const derivedOutcome = lesson
+    ? deriveCancelOutcome(lesson, {
+        responsibility,
+        kind: cancelKind,
+        at: cancelAtIso,
+      })
     : null;
+  const derivedOutcomeMeta = derivedOutcome
+    ? LESSON_OUTCOME_META[derivedOutcome.code]
+    : null;
+  const derivedCategoryLabel = derivedOutcome?.category
+    ? LESSON_CANCEL_CATEGORY_META[derivedOutcome.category].label
+    : undefined;
 
   const expectedCharge = lesson
     ? (cancellationCharge(
@@ -139,6 +145,11 @@ export function VerifyExternalCancelModal({
         id: lesson.id,
         responsibility,
         kind: cancelKind,
+        outcomeCategory: mapCancelKindToCategory(
+          cancelKind,
+          responsibility,
+          cancelLeadMinutes,
+        ),
         reason: reason.trim(),
         waived: effectiveWaiverMode !== "none",
         waiverMode: effectiveWaiverMode,
@@ -248,14 +259,16 @@ export function VerifyExternalCancelModal({
           </div>
 
           {derivedOutcomeMeta && (
-            <div className="inset">
-              <div className="row between wrap" style={{ marginBottom: 4 }}>
-                <strong>归类状态：{derivedOutcomeMeta.uiLabel}</strong>
-                <Badge tone={derivedOutcomeMeta.tone}>{derivedOutcomeMeta.primary}</Badge>
-              </div>
-              <small style={{ display: "block" }}>
-                老师端：{derivedOutcomeMeta.teacherRuleText}
-              </small>
+            <div className="row wrap" style={{ gap: 6 }}>
+              <Badge tone={derivedOutcomeMeta.tone}>
+                一级：{derivedOutcomeMeta.primary}
+              </Badge>
+              <Badge tone={derivedOutcomeMeta.tone}>
+                二级：{derivedOutcomeMeta.subLabel}
+              </Badge>
+              {derivedCategoryLabel && (
+                <Badge tone="neutral">业务分类：{derivedCategoryLabel}</Badge>
+              )}
             </div>
           )}
 

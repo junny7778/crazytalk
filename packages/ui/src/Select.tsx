@@ -24,6 +24,7 @@ export type SelectProps = Omit<
   placeholder?: string;
   size?: "compact" | "form";
   searchable?: boolean;
+  searchPlaceholder?: string;
   name?: string;
 } & (
   | { multiple?: false; value: string | number; onValueChange: (value: string) => void; maxSelected?: never; checkboxOptions?: never }
@@ -77,6 +78,7 @@ export function Select({
   placeholder = "请选择",
   size = "compact",
   searchable: searchOverride,
+  searchPlaceholder,
   className = "",
   disabled,
   name,
@@ -104,6 +106,8 @@ export function Select({
   const listId = useId();
   const searchId = useId();
   const searchable = searchOverride ?? options.length > 8;
+  const effectiveSearchPlaceholder =
+    searchPlaceholder ?? (english ? "Search options" : "搜索选项");
   const filtered = options.filter((o) =>
     o.label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
   );
@@ -279,8 +283,8 @@ export function Select({
                   setActive(undefined);
                 }}
                 onKeyDown={keys}
-                aria-label={english ? "Search options" : "搜索选项"}
-                placeholder={english ? "Search options" : "搜索选项"}
+                aria-label={effectiveSearchPlaceholder}
+                placeholder={effectiveSearchPlaceholder}
                 aria-controls={listId}
                 aria-activedescendant={activeId}
                 autoComplete="off"

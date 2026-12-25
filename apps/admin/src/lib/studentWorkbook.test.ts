@@ -42,10 +42,20 @@ it("花名册导入与导出统一等级为 L1/L2/L3，年龄优先读取 ageGro
     年龄: "少儿(6-9岁)",
     基础: "",
   });
-  expect(rosterValues({ ...baseStudent, age: null, ageGroup: "大童 (10-12岁+)", ageText: "少儿(6-9岁)", level: "L3(中级)能表达观点" }, seed)).toMatchObject({
+  expect(rosterValues({ ...baseStudent, age: 7, ageGroup: "大童 (10-12岁+)", ageText: "少儿(6-9岁)", level: "L3(中级)能表达观点" }, seed)).toMatchObject({
     年龄: "大童 (10-12岁+)",
     基础: "L3",
   });
+  expect(rosterValues({ ...baseStudent, age: 8, ageGroup: "", ageText: "" }, seed)).toMatchObject({
+    年龄: 8,
+  });
+  const ageGroupSheet = new Workbook().addWorksheet("学生年龄段");
+  ageGroupSheet.addRow([]);
+  ageGroupSheet.addRow(rosterHeaders);
+  ageGroupSheet.addRow(
+    rosterHeaders.map((h) => (h === "学生" ? "赵六" : h === "年龄" ? "少儿(6-9岁)" : "")),
+  );
+  expect(parseCustomerRoster(ageGroupSheet, seed)!.rows[0].ageGroup).toBe("少儿(6-9岁)");
 });
 
 it("新建使用中文名，单填英文名会被拒绝", () => {

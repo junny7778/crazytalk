@@ -27,6 +27,7 @@ const labels: Record<string, string> = {
   "student.bindClassIn": "更换账号",
   "lesson.reschedule": "改期",
   "lesson.cancel": "取消课程",
+  "lesson.cancelBatch": "批量取消课程",
   "student.details.update": "教务交接",
   "student.profile": "教务交接",
   "student.edit": "教务交接",

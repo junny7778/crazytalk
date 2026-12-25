@@ -15,6 +15,7 @@ import {
   isTeacherAbsent,
   isTeacherStudentAbsent,
   normalizeStudentLevel,
+  operationsNow,
   requiresPostClassPhoto,
 } from "@crazytalk/shared";
 import { Avatar, useToast } from "@crazytalk/ui";
@@ -22,6 +23,7 @@ import { useTeacherPortal } from "../context/TeacherContext";
 import { SheetDetailShell } from "../layouts/H5Layouts";
 import { ImageLightbox } from "../components/ImageLightbox";
 import { PhotoUploader } from "../components/PhotoUploader";
+import { lessonTimePhase, unstartedLessonStatusMeta } from "../utils";
 
 export function LessonDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -46,11 +48,26 @@ export function LessonDetailPage() {
   const [draftPhoto, setDraftPhoto] = useState<string>(report?.screenshot ?? "");
   const [replacing, setReplacing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [nowTick, setNowTick] = useState(0);
 
   useEffect(() => {
     setDraftPhoto(report?.screenshot ?? "");
     setReplacing(false);
   }, [lesson?.id, report?.screenshot]);
+
+  useEffect(() => {
+    if (!lesson || lesson.status !== "未开始") return;
+    const nowMs = operationsNow();
+    const startMs = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`);
+    const endMs = startMs + lesson.duration * 60_000;
+    const nextBoundary =
+      nowMs < startMs ? startMs : nowMs < endMs ? endMs : null;
+    if (nextBoundary === null) return;
+    const delay = nextBoundary - nowMs;
+    if (!Number.isFinite(delay) || delay <= 0 || delay > 86_400_000) return;
+    const timer = window.setTimeout(() => setNowTick((n) => n + 1), delay + 500);
+    return () => window.clearTimeout(timer);
+  }, [lesson?.id, lesson?.status, lesson?.date, lesson?.time, lesson?.duration, nowTick]);
 
   if (!lesson) {
     return (
@@ -68,10 +85,12 @@ export function LessonDetailPage() {
   const teacherAbsent = isTeacherAbsent(lesson);
   const needPhoto = requiresPostClassPhoto(lesson, studentCancelMinutes);
   const nonTaughtAnomaly =
+    lesson.outcome?.code === "in_teacher_early" ||
     lesson.outcome?.code === "in_teacher_network" ||
     lesson.outcome?.code === "in_teacher_material" ||
-    lesson.outcome?.code === "post_cs_error_student_notified" ||
-    lesson.outcome?.code === "post_cs_error_teacher_notified";
+    lesson.outcome?.code === "in_both_absent" ||
+    lesson.outcome?.code === "post_error_student_notified" ||
+    lesson.outcome?.code === "post_error_teacher_notified";
   const canEdit =
     canEditReportInPayPeriod(data, lesson) &&
     !studentAbsent &&
@@ -80,17 +99,23 @@ export function LessonDetailPage() {
     lesson.status !== "已取消";
   const periodLocked = !canEditReportInPayPeriod(data, lesson);
 
+  const nowMs = operationsNow();
+  const timePhase = lessonTimePhase(lesson, nowMs);
+  const unstartedStatus = unstartedLessonStatusMeta(lesson, nowMs);
+
   const statusTagInfo: { label: string; cls: string } = studentAbsent
     ? { label: t("studentAbsent"), cls: "warn" }
     : lesson.status === "已取消"
       ? { label: t("cancelled"), cls: "" }
       : teacherAbsent
         ? { label: t("teacherAbsent"), cls: "bad" }
-        : lesson.outcome?.code === "in_teacher_network"
-          ? { label: t("teacherNetworkBadge"), cls: "bad" }
-          : lesson.outcome?.code === "in_teacher_material"
-            ? { label: t("teacherMaterialBadge"), cls: "warn" }
-            : needPhoto
+        : lesson.outcome?.code === "in_teacher_early"
+          ? { label: t("earlyLeaveBadge"), cls: "bad" }
+          : lesson.outcome?.code === "in_teacher_network"
+            ? { label: t("teacherNetworkBadge"), cls: "bad" }
+            : lesson.outcome?.code === "in_teacher_material"
+              ? { label: t("teacherMaterialBadge"), cls: "warn" }
+              : needPhoto
           ? report?.screenshot
             ? { label: t("completed"), cls: "good" }
             : { label: t("needsPhoto"), cls: "warn" }
@@ -100,7 +125,7 @@ export function LessonDetailPage() {
               ? { label: t("pendingBadge"), cls: "warn" }
               : lesson.leaveFlag
                 ? { label: t("teacherLeaveBadge"), cls: "warn" }
-                : { label: t("upcoming"), cls: "info" };
+                : { label: t(unstartedStatus.key), cls: unstartedStatus.cls };
 
   const endTime = lessonEndClock(lesson.time, lesson.duration);
   const dateLabel =
@@ -215,16 +240,30 @@ export function LessonDetailPage() {
       </>
     );
   } else {
-    const isUpcoming = lesson.status === "未开始";
+    const isUnstartedStatus =
+      lesson.status === "未开始" &&
+      !studentAbsent &&
+      !teacherAbsent &&
+      !nonTaughtAnomaly;
+    const emptyTitle = !isUnstartedStatus
+      ? t("photoExemptTitle")
+      : timePhase === "in_progress"
+        ? t("photoInProgressTitle")
+        : timePhase === "ended"
+          ? t("photoEndedWaitingTitle")
+          : t("photoNotStartedTitle");
+    const emptyDesc = !isUnstartedStatus
+      ? t("photoExemptDesc")
+      : timePhase === "in_progress"
+        ? t("photoInProgressDesc")
+        : timePhase === "ended"
+          ? t("photoEndedWaitingDesc")
+          : t("photoNotStartedDesc");
     photoBlock = (
       <div className="th5-empty">
         <ImageIcon size={28} />
-        <h3>
-          {isUpcoming ? t("photoNotStartedTitle") : t("photoExemptTitle")}
-        </h3>
-        <p className="th5-sub">
-          {isUpcoming ? t("photoNotStartedDesc") : t("photoExemptDesc")}
-        </p>
+        <h3>{emptyTitle}</h3>
+        <p className="th5-sub">{emptyDesc}</p>
       </div>
     );
   }

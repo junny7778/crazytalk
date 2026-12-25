@@ -111,6 +111,7 @@ export type VisitLikeEvent = {
   visit?: {
     stage?: string;
     stars?: number;
+    classStatusStars?: number;
     month?: string;
     tags?: string[];
   };
@@ -161,6 +162,9 @@ export function applyVisitEventToSummary(
   const tags = visitEventTags(event);
   const candidate: StudentVisitSummaryEntry = {
     stars: event.visit.stars,
+    ...(event.visit.classStatusStars !== undefined
+      ? { classStatusStars: event.visit.classStatusStars }
+      : {}),
     ...(tags.length ? { tags } : {}),
     date: event.date,
     eventId: event.id,
@@ -227,6 +231,7 @@ function visitSummariesEqual(
     const vb = b[k];
     if (
       va.stars !== vb.stars ||
+      va.classStatusStars !== vb.classStatusStars ||
       !visitTagsEqual(va.tags, vb.tags) ||
       va.date !== vb.date ||
       va.eventId !== vb.eventId ||
@@ -269,6 +274,7 @@ export type ResolvedStudentVisit =
   | {
       kind: "system";
       stars: number;
+      classStatusStars?: number;
       tags: VisitTag[];
       date: string;
       eventId: string;
@@ -312,6 +318,9 @@ export function resolveStudentCycleVisit(
     return {
       kind: "system",
       stars: sys.stars,
+      ...(sys.classStatusStars !== undefined
+        ? { classStatusStars: sys.classStatusStars }
+        : {}),
       tags: normalizeVisitTags(sys.tags),
       date: sys.date,
       eventId: sys.eventId,

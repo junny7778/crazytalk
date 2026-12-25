@@ -1,5 +1,6 @@
 import {
   CalendarClock,
+  CalendarOff,
   ChevronRight,
   Fingerprint,
   GraduationCap,
@@ -12,8 +13,12 @@ import { useTeacherPortal } from "../context/TeacherContext";
 import { TabShell } from "../layouts/H5Layouts";
 
 export function MePage() {
-  const { teacher, trainingCourses, trainingAttempts, go, t } =
+  const { data, teacher, trainingCourses, trainingAttempts, go, t } =
     useTeacherPortal();
+
+  const pendingLeaveCount = data.leaves.filter(
+    (lv) => lv.teacherId === teacher?.id && lv.status === "待审批",
+  ).length;
 
   const requiredCourses = trainingCourses.filter((c) => c.required);
   const requiredPassed = requiredCourses.filter((c) =>
@@ -88,6 +93,26 @@ export function MePage() {
           {trainingPendingCount > 0 ? (
             <span className="th5-tag warn">{trainingPendingCount}</span>
           ) : null}
+        </button>
+
+        <button
+          type="button"
+          className="th5-pastel-sky th5-tile-wide"
+          onClick={() => go("/me/attendance?tab=leave")}
+        >
+          <span className="th5-tileicon" aria-hidden="true">
+            <CalendarOff size={22} />
+          </span>
+          <strong className="th5-tile-wide-title">
+            {t("meLeaveShortcutTitle")}
+          </strong>
+          {pendingLeaveCount > 0 ? (
+            <span className="th5-tag warn">
+              {pendingLeaveCount}
+              {t("meLeavePendingSuffix")}
+            </span>
+          ) : null}
+          <ChevronRight size={16} className="th5-tile-wide-arrow" />
         </button>
       </section>
 

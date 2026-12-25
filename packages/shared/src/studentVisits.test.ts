@@ -29,23 +29,34 @@ describe("月度回访与标签汇总筛选", () => {
     const s2 = base.students[1];
     const snapshotBefore = structuredClone(s2);
 
-    // 1. 2026-10 勾选「首周」3 星
+    // 1. 2026-10 勾选「首周」综合 3 星、上课状态 5 星（上课状态为 5 星但不触发截图必填）
     const r1 = transition(base, {
       type: "service.add",
       studentId: s2.id,
       month: "2026-10",
       tags: ["首周"],
       stars: 3,
+      classStatusStars: 5,
       content: "首周沟通正常",
       operator: "Rita",
     }).data;
 
     expect(base.students[1]).toEqual(snapshotBefore);
+    expect(r1.events[0].visit).toMatchObject({
+      stars: 3,
+      classStatusStars: 5,
+    });
     expect(r1.students[1].visitSummary?.["month:2026-10"]).toMatchObject({
       stars: 3,
+      classStatusStars: 5,
       tags: ["首周"],
       count: 1,
       operator: "Rita",
+    });
+    expect(resolveStudentCycleVisit(r1.students[1], "month:2026-10")).toMatchObject({
+      kind: "system",
+      stars: 3,
+      classStatusStars: 5,
     });
 
     // 2. 同月再次回访并多选标签（续费跟进、首月 -> 按标准顺序保序为 首月、续费跟进）

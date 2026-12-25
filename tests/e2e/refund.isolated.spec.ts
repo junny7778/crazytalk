@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { emptyStudentProfile } from "../../packages/shared/src/model";
 test.skip(process.env.CT_ISOLATED_BROWSER !== "1", "Use node tests/e2e/run-isolated.mjs for isolated fixtures");
-const origin = "http://127.0.0.1:5177";
+const origin = `http://127.0.0.1:${process.env.CT_ISOLATED_PORT || "5177"}`;
 test("隔离业务共享退款确认与持久化", async ({ page, request }) => {
   const credentials = JSON.parse(
     readFileSync("/tmp/ct-browser-isolated.json", "utf8"),
@@ -39,6 +39,14 @@ test("隔离业务共享退款确认与持久化", async ({ page, request }) => 
     },
   });
   const b = data.students[0].id;
+  for (const id of [a, b]) {
+    await send({
+      type: "student.bindClassIn",
+      id,
+      phone: "13900009988",
+      uid: "998801",
+    });
+  }
   const order = randomUUID();
   await send({
     type: "order.buy",
@@ -56,34 +64,23 @@ test("隔离业务共享退款确认与持久化", async ({ page, request }) => 
   await page.getByLabel("密码", { exact: true }).fill(credentials.password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.getByRole("link", { name: "排课管理", exact: true }).click();
-  await page.getByRole("button", { name: "安排课程", exact: true }).click();
-  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "按学员排课" })).toBeVisible();
   await page.goto(origin + "/students/" + a + "?tab=courses");
   await expect(
     page.getByRole("heading", { name: "退款甲", exact: true }),
   ).toBeVisible();
   await page.getByRole("tab", { name: "概述信息", exact: true }).click();
-  await page.getByRole("button", { name: "关联账号", exact: true }).click();
+  await page.getByRole("button", { name: "编辑关联", exact: true }).click();
   const binding = page.getByRole("dialog");
-  await binding.getByLabel("ClassIn 账号", { exact: true }).fill("13900000000");
-  await binding
-    .getByLabel("新账号初始密码", { exact: true })
-    .fill("Testing123!");
-  await expect(
-    binding.getByRole("button", { name: "注册/获取 UID", exact: true }),
-  ).toBeDisabled();
-  await binding.getByRole("checkbox").check();
-  await expect(
-    binding.getByRole("button", { name: "注册/获取 UID", exact: true }),
-  ).toBeEnabled();
-  await binding.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(binding.getByLabel("ClassIn 账号", { exact: true })).toBeVisible();
+  await binding.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("tab", { name: "课时与续费", exact: true }).click();
   await expect(
     page.getByRole("row").filter({ hasText: "共享课时" }),
   ).toContainText("退款乙");
   await page.locator("summary").filter({ hasText: "更多操作" }).click();
   await page
-    .getByRole("button", { name: "退款后停用服务", exact: true })
+    .getByRole("button", { name: "退费后停用服务", exact: true })
     .click();
   const dialog = page.getByRole("dialog");
   await expect(dialog).toContainText("账号共享课时清零");

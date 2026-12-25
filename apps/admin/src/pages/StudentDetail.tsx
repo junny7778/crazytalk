@@ -3,7 +3,7 @@ import StudentClasses from "../components/StudentClasses";
 import ProfileCard from "../components/ProfileCard";
 import { studentProfileCard, type ProfileCardContent } from "../../../../packages/shared/src/profileCards";
 import {rosterValues} from "../lib/customerRoster";
-import { matchingSurveyOptions, studentOrganization } from "@crazytalk/shared";
+import { studentOrganization } from "@crazytalk/shared";
 import {SurveyLink} from "../components/StudentSurvey";
 import StudentClassIn from "../components/StudentClassIn";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -186,7 +186,10 @@ export default function StudentDetail() {
   const risk = getStudentRiskSummary(data, student.id);
   const currentTeacher = summary.teacher.name || "暂未安排老师";
   const canManageService =
-    can("student.reschedule") &&
+    can("student.lifecycle") &&
+    ["待排课", "在读", "停课"].includes(student.status);
+  const canRefundService =
+    can("student.refund") &&
     ["待排课", "在读", "停课"].includes(student.status);
   const stopped = ["停课", "结课", "退费"].includes(student.status);
   const statusRecord = events
@@ -204,10 +207,6 @@ export default function StudentDetail() {
     switch (key) {
       case "name":
         return student.chineseName;
-      case "age":
-        return student.age != null
-          ? `${student.age} 岁`
-          : matchingSurveyOptions.ageGroup.some((option) => option === student.ageText) ? null : student.ageText;
       case "teacherName":
         return currentTeacher;
       case "material":
@@ -279,14 +278,10 @@ export default function StudentDetail() {
       <Panel key={group.title} title={group.title}>
         <Details
           entries={group.fields
-            .concat(
-              group.title === "学生基本信息" && can("field.student_phone")
-                ? [{ key: "email", label: "邮箱" }]
-                : [],
-            )
             .filter(
               (field) =>
                 field.key !== "sourceSequence" &&
+                field.key !== "age" &&
                 (field.key !== "legacyComplaints" ||
                   can("feedback.view")),
             )
@@ -368,7 +363,7 @@ export default function StudentDetail() {
           </p>
         </div>
         <div className="student-header-actions">
-          {(canManageService || can("student.edit") || can("student.view")) && (
+          {(canManageService || canRefundService || can("student.edit") || can("student.view")) && (
             <details className="student-more" ref={moreRef}>
               <summary>
                 更多操作 <ChevronDown size={14} aria-hidden="true" />
@@ -414,19 +409,19 @@ export default function StudentDetail() {
                     >
                       办理结课
                     </Button>
-                    {can("student.refund") && (
-                      <div className="student-more-danger">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="student-refund-action"
-                          onClick={() => openAction("退费")}
-                        >
-                          退费后停用服务
-                        </Button>
-                      </div>
-                    )}
                   </>
+                )}
+                {canRefundService && (
+                  <div className="student-more-danger">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="student-refund-action"
+                      onClick={() => openAction("退费")}
+                    >
+                      退费后停用服务
+                    </Button>
+                  </div>
                 )}
               </div>
             </details>
@@ -482,7 +477,7 @@ export default function StudentDetail() {
               <small>
                 历史课程、反馈和课时记录仍可查看。重新上课请先办理复课。
               </small>
-              {can("student.reschedule") && (
+              {can("student.lifecycle") && (
                 <Button variant="primary" onClick={() => openAction("在读")}>
                   办理复课
                 </Button>
@@ -565,7 +560,6 @@ export default function StudentDetail() {
         <>
           <StudentCourses
             student={student}
-            onReschedule={(selectedId) => openAction("reschedule", selectedId)}
             onOpenLesson={openLesson}
             onSchedule={() =>
               navigate(`/schedule?student=${encodeURIComponent(student.id)}`)
@@ -668,7 +662,6 @@ export default function StudentDetail() {
         <StudentLessonDrawer
           lessonId={lessonId}
           onClose={() => setLessonId(null)}
-          onReschedule={(selectedId) => openAction("reschedule", selectedId)}
         />
       )}
       {feedbackId && (

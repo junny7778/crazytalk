@@ -139,12 +139,21 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
     await testAct(async () => {
       fireEvent.click(within(tagGroup).getByRole("checkbox", { name: "首周" }));
     });
+    const overallSelect = within(dialog).getByRole("combobox", { name: /综合评价/ });
     await testAct(async () => {
-      fireEvent.click(within(dialog).getByRole("combobox", { name: /星级评价/ }));
+      fireEvent.click(overallSelect);
     });
     const listbox = await screen.findByRole("listbox");
     await testAct(async () => {
       fireEvent.click(within(listbox).getByRole("option", { name: "4 星" }));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(overallSelect));
+    await testAct(async () => {
+      fireEvent.click(within(dialog).getByRole("combobox", { name: /上课状态/ }));
+    });
+    const statusListbox = await screen.findByRole("listbox");
+    await testAct(async () => {
+      fireEvent.click(within(statusListbox).getByRole("option", { name: "5 星" }));
     });
     await testAct(async () => {
       fireEvent.change(within(dialog).getByRole("textbox", { name: /回访内容/ }), {
@@ -160,11 +169,14 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
     );
     expect(s2SepVisitBtn.getAttribute("title")).toBeNull();
 
-    // 悬停系统回访单元格，弹出包含月份标题、星级、标签、日期和提示的 Tooltip
+    // 悬停系统回访单元格，弹出包含月份标题、综合评价、上课状态、标签、日期和提示的 Tooltip
     fireEvent.mouseEnter(s2SepVisitBtn);
     const visitTooltip = await screen.findByRole("tooltip");
     expect(visitTooltip.textContent).toContain("9月回访");
+    expect(visitTooltip.textContent).toContain("综合评价");
     expect(visitTooltip.textContent).toContain("4星");
+    expect(visitTooltip.textContent).toContain("上课状态");
+    expect(visitTooltip.textContent).toContain("5星");
     expect(visitTooltip.textContent).toContain("首周");
     expect(visitTooltip.textContent).toContain("2026-");
     expect(visitTooltip.textContent).toContain("点击查看回访详情");
@@ -362,7 +374,8 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
       "登记日期",
       "回访月份",
       "回访标签",
-      "星级",
+      "综合评价",
+      "上课状态",
       "回访内容",
       "经办人",
       "截图数",
@@ -370,6 +383,7 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
     const sepDetail = extras[0].rows.find((r) => r[5] === "2026-09")!;
     expect(sepDetail[6]).toBe("首周");
     expect(sepDetail[7]).toBe("1星");
+    expect(sepDetail[8]).toBe("");
 
     const book = new Workbook();
     const ws = book.addWorksheet(name);
@@ -399,7 +413,7 @@ describe("学员列表月度回访展示、回访标签与双 Sheet 导出", () 
     const tagGroup = within(dialog).getByRole("group", { name: "回访标签" });
     await testAct(async () => {
       fireEvent.click(within(tagGroup).getByRole("checkbox", { name: "每月" }));
-      fireEvent.click(within(dialog).getByRole("combobox", { name: /星级评价/ }));
+      fireEvent.click(within(dialog).getByRole("combobox", { name: /综合评价/ }));
     });
     const listbox = await screen.findByRole("listbox");
     await testAct(async () => {

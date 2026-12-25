@@ -8,6 +8,7 @@ import {
   formatFeedbackDateShort,
   formatFeedbackDeadlineShort,
   requiresPostClassPhoto,
+  studentSurveyDetails,
   type Student,
 } from "@crazytalk/shared";
 import { Avatar } from "@crazytalk/ui";
@@ -144,10 +145,23 @@ export function StudentDetailPage() {
         ? t("genderFemale")
         : cleanField(student.gender);
 
+  const ageGroupText = studentSurveyDetails(student).ageGroup;
+  const ageLabel = ageGroupText
+    ? language === "en"
+      ? ageGroupText
+          .replace(/幼儿/g, "Young child")
+          .replace(/少儿/g, "Child")
+          .replace(/大童/g, "Older child")
+          .replace(/岁/g, " yrs")
+      : ageGroupText
+    : student.age
+      ? `${student.age}${t("ageUnit")}`
+      : "";
+
   const idLine = [
     student.id,
     genderLabel,
-    student.age ? `${student.age}${t("ageUnit")}` : "",
+    ageLabel,
   ]
     .filter(Boolean)
     .join(" · ");

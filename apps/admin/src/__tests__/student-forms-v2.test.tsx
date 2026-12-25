@@ -114,17 +114,19 @@ describe("学生原表表单与客户操作", () => {
       "学习目标",
       "学员状态",
       "课包有效期",
+      "邮箱",
+      "年龄",
     ])
       expect(screen.queryByLabelText(label, { exact: true })).toBeNull();
     expect(screen.getByLabelText("项目")).toBeTruthy();
     const fields = {
       学生中文名: "表单数字化验收",
-      年龄: "/",
       喜欢的老师类型: "耐心",
       教材: "Power Up 1",
     };
     for (const [label, value] of Object.entries(fields))
       await change(label, value);
+    await choose("年龄段", "少儿(6-9岁)");
     expect(screen.queryByLabelText("关联老师")).toBeNull();
     const teachers = demoRepository.read().teachers;
     const active = teachers.find((teacher) => teacher.status === "在职" && teacher.team === "B队");
@@ -198,7 +200,7 @@ describe("学生原表表单与客户操作", () => {
       totalUnits: 0,
       phone: "",
       age: null,
-      ageText: "/",
+      ageGroup: "少儿(6-9岁)",
       orderStatus: "正常",
       teacherId: active.id,
       teacherName: active.name,
@@ -296,8 +298,21 @@ describe("学生原表表单与客户操作", () => {
     });
     expect(demoRepository.read().students[0].balance).toBe(before);
   });
-  it("退款停用明确模拟，确认后保留余额并记录各项停用结果", async () => {
-    const before = structuredClone(demoRepository.read().students[0]);
+  it("退款停用明确模拟，先取消未开始课程后确认并保留余额与停用结果", async () => {
+    const state = demoRepository.read();
+    const before = structuredClone(state.students[0]);
+    for (const l of state.lessons.filter(
+      (item) => item.studentId === before.id && item.status === "未开始",
+    )) {
+      demoRepository.execute({
+        type: "lesson.cancel",
+        id: l.id,
+        responsibility: "学员",
+        kind: "退费",
+        outcomeCategory: "student_refund",
+        reason: "退费前取消未开始课程",
+      });
+    }
     mount(<Action action="退费" />);
     expect(screen.getByText(/不执行资金退款/)).toBeTruthy();
     await change("备注 / 原因", "家长已确认停止服务");
@@ -465,7 +480,20 @@ describe("学生原表表单与客户操作", () => {
     );
   });
   it("结课学生补记补偿明确保持服务状态，不隐式复课", async () => {
-    const student = demoRepository.read().students[0];
+    const state = demoRepository.read();
+    const student = state.students[0];
+    for (const l of state.lessons.filter(
+      (item) => item.studentId === student.id && item.status === "未开始",
+    )) {
+      demoRepository.execute({
+        type: "lesson.cancel",
+        id: l.id,
+        responsibility: "学员",
+        kind: "停课",
+        outcomeCategory: "student_stop",
+        reason: "结课前取消未开始课程",
+      });
+    }
     demoRepository.execute({
       type: "student.lifecycle",
       studentId: student.id,

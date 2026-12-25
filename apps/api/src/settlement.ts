@@ -134,6 +134,7 @@ export function computeSettlementTransition(
     const relatedId = `missing-photo:${lesson.id}`;
     if (after.teacherMessages?.some((m) => m.relatedId === relatedId)) continue;
     const studentName = after.students.find((s) => s.id === lesson.studentId)?.name || "";
+    const clockRange = `${lesson.time}-${endTime(lesson.time, lesson.duration)}`;
     after = {
       ...after,
       teacherMessages: [
@@ -141,8 +142,11 @@ export function computeSettlementTransition(
           id: `msg:${relatedId}`,
           teacherId: lesson.teacherId,
           category: "academic",
-          title: "课后传图提醒 / Post-Class Photo Reminder",
-          body: `${lesson.date} ${lesson.time}-${endTime(lesson.time, lesson.duration)} ${studentName} 尚未上传教材进度图片，请尽快补传。`,
+          topic: "attendance",
+          title: "课后传图提醒",
+          titleEn: "Post-Class Photo Reminder",
+          body: `${lesson.date} ${clockRange} ${studentName} 尚未上传教材进度图片，请尽快补传。`,
+          bodyEn: `Textbook progress photo is still missing for ${studentName ? `${studentName}'s lesson` : "the lesson"} on ${lesson.date} ${clockRange}. Please upload it as soon as possible.`,
           createdAt: new Date(now).toISOString(),
           targetPath: `/lessons/${lesson.id}/close`,
           relatedId,

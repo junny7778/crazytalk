@@ -1,10 +1,12 @@
 import type { Cell, Worksheet } from "exceljs";
 import {
   emptyStudentProfile,
+  matchingSurveyOptions,
   normalizeStudentLevel,
   splitRosterName,
   serviceStatusForOrder,
   studentOrganization,
+  studentSurveyDetails,
   collectExportExtraVisitMonths,
   currentVisitMonth,
   formatVisitExportHeader,
@@ -187,6 +189,7 @@ export function parseCustomerRoster(sheet: Worksheet, data: DemoState) {
       firstLessonDate: get("开始上课时间"),
       frequencyText: get("每周固定课节数"),
       gender: get("性别"),
+      ageGroup: matchingSurveyOptions.ageGroup.find((option) => option === age) ?? "",
       ageText: age,
       age: /^\d{1,2}岁?$/.test(age) ? parseInt(age) : null,
       level,
@@ -261,7 +264,7 @@ export function rosterValues(
         : ""),
     起始教材: s.material,
     性别: s.gender,
-    年龄: s.age ?? (s.ageGroup || s.ageText),
+    年龄: studentSurveyDetails(s).ageGroup || (s.age != null ? s.age : s.ageText),
     基础: normalizeStudentLevel(s.level),
     性格: s.personality,
     孩子兴趣爱好: s.interests ?? "",
@@ -293,6 +296,7 @@ export type StudentVisitExportDetail = {
   month: string;
   tags: string[];
   stars: number | null;
+  classStatusStars?: number | null;
   content: string;
   operator: string;
   screenshotCount: number;
@@ -359,7 +363,8 @@ export function buildStudentVisitExportSheets(
     "登记日期",
     "回访月份",
     "回访标签",
-    "星级",
+    "综合评价",
+    "上课状态",
     "回访内容",
     "经办人",
     "截图数",
@@ -380,6 +385,7 @@ export function buildStudentVisitExportSheets(
       resolvedMonth,
       item.tags.join("、"),
       item.stars ? `${item.stars}星` : "",
+      item.classStatusStars ? `${item.classStatusStars}星` : "",
       item.content,
       item.operator || "",
       item.screenshotCount,

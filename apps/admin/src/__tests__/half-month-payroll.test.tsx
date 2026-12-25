@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   cleanup,
   fireEvent,
@@ -24,7 +24,20 @@ vi.mock("@crazytalk/shared/react", async (original) => ({
   ...(await original<typeof import("@crazytalk/shared/react")>()),
   useDemo: context.useDemo,
 }));
-afterEach(cleanup);
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 function PayrollRoutes() {
   return (
@@ -418,14 +431,24 @@ it("edits all payroll rules together and opens teacher and SO rates only on dema
   fireEvent.click(screen.getByRole("tab", { name: "薪资规则" }));
   expect(screen.queryByLabelText("结算周期")).toBeNull();
   for (const [name, count] of [
-    ["底薪与缺席", 2], ["全勤与奖励", 4], ["迟到与取消扣款", 6], ["差评扣款", 1],
+    ["底薪与缺席", 2], ["全勤与奖励", 4], ["迟到、早退与取消扣款", 9], ["差评扣款", 1],
   ] as const) {
     const section = within(screen.getByRole("region", { name }));
     expect(section.getByRole("heading", { name })).toBeTruthy();
+    expect(section.getByLabelText(`${name}规则说明`)).toBeTruthy();
     expect(section.getAllByRole("spinbutton")).toHaveLength(count);
   }
+  expect(screen.getByLabelText("老师迟到每分钟扣款（₱）")).toBeTruthy();
+  expect(screen.getByLabelText("老师早退每分钟扣款（₱）")).toBeTruthy();
+  fireEvent.mouseEnter(screen.getByLabelText("底薪与缺席规则说明"));
+  await waitFor(() => {
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip.textContent).toContain("学员缺席 / 操作失误（学员已通知）");
+    expect(tooltip.textContent).toContain("老师缺席 / 师生双缺席");
+  });
+  fireEvent.mouseLeave(screen.getByLabelText("底薪与缺席规则说明"));
   const fields = screen.getAllByRole("spinbutton") as HTMLInputElement[];
-  expect(fields).toHaveLength(13);
+  expect(fields).toHaveLength(16);
   expect(fields.every((input) => input.readOnly)).toBe(true);
   const amount = screen.getByLabelText("复购奖金（₱）") as HTMLInputElement;
   fireEvent.click(screen.getByRole("button", { name: "编辑" }));
@@ -444,23 +467,113 @@ it("edits all payroll rules together and opens teacher and SO rates only on dema
   });
   await waitFor(() => expect(amount.readOnly).toBe(true));
   fireEvent.click(screen.getByRole("tab", { name: "课时单价" }));
+  expect(screen.queryByRole("tab", { name: "SO 单价" })).toBeNull();
   expect(screen.queryByRole("spinbutton")).toBeNull();
-  for (const [tab, key] of [
-    ["老师单价", "halfPay.teacherRate"],
-    ["SO 单价", "halfPay.officeRate"],
-  ]) {
-    fireEvent.click(screen.getByRole("tab", { name: tab }));
-    fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[0]);
-    const modal = screen.getByRole("dialog");
-    fireEvent.change(within(modal).getByRole("spinbutton"), {
-      target: { value: "85" },
-    });
-    fireEvent.click(within(modal).getByRole("button", { name: "保存" }));
-    expect(act).toHaveBeenCalledWith(
-      expect.objectContaining({ type: key, rate: 85 }),
-    );
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  }
+  expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
+    "老师",
+    "计薪方式",
+    "所属 SO",
+    "老师单价（₱）",
+    "SO 单价（₱）",
+    "总单价（₱）",
+    "操作",
+  ]);
+  fireEvent.click(screen.getAllByRole("button", { name: "编辑" })[0]);
+  const modal = screen.getByRole("dialog");
+  fireEvent.change(within(modal).getByLabelText("老师单价（₱ / 课时）"), {
+    target: { value: "215" },
+  });
+  fireEvent.change(within(modal).getByLabelText("SO 单价（₱ / 课时）"), {
+    target: { value: "85" },
+  });
+  expect(within(modal).getByText("300 / 课时")).toBeTruthy();
+  fireEvent.click(within(modal).getByRole("button", { name: "保存" }));
+  expect(act).toHaveBeenCalledWith(
+    expect.objectContaining({
+      type: "halfPay.teacherRate",
+      teacherId: data.teachers[0].id,
+      rate: 215,
+      officeRate: 85,
+    }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("课时单价页支持同一 SO 下不同老师展示各自 SO 单价与总单价，并独立设置任一项单价", async () => {
+  const data = createSeed();
+  const t1 = data.teachers[0];
+  const t2 = data.teachers.find((t) => t.id !== t1.id && t.so === t1.so)!;
+  const t3 = data.teachers.find((t) => t.id !== t1.id && t.id !== t2.id)!;
+  t1.rate = 180;
+  t1.officeRate = 40;
+  t2.rate = 200;
+  t2.officeRate = 75;
+  t3.rate = 0;
+  delete t3.officeRate;
+  data.teachers = [t1, t2, t3];
+  data.officePayRates = { [t1.so]: 60 };
+
+  const act = vi.fn().mockResolvedValue({ message: "已处理" });
+  context.useDemo.mockReturnValue({ data, act, can: () => true });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ToastProvider>
+        <MemoryRouter initialEntries={["/payroll?tab=rates"]}>
+          <PayrollRoutes />
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+
+  const row1 = screen.getByText(t1.name).closest("tr")!;
+  expect(within(row1).getAllByRole("cell").slice(3, 6).map((c) => c.textContent)).toEqual([
+    "180 / 课时",
+    "40 / 课时",
+    "220 / 课时",
+  ]);
+  const row2 = screen.getByText(t2.name).closest("tr")!;
+  expect(within(row2).getAllByRole("cell").slice(3, 6).map((c) => c.textContent)).toEqual([
+    "200 / 课时",
+    "75 / 课时",
+    "275 / 课时",
+  ]);
+  const row3 = screen.getByText(t3.name).closest("tr")!;
+  expect(within(row3).getAllByRole("cell").slice(3, 6).map((c) => c.textContent)).toEqual([
+    "待设置",
+    "待设置",
+    "—",
+  ]);
+
+  // 仅单独设置 t3 的 SO 单价（老师单价留空也可独立保存）
+  fireEvent.click(within(row3).getByRole("button", { name: "编辑" }));
+  const modal3 = screen.getByRole("dialog");
+  fireEvent.change(within(modal3).getByLabelText("SO 单价（₱ / 课时）"), {
+    target: { value: "55" },
+  });
+  expect(within(modal3).getByText("待补齐两项单价后自动合计")).toBeTruthy();
+  fireEvent.click(within(modal3).getByRole("button", { name: "保存" }));
+  expect(act).toHaveBeenCalledWith({
+    type: "halfPay.teacherRate",
+    teacherId: t3.id,
+    officeRate: 55,
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  // 仅单独修改 t1 的 SO 单价，不重复发送未改动的老师单价
+  act.mockClear();
+  fireEvent.click(within(row1).getByRole("button", { name: "编辑" }));
+  const modal1 = screen.getByRole("dialog");
+  fireEvent.change(within(modal1).getByLabelText("SO 单价（₱ / 课时）"), {
+    target: { value: "50" },
+  });
+  expect(within(modal1).getByText("230 / 课时")).toBeTruthy();
+  fireEvent.click(within(modal1).getByRole("button", { name: "保存" }));
+  expect(act).toHaveBeenCalledWith({
+    type: "halfPay.teacherRate",
+    teacherId: t1.id,
+    officeRate: 50,
+  });
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 
 function openLessonStatement(data: ReturnType<typeof createSeed>) {
@@ -552,7 +665,7 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程�
   ]);
   expect(table.queryByText("2026-10-15")).toBeNull();
   expect(table.getAllByText("完课底薪")).toHaveLength(1);
-  expect(table.getAllByText("迟到或早退扣款")).toHaveLength(1);
+  expect(table.getAllByText("老师迟到扣款")).toHaveLength(1);
   const pay = within(table.getByText("完课底薪").closest("tr")!);
   fireEvent.click(pay.getByRole("button", { name: "核实" }));
   const review = within(screen.getByRole("dialog", { name: "核实薪资明细" }));
@@ -567,7 +680,7 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程�
     "待核实", "核实",
   ]);
   expect(detail.getByLabelText("SO 已计算小计").textContent).toBe("待核");
-  const fine = within(table.getByText("迟到或早退扣款").closest("tr")!);
+  const fine = within(table.getByText("老师迟到扣款").closest("tr")!);
   expect(fine.getByText("迟到 3 分钟，按分钟扣款")).toBeTruthy();
   expect(fine.getByText("-6")).toBeTruthy();
   expect(fine.getByText("0")).toBeTruthy();
@@ -599,18 +712,18 @@ it("逐课核对课酬、待核单价和扣款，只列该老师当期的课程�
   expect(table.getByText("-6")).toBeTruthy();
   fireEvent.click(screen.getByRole("option", { name: "已计算" }));
   expect(table.getByText("+180")).toBeTruthy();
-  expect(table.queryByText("迟到或早退扣款")).toBeNull();
+  expect(table.queryByText("老师迟到扣款")).toBeNull();
   fireEvent.click(detail.getByRole("button", { name: "重置筛选" }));
   expect(table.getByText("完课底薪")).toBeTruthy();
-  expect(table.getByText("迟到或早退扣款")).toBeTruthy();
+  expect(table.getByText("老师迟到扣款")).toBeTruthy();
 
   fireEvent.click(detail.getByRole("combobox", { name: "流水类型" }));
   fireEvent.click(screen.getByRole("option", { name: "扣款" }));
   expect(table.queryByText("完课底薪")).toBeNull();
-  expect(table.getByText("迟到或早退扣款")).toBeTruthy();
+  expect(table.getByText("老师迟到扣款")).toBeTruthy();
   fireEvent.click(screen.getByRole("option", { name: "底薪" }));
   expect(table.getByText("完课底薪")).toBeTruthy();
-  expect(table.getByText("迟到或早退扣款")).toBeTruthy();
+  expect(table.getByText("老师迟到扣款")).toBeTruthy();
   expect(detail.getByText(/已筛 2 项 · 老师 \+174 \/ SO 0/)).toBeTruthy();
 });
 
@@ -782,7 +895,7 @@ it("未设置计薪方式的已完课同时显示已核定的扣款与待核课�
     openLessonStatement(data).getByRole("table", { name: "薪资明细" }),
   );
   expect(
-    within(table.getByText("迟到或早退扣款").closest("tr")!).getByText("-6"),
+    within(table.getByText("老师迟到扣款").closest("tr")!).getByText("-6"),
   ).toBeTruthy();
   expect(table.queryByText("计薪方式待设置")).toBeNull();
   const coursePay = within(table.getByText("课程结果待核").closest("tr")!);
@@ -796,7 +909,7 @@ it("未设置计薪方式的已完课同时显示已核定的扣款与待核课�
   expect(table.getAllByText("未设置计薪方式")).toHaveLength(1);
 });
 
-it("缺单价的老师缺席课程显示待核扣款", () => {
+it("缺单价的老师缺席课程按固定标准 200p 即时计算扣款（不再依赖课时单价）", () => {
   const { data, teacher, lesson } = statementFixture();
   teacher.rate = 0;
   data.lessons = [
@@ -811,10 +924,9 @@ it("缺单价的老师缺席课程显示待核扣款", () => {
   const detail = openLessonStatement(data);
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   const fine = within(table.getByText("老师缺席扣款").closest("tr")!);
-  expect(fine.getByText("3 倍")).toBeTruthy();
-  expect(fine.getByText("老师缺席，老师单价待核（按 3 倍课时费扣款）")).toBeTruthy();
-  expect(fine.getAllByRole("cell")[9].textContent).toBe("—");
-  expect(fine.getByText("待核实")).toBeTruthy();
+  expect(fine.getByText("固定金额")).toBeTruthy();
+  expect(fine.getByText("-200")).toBeTruthy();
+  expect(fine.getByText("已计算")).toBeTruthy();
   expect(table.queryByText("本节无计薪项目")).toBeNull();
   expect(detail.queryByRole("button", { name: "记录处理结果" })).toBeNull();
 });
@@ -892,7 +1004,7 @@ it("悬停金额展示分两行计薪验算，OP 扣回行比例列显示扣回"
   }
 });
 
-it("老师网络设备问题直接按 2 倍计扣款并展示计算口径，不产生待核阻塞", () => {
+it("老师网络设备问题直接按固定 100p 计扣款并展示计算口径，不产生待核阻塞", () => {
   const { data, lesson } = statementFixture();
   data.lessons = [
     {
@@ -905,8 +1017,8 @@ it("老师网络设备问题直接按 2 倍计扣款并展示计算口径，不�
   const detail = openLessonStatement(data);
   const table = within(detail.getByRole("table", { name: "薪资明细" }));
   const row = within(table.getByText("老师网络设备问题扣款").closest("tr")!);
-  expect(row.getByText("-360")).toBeTruthy();
-  expect(row.getByText("2 倍")).toBeTruthy();
+  expect(row.getByText("-100")).toBeTruthy();
+  expect(row.getByText("固定金额")).toBeTruthy();
   expect(table.queryByText("网络取消课酬待核")).toBeNull();
 });
 
@@ -953,10 +1065,10 @@ it("独立计薪方式列、分类核对分组、二次确认弹窗及 catalog �
   const rowCells = within(row).getAllByRole("cell").map((c) => c.textContent);
   expect(rowCells.slice(3, 10)).toEqual(["714", "240", "954", "720", "0", "-6", "0"]);
 
-  // Catalog SO with 0 teachers visible in SO Rates
+  // Catalog SO with 0 teachers remains available in SO filter on unified Rates page
   fireEvent.click(screen.getByRole("tab", { name: "课时单价" }));
-  fireEvent.click(screen.getByRole("tab", { name: "SO 单价" }));
-  expect(screen.getByText("EmptyCatalogSO")).toBeTruthy();
+  fireEvent.click(screen.getByRole("combobox", { name: "所属 SO" }));
+  expect(screen.getByRole("option", { name: "EmptyCatalogSO" })).toBeTruthy();
 });
 
 it.each([
@@ -1118,7 +1230,7 @@ it("工资单详情页支持在待确认与已确认状态导出单人完整明�
       "次月 5–7 日",
       "PHP",
     ]);
-    expect(rows[1][11]).toBe("迟到或早退扣款");
+    expect(rows[1][11]).toBe("老师迟到扣款");
     expect(rows[1][16]).toBe(-6);
     expect(rows[2][11]).toBe("完课底薪");
     expect(rows[2][13]).toBe(180);

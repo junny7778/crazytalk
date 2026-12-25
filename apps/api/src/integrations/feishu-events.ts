@@ -9,6 +9,8 @@ import {
   type Teacher,
 } from "../../../../packages/shared/src/model";
 import { operationsNow } from "../../../../packages/shared/src/clock";
+import { formatEndClock } from "../../../../packages/shared/src/checkIn";
+import { formatBookingLeadTime } from "../../../../packages/shared/src/bookingRules";
 import {
   formatLeaveReviewSummary,
   formatLeaveWindowSummary,
@@ -613,6 +615,76 @@ export function detectFeishuNotificationEvents(
       recipientAccountIds: tm.accountIds,
       actionPath: `/todos?status=done&kind=teacher_leave&q=${encodeURIComponent(teacherLabel)}`,
       occurredAt: lv.csResolvedAt || nowIso,
+    });
+  }
+
+  // 14. Near-term / admin-override booking notification to responsible TM
+  for (const lesson of after.lessons) {
+    if (lesson.status === "已取消") continue;
+    if (beforeLessonsById.has(lesson.id)) continue;
+    const meta = lesson.bookingRuleMeta;
+    if (
+      !meta ||
+      (!meta.nearTerm &&
+        !meta.overrideWithin30m &&
+        !meta.overridePreFirstLesson &&
+        !meta.overrideNoLessonAfterCutoff)
+    ) {
+      continue;
+    }
+
+    const teacher = afterTeachersById.get(lesson.teacherId);
+    const student = afterStudentsById.get(lesson.studentId);
+    const tm = resolveTmRecipients(after, teacher);
+    const teacherLabel = teacher?.name || lesson.teacherId;
+    const studentLabel = student?.name || lesson.studentId;
+    const endTime = formatEndClock(lesson.time, lesson.duration);
+    const leadText =
+      meta.leadMinutes !== undefined
+        ? formatBookingLeadTime(meta.leadMinutes)
+        : "2 小时内";
+
+    const extraRuleClause = meta.overridePreFirstLesson && meta.firstLessonTime
+      ? `，且早于当日首节已约课 ${meta.firstLessonTime}`
+      : meta.overrideNoLessonAfterCutoff
+        ? "，且该老师当日原无已约课"
+        : "";
+
+    let severity: DetectedFeishuEvent["severity"] = "warning";
+    let categoryLabel = "临近约课提醒";
+    let title = `临近约课提醒：${teacherLabel}（${shortMonthDay(lesson.date)} ${lesson.time}）`;
+    let summary = `${lesson.date} ${lesson.time}–${endTime}（距开课约 ${leadText}，由 ${meta.operator} 约课${extraRuleClause}），开课时间临近，请及时确认并通知老师。`;
+
+    if (meta.overrideWithin30m) {
+      severity = "danger";
+      categoryLabel = "临近加课（特批）";
+      title = `紧急约课提醒：${teacherLabel}（${shortMonthDay(lesson.date)} ${lesson.time}）`;
+      summary = `${lesson.date} ${lesson.time}–${endTime}（距开课约 ${leadText}，管理员 ${meta.operator} 特批约课${extraRuleClause}），请立即通知老师准备上课。`;
+    } else if (meta.overridePreFirstLesson && !meta.nearTerm) {
+      severity = "warning";
+      categoryLabel = "特批约课提醒";
+      title = `首节前特批约课提醒：${teacherLabel}（${shortMonthDay(lesson.date)} ${lesson.time}）`;
+      summary = `${lesson.date} ${lesson.time}–${endTime} 早于原当日首节已约课（${meta.firstLessonTime || "已约首课"}），已由管理员 ${meta.operator} 特批约课，请及时通知老师调整上线与打卡时间。`;
+    } else if (meta.overrideNoLessonAfterCutoff && !meta.nearTerm) {
+      severity = "warning";
+      categoryLabel = "特批约课提醒";
+      title = `无课日特批约课提醒：${teacherLabel}（${shortMonthDay(lesson.date)} ${lesson.time}）`;
+      summary = `${lesson.date} ${lesson.time}–${endTime} 原为该老师当日无课时段（前一日 18:00 后全天禁约），已由管理员 ${meta.operator} 特批约课，请及时通知老师准备上课与上班打卡。`;
+    }
+
+    events.push({
+      eventType: "near_term_booking",
+      sourceKey: lesson.id,
+      title,
+      categoryLabel,
+      severity,
+      summary,
+      studentName: studentLabel,
+      teacherName: teacherLabel,
+      ownerLabel: tm.ownerLabel,
+      recipientAccountIds: tm.accountIds,
+      actionPath: `/lessons?lesson=${encodeURIComponent(lesson.id)}`,
+      occurredAt: meta.at || nowIso,
     });
   }
 

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createSeed } from "./seed";
 import { addDays, DEMO_TODAY } from "./model";
-import { expandTeacherFixedRemainingSlots } from "./teacherFixedExpansion";
+import {
+  expandStudentCustomFixedRemainingSlots,
+  expandTeacherFixedRemainingSlots,
+} from "./teacherFixedExpansion";
 
 describe("按老师排课 - 按剩余课时约完展开算法", () => {
   it("多时段按实际时间先后交替展开，精确约完可用课时", () => {
@@ -31,6 +34,7 @@ describe("按老师排课 - 按剩余课时约完展开算法", () => {
       ],
       duration: 25,
       unitsPerLesson: 1,
+      nowMs: Date.parse(`${addDays(DEMO_TODAY, -1)}T12:00:00+08:00`),
     });
 
     expect(res.affordableLessons).toBe(5);
@@ -258,5 +262,126 @@ describe("按老师排课 - 按剩余课时约完展开算法", () => {
     expect(res.hitScanLimit).toBe(true);
     expect(res.skipped).toHaveLength(4);
     expect(res.unfilledLessons).toBe(4);
+  });
+});
+
+describe("按学员排课 - 自定义固定课按剩余课时约完展开算法", () => {
+  it("支持多老师分轨按时间先后交替展开，各自校验冲突并记录对应老师", () => {
+    const state = createSeed();
+    state.orders = [];
+    state.lessons = [];
+    state.leaves = [];
+    const teacherA = state.teachers[0];
+    const teacherB = state.teachers[1];
+    teacherA.status = "在职";
+    teacherA.availabilityFrom = "";
+    teacherA.availability = [{ day: 1, start: "18:00", end: "20:00" }];
+    teacherB.status = "在职";
+    teacherB.availabilityFrom = "";
+    teacherB.availability = [{ day: 3, start: "18:00", end: "20:00" }];
+    const student = state.students[0];
+    student.balance = 5;
+
+    const mon = addDays(
+      DEMO_TODAY,
+      (1 - new Date(`${DEMO_TODAY}T12:00:00+08:00`).getUTCDay() + 7) % 7,
+    );
+    const wed = addDays(mon, 2);
+    const monW2 = addDays(mon, 7);
+    const wedW2 = addDays(wed, 7);
+    const monW3 = addDays(mon, 14);
+    const wedW3 = addDays(wed, 14);
+
+    // 老师 A 第 2 周周一请假；老师 B 正常
+    state.leaves.push({
+      id: "leave-a-w2",
+      teacherId: teacherA.id,
+      start: `${monW2}T17:00`,
+      end: `${monW2}T20:00`,
+      reason: "请假",
+      status: "已登记",
+    });
+
+    const res = expandStudentCustomFixedRemainingSlots(state, {
+      studentId: student.id,
+      baseSlots: [
+        { date: mon, time: "18:00", teacherId: teacherA.id, material: "Power Up 1" },
+        { date: wed, time: "18:00", teacherId: teacherB.id, material: "Power Up 1" },
+      ],
+      duration: 25,
+      unitsPerLesson: 1,
+    });
+
+    expect(res.affordableLessons).toBe(5);
+    expect(res.slots).toEqual([
+      { date: mon, time: "18:00", teacherId: teacherA.id, material: "Power Up 1" },
+      { date: wed, time: "18:00", teacherId: teacherB.id, material: "Power Up 1" },
+      { date: wedW2, time: "18:00", teacherId: teacherB.id, material: "Power Up 1" },
+      { date: monW3, time: "18:00", teacherId: teacherA.id, material: "Power Up 1" },
+      { date: wedW3, time: "18:00", teacherId: teacherB.id, material: "Power Up 1" },
+    ]);
+    expect(res.skipped).toEqual([
+      {
+        date: monW2,
+        time: "18:00",
+        teacherId: teacherA.id,
+        reasons: ["老师这段时间请假"],
+      },
+    ]);
+    expect(res.unfilledLessons).toBe(0);
+    expect(res.remainingUnitsAfter).toBe(0);
+  });
+
+  it("兼容已重复排好的多周基准，且保留显式指定的单周代课老师", () => {
+    const state = createSeed();
+    state.orders = [];
+    state.lessons = [];
+    state.leaves = [];
+    const teacherA = state.teachers[0];
+    const teacherB = state.teachers[1];
+    teacherA.status = "在职";
+    teacherA.availabilityFrom = "";
+    teacherA.availability = [{ day: 1, start: "18:00", end: "20:00" }];
+    teacherB.status = "在职";
+    teacherB.availabilityFrom = "";
+    teacherB.availability = [{ day: 1, start: "18:00", end: "20:00" }];
+    const student = state.students[0];
+    student.balance = 4;
+
+    const mon = addDays(
+      DEMO_TODAY,
+      (1 - new Date(`${DEMO_TODAY}T12:00:00+08:00`).getUTCDay() + 7) % 7,
+    );
+    const monW2 = addDays(mon, 7);
+    const monW3 = addDays(mon, 14);
+    const monW4 = addDays(mon, 21);
+
+    // 老师 A 第 2 周请假，用户在第 2 周手动选了老师 B 代课
+    state.leaves.push({
+      id: "leave-a-w2-sub",
+      teacherId: teacherA.id,
+      start: `${monW2}T17:00`,
+      end: `${monW2}T20:00`,
+      reason: "请假",
+      status: "已登记",
+    });
+
+    const res = expandStudentCustomFixedRemainingSlots(state, {
+      studentId: student.id,
+      baseSlots: [
+        { date: mon, time: "18:00", teacherId: teacherA.id, material: "Power Up 1" },
+        { date: monW2, time: "18:00", teacherId: teacherB.id, material: "Power Up 1" },
+      ],
+      duration: 25,
+      unitsPerLesson: 1,
+    });
+
+    expect(res.slots).toEqual([
+      { date: mon, time: "18:00", teacherId: teacherA.id, material: "Power Up 1" },
+      { date: monW2, time: "18:00", teacherId: teacherB.id, material: "Power Up 1" },
+      { date: monW3, time: "18:00", teacherId: teacherA.id, material: "Power Up 1" },
+      { date: monW4, time: "18:00", teacherId: teacherA.id, material: "Power Up 1" },
+    ]);
+    expect(res.skipped).toEqual([]);
   });
 });

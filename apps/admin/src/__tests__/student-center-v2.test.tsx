@@ -130,8 +130,10 @@ describe("学员中心确认方案", () => {
       ...container.querySelectorAll(".student-detail-fields dt"),
     ].map((label) => label.textContent?.trim());
     expect(labels).toEqual(
-      expect.arrayContaining(["学生中文名", "学生英文名", "手机号码", "年龄", "上课老师"]),
+      expect.arrayContaining(["学生中文名", "学生英文名", "手机号码", "年龄段", "上课老师"]),
     );
+    expect(labels).not.toContain("年龄");
+    expect(labels).not.toContain("邮箱");
     expect(labels).not.toContain("当月已排课程");
     expect(labels).not.toContain("月应上课");
     expect(screen.queryByRole("heading", { name: /月度上课情况/ })).toBeNull();
@@ -149,7 +151,11 @@ describe("学员中心确认方案", () => {
     expect(screen.queryByRole("tab",{name:"待办事项"})).toBeNull();
   });
   it("停用结果进入对应服务记录，操作日志从更多操作打开，复课后保留历史快照", async () => {
-    const student = demoRepository.read().students[0];
+    const state = demoRepository.read();
+    const student = state.students[0];
+    for (const l of state.lessons.filter((item) => item.studentId === student.id && item.status === "未开始")) {
+      demoRepository.execute({ type: "lesson.cancel", id: l.id, responsibility: "学员", kind: "退费", outcomeCategory: "student_refund", reason: "退费前取消未开始课程" });
+    }
     demoRepository.execute({
       type: "student.lifecycle",
       studentId: student.id,
@@ -264,7 +270,7 @@ describe("学员列表快捷操作", () => {
     await testAct(async () => { fireEvent.click(within(row).getByRole("button", {name: "添加回访"})); });
     const form = within(screen.getByRole("dialog", {name: "记录回访"}));
     expect(form.getByText("学员姓名：Jayden")).toBeTruthy();
-    await testAct(async () => { fireEvent.click(form.getByRole("combobox", {name: /星级评价/})); });
+    await testAct(async () => { fireEvent.click(form.getByRole("combobox", {name: /综合评价/})); });
     await testAct(async () => { fireEvent.click(screen.getByRole("option", {name: "4 星"})); });
     await testAct(async () => { fireEvent.change(form.getByRole("textbox", {name: /回访内容/}), {target: {value: "家长反馈课程进度合适"}}); });
     await testAct(async () => { fireEvent.click(form.getByRole("button", {name: "确认保存"})); });
@@ -274,7 +280,11 @@ describe("学员列表快捷操作", () => {
   });
 
   it("退费停用详情页统一展示「退费」文案并直接呈现 4 项停用处理结果", async () => {
-    const student = demoRepository.read().students[0];
+    const state = demoRepository.read();
+    const student = state.students[0];
+    for (const l of state.lessons.filter((item) => item.studentId === student.id && item.status === "未开始")) {
+      demoRepository.execute({ type: "lesson.cancel", id: l.id, responsibility: "学员", kind: "退费", outcomeCategory: "student_refund", reason: "退费前取消未开始课程" });
+    }
     demoRepository.execute({
       type: "student.lifecycle",
       studentId: student.id,

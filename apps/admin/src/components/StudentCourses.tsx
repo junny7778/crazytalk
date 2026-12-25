@@ -2,6 +2,7 @@ import { CourseViewSwitch, CourseWeekNavigation } from "./CourseCalendarControls
 import { DatePicker } from "@crazytalk/ui";
 import { formatCutoffOption, formatStudentProgress } from "@crazytalk/shared";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link, useInRouterContext } from "react-router-dom";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   DEMO_TODAY,
@@ -12,8 +13,6 @@ import {
   getStudentSummary,
   addDays,
   teacherName,
-  attendanceLabels,
-  isAwaitingAttendanceReceipt,
   lessonConflictLabel,
   type Student,
   type Lesson,
@@ -32,11 +31,12 @@ import CourseSyncLink from "./CourseSyncLink";
 import { hasSyncIssue, lessonSyncCategory } from "../lib/lessonSync";
 import "./student-courses.css";
 import "./weekly-calendar.css";
+import { CalendarStatusLegend } from "./CalendarStatusLegend";
 import {
-  CalendarStatusLegend,
-  calendarLessonPrimary,
-  calendarLessonStatus,
-} from "./CalendarStatusLegend";
+  CALENDAR_PIXELS_PER_HOUR,
+  CalendarLessonCard,
+  calendarMinuteOffset,
+} from "./CalendarLessonCard";
 import "./student-statistics.css";
 
 function weekStart(date: string) {
@@ -77,7 +77,6 @@ function thumbnailUrl(url: string): string {
 
 export default function StudentCourses({
   student,
-  onReschedule,
   onOpenLesson,
   onSchedule,
   onChangeTeacher,
@@ -85,12 +84,12 @@ export default function StudentCourses({
 }: {
   timetableOnly?: boolean;
   student: Student;
-  onReschedule?: (lessonId: string) => void;
   onOpenLesson?: (lessonId: string) => void;
   onSchedule?: () => void;
   onChangeTeacher?: () => void;
 }) {
   const { data, can, act } = useDemo();
+  const inRouter = useInRouterContext();
   const toast = useToast();
   const [materialModalOpen, setMaterialModalOpen] = useState(false);
   const [nextMaterialId, setNextMaterialId] = useState("");
@@ -354,7 +353,20 @@ export default function StudentCourses({
             </div>
             <div>
               <dt>上课时间</dt>
-              <dd>{summary.scheduleText || "暂无固定安排"}</dd>
+              <dd className="row wrap">
+                <span>{summary.scheduleText || "暂无固定安排"}</span>
+                {inRouter &&
+                  activeService &&
+                  can("student.reschedule") &&
+                  summary.scheduleText && (
+                    <Link
+                      className="text-link"
+                      to={`/lessons?student=${encodeURIComponent(student.id)}&status=待上课&kind=固定课`}
+                    >
+                      去批量取消
+                    </Link>
+                  )}
+              </dd>
             </div>
             <div>
               <dt>周上课频次</dt>
@@ -368,6 +380,17 @@ export default function StudentCourses({
         action={
           <div className="row wrap student-course-actions">
             <CourseViewSwitch value={view} onChange={setView}/>
+            {inRouter &&
+              activeService &&
+              can("student.reschedule") &&
+              lessons.some((l) => l.status === "未开始" && l.date >= DEMO_TODAY) && (
+                <Link
+                  className="btn btn-ghost btn-sm"
+                  to={`/lessons?student=${encodeURIComponent(student.id)}&status=待上课`}
+                >
+                  批量取消课程
+                </Link>
+              )}
             {activeService && can("schedule.create") && onSchedule && (
               <Button size="sm" onClick={onSchedule}>
                 安排课程
@@ -446,8 +469,9 @@ export default function StudentCourses({
                       <th>课程类型</th>
                       <th>老师</th>
                       <th>教材</th>
-                      <th>状态</th>
-                      <th>出勤</th>
+                      <th>一级状态</th>
+                      <th>二级状态</th>
+                      <th>业务分类</th>
                       <th>课时结果</th>
                       <th>备注</th>
                       <th>操作</th>
@@ -456,11 +480,26 @@ export default function StudentCourses({
                   <tbody>
                     {filtered.slice(0, visibleLessonsCount).map((lesson) => {
                       const resolved = outcomeOf(lesson);
-                      const minutes = lesson.outcome?.minutes;
-                      const statusText = minutes
-                        ? `${resolved.uiLabel}（${minutes}分）`
-                        : resolved.uiLabel;
+                      const minutes =
+                        resolved.code === "completed_teacher_late" ||
+                        resolved.code === "completed_teacher_early" ||
+                        resolved.code === "in_teacher_early"
+                          ? (lesson.outcome?.minutes ??
+                            lesson.incident?.minutes ??
+                            lesson.classInTeacherExceptionMinutes)
+                          : lesson.outcome?.minutes;
+                      const subLabelText = resolved.subLabel
+                        ? minutes
+                          ? `${resolved.subLabel}（${minutes}分）`
+                          : resolved.subLabel
+                        : "";
                       const compUnits = lesson.outcome?.compensatedUnits;
+                      const showConflict =
+                        lesson.status !== "已取消" && lesson.conflict;
+                      const showLeaveFlag =
+                        lesson.status === "未开始" &&
+                        !showConflict &&
+                        lesson.leaveFlag;
                       return (
                       <tr key={lesson.id}>
                         <td>{lesson.date} {lesson.time}</td>
@@ -474,33 +513,35 @@ export default function StudentCourses({
                         <td>{lesson.material || "未填写"}</td>
                         <td>
                           <div className="row wrap">
-                            <Badge tone={resolved.tone}>{statusText}</Badge>
-                            {resolved.waived && <Badge tone="info">已豁免</Badge>}
+                            <Badge tone={resolved.tone}>{resolved.primary}</Badge>
                           </div>
-                          {resolved.pendingSubLabel && (
-                            <small className="warning">{resolved.pendingSubLabel}</small>
-                          )}
-                          {lesson.conflict && (
+                          {showConflict && (
                             <small className="danger">{lessonConflictLabel(data, lesson)}</small>
                           )}
-                          {!lesson.conflict && lesson.leaveFlag && (
+                          {showLeaveFlag && (
                             <small className="danger">老师请假</small>
                           )}
                           {lesson.sync === "处理中" || hasSyncIssue(lesson) ? (
                             <CourseSyncLink lesson={lesson} />
-                          ) : lesson.syncState || lesson.sync === "已同步" ? (
-                            <small className="muted">ClassIn：{lessonSyncCategory(lesson)}</small>
+                          ) : lesson.syncState && lesson.syncState !== "completed" ? (
+                            <small className="danger">ClassIn：{lessonSyncCategory(lesson)}</small>
                           ) : null}
                         </td>
                         <td>
-                          {resolved.primary === "待上课" ? (
-                            "待上课"
-                          ) : resolved.primary === "课前取消" ? (
-                            "—"
+                          <div className="row wrap">
+                            {subLabelText ? (
+                              <Badge tone={resolved.tone}>{subLabelText}</Badge>
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                            {resolved.waived && <Badge tone="info">已豁免</Badge>}
+                          </div>
+                        </td>
+                        <td>
+                          {resolved.categoryLabel ? (
+                            <Badge tone="neutral">{resolved.categoryLabel}</Badge>
                           ) : (
-                            isAwaitingAttendanceReceipt(lesson)
-                              ? "待回传"
-                              : attendanceLabels(lesson).join("、") || lesson.attendance
+                            <span className="muted">—</span>
                           )}
                         </td>
                         <td>
@@ -591,10 +632,10 @@ export default function StudentCourses({
                 ))}
                 <div
                   className="sc-time-axis"
-                  style={{ height: (endHour - startHour) * 120 }}
+                  style={{ height: (endHour - startHour) * CALENDAR_PIXELS_PER_HOUR }}
                 >
                   {Array.from({ length: endHour - startHour }, (_, index) => (
-                    <span key={index} style={{ top: index * 120 }}>
+                    <span key={index} style={{ top: index * CALENDAR_PIXELS_PER_HOUR }}>
                       {String(startHour + index).padStart(2, "0")}:00
                     </span>
                   ))}
@@ -617,34 +658,32 @@ export default function StudentCourses({
                     <div
                       className="sc-calendar-day"
                       key={day}
-                      style={{ height: (endHour - startHour) * 120 }}
+                      style={{ height: (endHour - startHour) * CALENDAR_PIXELS_PER_HOUR }}
                     >
                       {placed.map(({ lesson, lane }) => {
-                        const primary = calendarLessonPrimary(lesson, now);
+                        const tutorName = teacherName(data, lesson.teacherId);
                         return (
-                        <button
-                          key={lesson.id}
-                          aria-label={`查看课程 ${courseLabel(lesson)}`}
-                          data-status={primary}
-                          className={`sc-calendar-lesson ${lesson.status === "已取消" ? "sc-cancelled" : lesson.status === "已完成" ? "sc-completed" : ""} ${lesson.duration < 35 ? "sc-calendar-lesson-compact" : ""}`}
-                          onClick={() => openCourse(lesson.id)}
-                          style={{
-                            top:
-                              (timeMinutes(lesson.time) - startHour * 60) * 2,
-                            height: Math.max(lesson.duration * 2 - 4, 44),
-                            left: `calc(${(lane / lanes) * 100}% + 3px)`,
-                            width: `calc(${100 / lanes}% - 6px)`,
-                          }}
-                        >
-                          <strong>
-                            {lesson.time}–
-                            {lessonEnd(lesson.time, lesson.duration)}
-                          </strong>
-                          <span>
-                            {teacherName(data, lesson.teacherId)} ·{" "}
-                            {calendarLessonStatus(lesson, now)} · {lesson.kind}
-                          </span>
-                        </button>
+                          <CalendarLessonCard
+                            key={lesson.id}
+                            lesson={lesson}
+                            personLabel={tutorName}
+                            studentName={student.name}
+                            teacherName={tutorName}
+                            ariaLabel={`查看课程 ${courseLabel(lesson)}`}
+                            conflictLabel={
+                              lesson.status !== "已取消" && lesson.conflict
+                                ? lessonConflictLabel(data, lesson)
+                                : undefined
+                            }
+                            tasks={data.tasks}
+                            now={now}
+                            top={calendarMinuteOffset(
+                              timeMinutes(lesson.time) - startHour * 60,
+                            )}
+                            left={`calc(${(lane / lanes) * 100}% + 3px)`}
+                            width={`calc(${100 / lanes}% - 6px)`}
+                            onOpen={openCourse}
+                          />
                         );
                       })}
                     </div>
@@ -652,7 +691,7 @@ export default function StudentCourses({
                 })}
               </div>
             </div>
-            <CalendarStatusLegend lessons={weekly} />
+            <CalendarStatusLegend lessons={weekly} tasks={data.tasks} />
           </>
         )}
       </Panel>
@@ -1066,7 +1105,6 @@ export default function StudentCourses({
       <StudentLessonDrawer
         lessonId={lessonId}
         onClose={() => setLessonId(null)}
-        onReschedule={onReschedule}
       />
       <ImageLightbox
         items={lightboxIndex !== null ? photoGalleryItems : undefined}

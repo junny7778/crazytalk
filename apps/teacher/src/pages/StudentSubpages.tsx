@@ -14,6 +14,7 @@ import { useTeacherPortal } from "../context/TeacherContext";
 import type { Language, TextKey } from "../locales";
 import { SubpageShell } from "../layouts/H5Layouts";
 import { ImageLightbox } from "../components/ImageLightbox";
+import { unstartedLessonStatusMeta } from "../utils";
 
 export function shortMonthDay(dateStr: string): string {
   return dateStr.length >= 10 ? dateStr.slice(5).replace("-", "/") : dateStr;
@@ -39,6 +40,9 @@ function getLessonStatusMeta(
   if (isTeacherAbsent(lesson)) {
     return { key: "teacherAbsent", cls: "bad" };
   }
+  if (lesson.outcome?.code === "in_teacher_early") {
+    return { key: "earlyLeaveBadge", cls: "bad" };
+  }
   if (lesson.outcome?.code === "in_teacher_network") {
     return { key: "teacherNetworkBadge", cls: "bad" };
   }
@@ -63,7 +67,7 @@ function getLessonStatusMeta(
   if (lesson.leaveFlag) {
     return { key: "teacherLeaveBadge", cls: "warn" };
   }
-  return { key: "upcoming", cls: "info" };
+  return unstartedLessonStatusMeta(lesson);
 }
 
 export function StudentLessonRow({

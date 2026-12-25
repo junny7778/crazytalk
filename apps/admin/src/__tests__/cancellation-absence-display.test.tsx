@@ -118,21 +118,26 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     );
 
     const rowWithin3h = within(screen.getByRole("row", { name: "课程 l-within-3h" }));
-    expect(rowWithin3h.getByText("课前-学员3h内取消")).toBeTruthy();
+    expect(rowWithin3h.getByText("课前取消")).toBeTruthy();
+    expect(rowWithin3h.getByText("学员3h内取消")).toBeTruthy();
+    expect(rowWithin3h.getByText("学员取消")).toBeTruthy();
     expect(rowWithin3h.queryByText("学员缺席")).toBeNull();
 
     const rowWaived = within(screen.getByRole("row", { name: "课程 l-within-30m-waived" }));
-    expect(rowWaived.getByText("课前-学员3h内取消")).toBeTruthy();
+    expect(rowWaived.getByText("课前取消")).toBeTruthy();
+    expect(rowWaived.getByText("学员3h内取消")).toBeTruthy();
     expect(rowWaived.getByText("已豁免")).toBeTruthy();
 
     const rowOver3h = within(screen.getByRole("row", { name: "课程 l-over-3h" }));
-    expect(rowOver3h.getByText("课前-学员3h前取消")).toBeTruthy();
+    expect(rowOver3h.getByText("课前取消")).toBeTruthy();
+    expect(rowOver3h.getByText("学员3h前取消")).toBeTruthy();
+    expect(rowOver3h.getByText("学员请假")).toBeTruthy();
     expect(rowOver3h.queryByText("学员缺席")).toBeNull();
     expect(rowOver3h.queryByText("已豁免")).toBeNull();
 
     fireEvent.click(rowWaived.getByRole("button", { name: /20:00/ }));
     const drawer = within(screen.getByRole("dialog", { name: "课程详情" }));
-    expect(drawer.getAllByText(/课前-学员3h内取消/).length).toBeGreaterThanOrEqual(1);
+    expect(drawer.getAllByText("学员3h内取消").length).toBeGreaterThanOrEqual(1);
     expect(drawer.getAllByText("已豁免").length).toBeGreaterThanOrEqual(1);
     expect(drawer.getByText(/课前 15 分钟取消 · 已豁免学员扣课/)).toBeTruthy();
   });
@@ -327,20 +332,16 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     expect(infoCard.getByText("课程教材")).toBeTruthy();
     expect(infoCard.getByText("课程类型")).toBeTruthy();
     expect(infoCard.getByText("课程时长")).toBeTruthy();
-    expect(formWithin.getByText(/课前 3 小时内取消 · 默认扣除 1 课时/)).toBeTruthy();
-    expect(formWithin.getByText(/免扣权益剩余 1 \/ 1 次.*已免扣 0 次/)).toBeTruthy();
-    expect(formWithin.queryByText(/教务组长特批免扣课时/)).toBeNull();
-
     fireEvent.change(formWithin.getByLabelText("实际取消时间"), {
       target: { value: "2026-10-31T16:30" },
     });
-    const useWaiverCheckbox = formWithin.getByRole("checkbox", {
-      name: /使用 1 次.*免扣/,
-    });
-    expect(useWaiverCheckbox.closest(".sc-entitlement-card")?.className).toContain(
+    expect(formWithin.getByText(/课前 3 小时内取消 · 使用 1 次新购免扣权益/)).toBeTruthy();
+    expect(formWithin.getByText(/免扣权益剩余 1 \/ 1 次.*已免扣 0 次/)).toBeTruthy();
+    expect(formWithin.queryByText(/教务组长.*特批免扣/)).toBeNull();
+    const waiverNote = formWithin.getByText(/3 小时内取消仅支持免扣取消/);
+    expect(waiverNote.closest(".sc-entitlement-card")?.className).toContain(
       "is-within",
     );
-    fireEvent.click(useWaiverCheckbox);
     expect(formWithin.getByText("预计扣除 0 课时")).toBeTruthy();
     expect(formWithin.getByText("使用免扣权益")).toBeTruthy();
 
@@ -390,12 +391,12 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
     fireEvent.change(opsForm.getByLabelText("实际取消时间"), {
       target: { value: "2026-10-31T17:40" },
     });
-    const exhaustedTitle = opsForm.getByText(/课前 3 小时内取消 · 免扣课时权益已用完/);
+    const exhaustedTitle = opsForm.getByText(/课前 3 小时内取消 · 不可取消（无可用免扣权益）/);
     expect(exhaustedTitle.closest(".sc-entitlement-card")?.className).toContain(
       "is-exhausted",
     );
-    expect(opsForm.getByText(/如需特批免扣，请联系教务组长或管理员操作/)).toBeTruthy();
-    expect(opsForm.queryByRole("checkbox", { name: /教务组长特批免扣/ })).toBeNull();
+    expect(opsForm.getByText(/如需特批免扣取消，请联系教务组长或管理员操作/)).toBeTruthy();
+    expect(opsForm.queryByRole("checkbox", { name: /教务组长\/管理员特批免扣/ })).toBeNull();
 
     hasExtraWaive = true;
     rerender(
@@ -413,7 +414,8 @@ describe("学员请假缺席与豁免展示（管理端与老师端）", () => {
       </QueryClientProvider>,
     );
     const leadForm = within(screen.getByRole("dialog", { name: "取消课程" }));
-    fireEvent.click(leadForm.getByRole("checkbox", { name: /教务组长特批免扣课时/ }));
+    const leaderCheckbox = leadForm.getByRole("checkbox", { name: /教务组长\/管理员特批免扣/ }) as HTMLInputElement;
+    if (!leaderCheckbox.checked) fireEvent.click(leaderCheckbox);
     expect(leadForm.getByText("组长特批免扣")).toBeTruthy();
     expect(
       leadForm.queryByText(/老师与 SO 仍按 50% 计薪/),

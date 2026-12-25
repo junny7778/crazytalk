@@ -1,5 +1,6 @@
 import { act as testAct } from "@testing-library/react";
 // @vitest-environment jsdom
+import { transferableAbortController } from "node:util";
 import { useState } from "react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,7 +11,11 @@ import {
   within,
   waitFor,
 } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  RouterProvider,
+} from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider, useDemo } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
@@ -25,6 +30,8 @@ import {
   type StudentAction,
 } from "../components/StudentActions";
 import StudentProfileEditor from "../components/StudentProfileEditor";
+import Students from "../pages/Students";
+import Schedule from "../pages/Schedule";
 
 function mount(node: React.ReactNode) {
   return render(
@@ -121,6 +128,14 @@ beforeEach(() => {
   localStorage.clear();
   demoRepository.reset();
   vi.stubGlobal(
+    "AbortController",
+    class {
+      constructor() {
+        return transferableAbortController();
+      }
+    },
+  );
+  vi.stubGlobal(
     "ResizeObserver",
     class {
       observe() {}
@@ -136,54 +151,17 @@ afterEach(() => {
 });
 
 describe("学员操作体验补齐", () => {
-  it("从指定课程进入调课，原新安排明确，冲突在保存前提示并禁止提交", async () => {
-    fixture();
-    mount(<Action action="reschedule" lessonId="preview-second" />);
-    expect(
-      (screen.getByLabelText("从哪天开始") as HTMLInputElement).value,
-    ).toBe(addDays(DEMO_TODAY, 3));
-    expect(
-      (screen.getByLabelText("新的上课时间") as HTMLInputElement).value,
-    ).toBe("19:00");
-    expect(screen.getByLabelText("调课安排预览").textContent).toContain(
-      "本次仅调整这一节课",
-    );
-    await change("新的上课时间", "20:00");
-    expect(screen.getByText("老师这个时间已经有课")).toBeTruthy();
-    expect(
-      (screen.getByRole("button", { name: "确认保存" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
-    await change("新的上课时间", "21:00");
-    expect(screen.getByText("老师和学员均无时间冲突")).toBeTruthy();
-    await change("备注 / 原因", "家长协商调整");
-    await testAct(async () => { fireEvent.click(
-      screen.getByRole("checkbox", { name: "我已与学员和老师确认本次变更" }),
-    ); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "确认保存" })); });
-    await waitFor(() =>
-      expect(
-        demoRepository
-          .read()
-          .lessons.find((lesson) => lesson.id === "preview-second")?.time,
-      ).toBe("21:00"),
-    );
-    expect(
-      demoRepository
-        .read()
-        .lessons.find((lesson) => lesson.id === "preview-first")?.time,
-    ).toBe("18:00");
-  });
-  it("换师预览所选原老师的全部未开始预约，不要求新老师覆盖原时间", async () => {
+  it("换师预览所选原老师的全部未开始预约并拦截办理，引导先去取消课程", async () => {
     fixture();
     mount(<Action action="changeTeacher" />);
     const preview = screen.getByLabelText("换老师影响预览");
     expect(screen.getByRole("combobox", {name:"要更换的原老师"})).toBeTruthy();
     expect(screen.queryByLabelText("从哪天开始")).toBeNull();
-    expect(preview.textContent).toContain("将取消");
+    expect(preview.textContent).toContain("暂不可办理换老师");
     expect(preview.textContent).toContain("55 分钟");
     expect(preview.textContent).toContain("25 分钟");
-    expect(preview.textContent).toContain("重新选择老师、日期和时间");
+    expect(preview.textContent).toContain("请先在上课记录/学员课表中取消上述未开始课程");
+    expect((screen.getByRole("button", { name: "确认保存" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("速览按业务日期显示最近反馈，保留上下文回调并提供换师入口", async () => {
@@ -228,6 +206,7 @@ describe("学员操作体验补齐", () => {
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "查看这节课" })); });
     expect(onOpenLesson).toHaveBeenCalledWith("preview-first");
     expect(screen.getByRole("button", { name: "换老师" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "调课" })).toBeNull();
   });
   it("字段错误就近显示并定位；取消填写时可继续保留内容", async () => {
     const close = vi.fn();
@@ -302,20 +281,6 @@ describe("学员操作体验补齐", () => {
       "textContent",
       "这条反馈不属于当前学员，请重新打开补偿操作",
     );
-  });
-  it("没有待上课时给出下一步说明，不提供失效调课提交", () => {
-    const state = fixture();
-    state.lessons = [];
-    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
-    demoRepository.refresh();
-    mount(<Action action="reschedule" />);
-    expect(
-      screen.getByText("暂无待上课程，可先到排课管理安排上课。"),
-    ).toBeTruthy();
-    expect(
-      (screen.getByRole("button", { name: "确认保存" }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
   });
   it.each(["取消", "关闭"])(
     "加课时修改后点击%s直接关闭，不二次确认",
@@ -399,5 +364,103 @@ describe("学员操作体验补齐", () => {
     expect(demoRepository.read().students[0].phone).toBe(
       state.students[0].phone,
     );
+  });
+  it("学员中心速览在换老师旁提供排课入口，点击进入排课页并自动选中对应学员", async () => {
+    const state = fixture();
+    const target = state.students[1];
+    target.status = "在读";
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+    demoRepository.refresh();
+    const router = createMemoryRouter(
+      [
+        { path: "/students", element: <Students /> },
+        { path: "/schedule", element: <Schedule /> },
+      ],
+      { initialEntries: ["/students"] },
+    );
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <DemoProvider>
+          <ToastProvider>
+            <RouterProvider router={router} />
+          </ToastProvider>
+        </DemoProvider>
+      </QueryClientProvider>,
+    );
+    const row = document
+      .querySelector(`a[href="/students/${target.id}"]`)!
+      .closest("tr")!;
+    await testAct(async () => {
+      fireEvent.click(within(row).getByRole("button", { name: "速览" }));
+    });
+    const drawer = screen.getByRole("dialog", { name: target.name });
+    const footerButtons = within(drawer)
+      .getAllByRole("button")
+      .map((btn) => btn.textContent?.trim());
+    const scheduleIndex = footerButtons.indexOf("排课");
+    const changeTeacherIndex = footerButtons.indexOf("换老师");
+    expect(scheduleIndex).toBeGreaterThan(-1);
+    expect(changeTeacherIndex).toBe(scheduleIndex + 1);
+
+    await testAct(async () => {
+      fireEvent.click(within(drawer).getByRole("button", { name: "排课" }));
+    });
+    await waitFor(() =>
+      expect(router.state.location.pathname + router.state.location.search).toBe(
+        `/schedule?student=${encodeURIComponent(target.id)}`,
+      ),
+    );
+    expect(screen.queryByRole("dialog", { name: target.name })).toBeNull();
+    expect(
+      screen.getByRole("tab", { name: "按学员排课" }).getAttribute("aria-selected"),
+    ).toBe("true");
+    const selectedRosterItem = document.querySelector(
+      '.roster-person.selected[aria-pressed="true"]',
+    );
+    expect(selectedRosterItem?.textContent).toContain(target.name);
+    expect(selectedRosterItem?.textContent).toContain(target.id);
+    expect(screen.getByLabelText("排课概况").textContent).toContain(target.name);
+    expect(screen.getByLabelText("排课概况").textContent).toContain(target.id);
+  });
+  it("停课学员或无排课权限角色在速览中不显示排课按钮", async () => {
+    const state = fixture();
+    state.students[0].status = "停课";
+    state.students[1].status = "在读";
+    const opsRole = state.roles.find((role) => role.id === "ops")!;
+    opsRole.permissions = opsRole.permissions.filter(
+      (permission) => permission !== "schedule.create",
+    );
+    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+    demoRepository.refresh();
+    mount(<StudentQuickView id={state.students[0].id} onClose={() => {}} />);
+    expect(screen.queryByRole("button", { name: "排课" })).toBeNull();
+    cleanup();
+    function RestrictedQuickView() {
+      const { setRole } = useDemo();
+      const [ready, setReady] = useState(false);
+      return ready ? (
+        <StudentQuickView id={state.students[1].id} onClose={() => {}} />
+      ) : (
+        <button
+          onClick={() => {
+            setRole("ops");
+            setReady(true);
+          }}
+        >
+          切换无排课权限角色
+        </button>
+      );
+    }
+    mount(<RestrictedQuickView />);
+    await testAct(async () => {
+      fireEvent.click(
+        screen.getByRole("button", { name: "切换无排课权限角色" }),
+      );
+    });
+    expect(screen.queryByRole("button", { name: "排课" })).toBeNull();
   });
 });

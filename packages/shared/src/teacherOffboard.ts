@@ -1,6 +1,11 @@
 import { operationsNow } from "./clock";
 import { cancelForRebooking, isUnstartedBooking } from "./classInChanges";
 import {
+  computeLeadMinutes,
+  deriveTeacherCancelOutcomeCode,
+} from "./lessonOutcome";
+import { rememberLessonPay } from "./halfMonthPayroll";
+import {
   addDays,
   schedulingNow,
   type Account,
@@ -93,7 +98,9 @@ export function pushOffboardTeacherMessage(
     teacherId: string;
     category?: TeacherMessage["category"];
     title: string;
+    titleEn?: string;
     body: string;
+    bodyEn?: string;
     recordedAt: string;
     operator: string;
     targetPath?: string;
@@ -111,8 +118,11 @@ export function pushOffboardTeacherMessage(
     id: crypto.randomUUID(),
     teacherId: input.teacherId,
     category: input.category ?? "system",
+    topic: "other",
     title: input.title,
+    ...(input.titleEn ? { titleEn: input.titleEn } : {}),
     body: input.body,
+    ...(input.bodyEn ? { bodyEn: input.bodyEn } : {}),
     createdAt: input.recordedAt,
     targetPath: input.targetPath ?? "/messages",
     relatedId: input.relatedId,
@@ -212,6 +222,53 @@ export type OffboardTransitionContext = {
   getProgress?: ScheduleProgressLookup;
 };
 
+function resolveOffboardNoticeAt(
+  teacher: Teacher,
+  lesson: Pick<Lesson, "date">,
+  fallbackAt: string,
+): string {
+  const ob = teacher.offboarding;
+  if (!ob) return fallbackAt;
+  if (
+    ob.effectiveDateMovedEarlierAt &&
+    ob.previousEffectiveDate &&
+    lesson.date <= ob.previousEffectiveDate
+  ) {
+    return ob.effectiveDateMovedEarlierAt;
+  }
+  return ob.requestedAt || fallbackAt;
+}
+
+function applyOffboardCancelToLesson(
+  data: DemoState,
+  teacher: Teacher,
+  course: Lesson,
+  ctx: OffboardTransitionContext,
+) {
+  const noticeAt = resolveOffboardNoticeAt(teacher, course, ctx.recordedAt);
+  const lead = computeLeadMinutes(course, noticeAt);
+  const code =
+    lead !== null
+      ? deriveTeacherCancelOutcomeCode(lead)
+      : "pre_teacher_leave_gt_5d";
+  course.cancellation = {
+    kind: "老师离职",
+    at: noticeAt,
+    responsibility: "老师",
+    waived: false,
+  };
+  course.outcome = {
+    code,
+    category: "teacher_offboard",
+    source: "system",
+    cancelledAt: noticeAt,
+    note: "老师离职，不扣学员课时",
+    updatedAt: ctx.recordedAt,
+    updatedBy: ctx.operator,
+  };
+  rememberLessonPay(data, course, ctx.recordedAt);
+}
+
 export function cancelTeacherLessonsAfterEffectiveDate(
   data: DemoState,
   teacher: Teacher,
@@ -225,21 +282,7 @@ export function cancelTeacherLessonsAfterEffectiveDate(
       isUnstartedBooking(l, ctx.nowMs),
   );
   for (const course of canceledLessons) {
-    course.cancellation = {
-      kind: "老师离职",
-      at: ctx.recordedAt,
-      responsibility: "平台",
-      waived: true,
-    };
-    course.outcome = {
-      code: "pre_teacher_offboard",
-      source: "system",
-      cancelledAt: ctx.recordedAt,
-      waived: true,
-      note: "老师离职，不扣学员课时",
-      updatedAt: ctx.recordedAt,
-      updatedBy: ctx.operator,
-    };
+    applyOffboardCancelToLesson(data, teacher, course, ctx);
   }
   const impactedStudents = data.students.filter(
     (s) =>
@@ -259,6 +302,9 @@ export function cancelTeacherLessonsAfterEffectiveDate(
       teacher.id,
       effectiveDate,
       ctx.nowMs,
+      undefined,
+      "teacher_offboard",
+      true,
     );
     if (["停课", "结课", "退费"].includes(s.status)) continue;
     const canceled = canceledLessons.filter((l) => l.studentId === s.id);
@@ -291,21 +337,7 @@ export function finalizeTeacherOffboard(
     (l) => l.teacherId === teacher.id && isUnstartedBooking(l, ctx.nowMs),
   );
   for (const course of remainingLessons) {
-    course.cancellation = {
-      kind: "老师离职",
-      at: ctx.recordedAt,
-      responsibility: "平台",
-      waived: true,
-    };
-    course.outcome = {
-      code: "pre_teacher_offboard",
-      source: "system",
-      cancelledAt: ctx.recordedAt,
-      waived: true,
-      note: "老师离职，不扣学员课时",
-      updatedAt: ctx.recordedAt,
-      updatedBy: ctx.operator,
-    };
+    applyOffboardCancelToLesson(data, teacher, course, ctx);
   }
   const related = data.students.filter(
     (s) =>
@@ -341,6 +373,9 @@ export function finalizeTeacherOffboard(
       teacher.id,
       undefined,
       ctx.nowMs,
+      undefined,
+      "teacher_offboard",
+      true,
     );
     if (s.teacherId === teacher.id) {
       s.teacherId = "";
@@ -405,8 +440,10 @@ export function finalizeTeacherOffboard(
   if (linkedAccount) linkedAccount.enabled = false;
   pushOffboardTeacherMessage(data, {
     teacherId: teacher.id,
-    title: "离职已生效通知 / Offboarding Effective",
+    title: "离职已生效通知",
+    titleEn: "Offboarding Effective",
     body: `您的离职已正式生效，离职生效及薪资结算截止时间为 ${effectiveDate}（含当天）。相关教学安排已解除${disabledAccount ? "，老师端登录账号已同步停用" : ""}。`,
+    bodyEn: `Your offboarding is now effective. Effective & payroll cutoff date: ${effectiveDate} (inclusive). Teaching assignments have been released${disabledAccount ? " and your teacher portal login has been disabled" : ""}.`,
     recordedAt: ctx.recordedAt,
     operator: ctx.operator,
     relatedId: `offboard-completed:${teacher.id}:${effectiveDate}`,
@@ -454,8 +491,10 @@ export function confirmTeacherOffboard(
   offboarding.confirmedAt ||= ctx.recordedAt;
   pushOffboardTeacherMessage(data, {
     teacherId: teacher.id,
-    title: "离职申请已确认生效 / Offboarding Scheduled",
+    title: "离职申请已确认生效",
+    titleEn: "Offboarding Scheduled",
     body: `您的离职前置手续已完成，离职生效及薪资结算截止时间为 ${effectiveDate}（含当天）。${effectiveDate} 之后的课程已取消，${effectiveDate} 及之前的既有课程照常进行，到期后将正式离职。`,
+    bodyEn: `Offboarding prerequisites are complete. Effective & payroll cutoff date: ${effectiveDate} (inclusive). Lessons after ${effectiveDate} have been cancelled, while existing lessons on or before ${effectiveDate} will continue as scheduled.`,
     recordedAt: ctx.recordedAt,
     operator: ctx.operator,
     relatedId: `offboard-scheduled:${teacher.id}:${offboarding.requestedAt}:${effectiveDate}`,

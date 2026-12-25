@@ -70,8 +70,11 @@ it("B队新增学员、共享订单、50分钟课、反馈与改名导出回导�
     duration: 50,
     material,
     confirmedTeacher: true,
+    overrideBookingRules: true,
+    operatorAccountId: data.accounts.find((a) => a.roleId === "admin")!.id,
   });
   const lesson = data.lessons.at(-1)!;
+  data.lessons.find((l) => l.id === lesson.id)!.status = "待确认";
   const report: Command = {
     type: "report.save",
     report: {

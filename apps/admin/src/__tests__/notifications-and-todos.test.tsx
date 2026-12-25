@@ -674,6 +674,19 @@ describe("通知「我已知晓」与全局「待办事项」页面", () => {
       reason: "测试取消课核实",
       responsibility: "平台",
     });
+    // V3：退费前先取消其余未开始课程
+    for (const other of demoRepository
+      .read()
+      .lessons.filter((l) => l.studentId === studentA.id && l.status === "未开始")) {
+      demoRepository.execute({
+        type: "lesson.cancel",
+        id: other.id,
+        responsibility: "学员",
+        kind: "退费",
+        outcomeCategory: "student_refund",
+        reason: "退费前取消未开始课程",
+      });
+    }
     // 退费操作不再产生「退费停用」待办
     demoRepository.execute({
       type: "student.lifecycle",

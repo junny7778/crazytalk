@@ -1,4 +1,5 @@
 export const STUDENT_FEEDBACK_MIN_WORDS = 80;
+export const STUDENT_FEEDBACK_CUTOFF_OPTION_COUNT = 6;
 
 const SHORT_MONTHS = [
   "Jan",
@@ -88,24 +89,43 @@ export function formatFeedbackDateShort(
   return `${match[2]}/${match[3]}`;
 }
 
-function shiftMonthPeriod(year: number, month: number, deltaMonths: number) {
-  const d = new Date(Date.UTC(year, month - 1 + deltaMonths, 1));
-  return {
-    year: d.getUTCFullYear(),
-    month: d.getUTCMonth() + 1,
-  };
+function periodToHalfIndex(period: string): number | null {
+  const match = period.match(/^(\d{4})-(0[1-9]|1[0-2])-([12])$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const half = Number(match[3]);
+  return year * 24 + (month - 1) * 2 + (half - 1);
+}
+
+function halfIndexToPeriod(index: number): string {
+  const year = Math.floor(index / 24);
+  const rem = index - year * 24;
+  const month = Math.floor(rem / 2) + 1;
+  const half = (rem % 2) + 1;
+  return `${year}-${String(month).padStart(2, "0")}-${half}`;
+}
+
+export function isFutureFeedbackPeriod(
+  period: string,
+  anchorDate: string,
+): boolean {
+  const targetIndex = periodToHalfIndex(period);
+  const currentIndex = periodToHalfIndex(feedbackPeriodForDate(anchorDate));
+  if (targetIndex === null || currentIndex === null) return false;
+  return targetIndex > currentIndex;
 }
 
 export function buildCutoffOptions(
   anchorDate: string,
+  count = STUDENT_FEEDBACK_CUTOFF_OPTION_COUNT,
 ): { period: string; zhLabel: string; enLabel: string }[] {
   const anchorPeriod = feedbackPeriodForDate(anchorDate);
-  const [y, m] = anchorPeriod.slice(0, 7).split("-").map(Number);
+  const anchorIndex = periodToHalfIndex(anchorPeriod);
+  if (anchorIndex === null || count <= 0) return [];
   const periods: string[] = [];
-  for (let delta = -1; delta <= 2; delta++) {
-    const { year, month } = shiftMonthPeriod(y, m, delta);
-    const ym = `${year}-${String(month).padStart(2, "0")}`;
-    periods.push(`${ym}-1`, `${ym}-2`);
+  for (let offset = count - 1; offset >= 0; offset--) {
+    periods.push(halfIndexToPeriod(anchorIndex - offset));
   }
   return periods.map((period) => ({
     period,

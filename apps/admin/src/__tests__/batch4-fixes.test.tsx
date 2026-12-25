@@ -88,10 +88,10 @@ describe("Batch 4 L3/L4/L6/G10/G12/L5 验收", () => {
     expect(teacherHtml).toContain("/brand/logo-symbol.webp");
   });
 
-  it("L4: Toast 浮层定位改至右下角且不拦截空白区域点击", () => {
+  it("L4: Toast 浮层定位居中且不拦截空白区域点击", () => {
     const repoRoot = path.resolve(__dirname, "../../../..");
     const uiCss = readFileSync(path.join(repoRoot, "packages/ui/src/styles.css"), "utf8");
-    expect(uiCss).toMatch(/\.toast-stack\s*\{[^}]*bottom:\s*24px;[^}]*top:\s*auto;[^}]*pointer-events:\s*none;/s);
+    expect(uiCss).toMatch(/\.toast-stack\s*\{[^}]*top:\s*20px;[^}]*left:\s*50%;[^}]*pointer-events:\s*none;/s);
     expect(uiCss).toMatch(/\.toast\s*\{[^}]*pointer-events:\s*auto;/s);
   });
 });

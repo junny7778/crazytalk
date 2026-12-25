@@ -82,13 +82,13 @@ describe("可用时间与临时排课", () => {
     ).toBe(true);
     expect(screen.queryByRole("alert")).toBeNull();
   });
-  it("老师自定义排课只开放可授时段，支持分钟级起点", async () => {
+  it("老师自定义排课只开放可授时段，不可安排时段禁点", async () => {
     const data = demoRepository.read();
     const teacher = data.teachers[0];
     const student = data.students[2];
     student.owner = "Roma";
     student.ownerAccountId = "u3";
-    teacher.availability = [{ day: 5, start: "16:35", end: "17:00" }];
+    teacher.availability = [{ day: 5, start: "16:30", end: "17:00" }];
     teacher.availabilityFrom = "";
     data.lessons = [];
     data.leaves = [];
@@ -100,12 +100,12 @@ describe("可用时间与临时排课", () => {
     fireEvent.click(outside);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("button", { name: "确认时段" })).toBeNull();
-    await clickSchedule(/2026-11-20 16:35 可排课/);await clickSchedule("确认时段");await selectStudentCard(student.name);
+    await clickSchedule(/2026-11-20 16:30 可排课/);await clickSchedule("确认时段");await selectStudentCard(student.name);
     expect(demoRepository.read().lessons).toHaveLength(0);
     await clickSchedule("确定排课");
     expect(demoRepository.read().lessons).toMatchObject([{
-      date: "2026-11-20", time: "16:35", studentId: student.id,
-      teacherId: teacher.id, kind: "临时课", status: "未开始",
+      date: "2026-11-20", time: "16:30", studentId: student.id,
+      teacherId: teacher.id, kind: "固定课", status: "未开始",
     }]);
     expect(demoRepository.read().teachers[0].availability).toEqual(teacher.availability);
   });

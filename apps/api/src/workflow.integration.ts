@@ -39,6 +39,24 @@ export async function verifyWorkflows(
   for (const [studentId, time] of [[existing.id, "11:00"], [sibling.id, "12:00"]])
     await send({ type: "lesson.schedule", studentId, teacherId: firstLesson.teacherId,
       slots: [{ date: firstLesson.date, time }], duration: 25, kind: "临时课", material: firstLesson.material, confirmedTeacher: true });
+  const refundBlocked = await send(
+    { type: "student.lifecycle", studentId: existing.id, status: "退费", reason: "存在未开始课程应先拦截" },
+    admin,
+    400,
+  );
+  assert.match(JSON.stringify(refundBlocked), /请先取消相关课程后再办理退费/);
+  const preCancel = await read();
+  const unstartedSharedIds = preCancel.lessons
+    .filter((l) => (l.studentId === existing.id || l.studentId === sibling.id) && l.status === "未开始")
+    .map((l) => l.id);
+  assert.ok(unstartedSharedIds.length >= 3);
+  await send({
+    type: "lesson.cancelBatch",
+    ids: unstartedSharedIds,
+    responsibility: "学员",
+    kind: "学员请假",
+    reason: "退费前批量取消未开始课程",
+  });
   const beforeRefund = await read();
   await send({ type: "student.lifecycle", studentId: existing.id, status: "退费", reason: "只验证停用流程不执行资金退款" });
   const refunded = await read();
@@ -98,7 +116,7 @@ export async function verifyWorkflows(
       ],
     },
     admin,
-    400,
+    403,
   );
   assert.equal((await read()).students.length, state.students.length);
 

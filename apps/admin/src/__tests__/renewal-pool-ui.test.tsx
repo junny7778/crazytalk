@@ -396,7 +396,7 @@ describe("待续费池与续费统计 UI 验收", () => {
 
     // Fill stars + note + reason and submit atomically
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("combobox"));
+      fireEvent.click(screen.getByRole("combobox", { name: /综合评价/ }));
     });
     await testAct(async () => {
       fireEvent.click(screen.getByRole("option", { name: "4 星" }));
@@ -500,7 +500,7 @@ describe("待续费池与续费统计 UI 验收", () => {
     });
     await testAct(async () => {
       fireEvent.click(within(dialog).getByLabelText("同时将本轮续费标记为「不续费」"));
-      fireEvent.click(within(dialog).getByRole("combobox"));
+      fireEvent.click(within(dialog).getByRole("combobox", { name: /综合评价/ }));
     });
     await testAct(async () => {
       fireEvent.click(screen.getByRole("option", { name: "4 星" }));

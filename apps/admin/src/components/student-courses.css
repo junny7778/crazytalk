@@ -42,7 +42,8 @@
 .sc-lesson-table td:nth-child(6),
 .sc-lesson-table td:nth-child(7),
 .sc-lesson-table td:nth-child(8),
-.sc-lesson-table td:nth-child(10) {
+.sc-lesson-table td:nth-child(9),
+.sc-lesson-table td:nth-child(11) {
   white-space: nowrap;
 }
 .sc-lesson-table td:nth-child(5) {
@@ -50,7 +51,7 @@
   max-width: 180px;
   overflow-wrap: anywhere;
 }
-.sc-lesson-table td:nth-child(9) {
+.sc-lesson-table td:nth-child(10) {
   min-width: 140px;
   max-width: 240px;
   white-space: normal;
@@ -86,7 +87,7 @@
   font-size: 14px;
 }
 .sc-calendar-scroll {
-  max-height: 640px;
+  max-height: 680px;
   overflow: auto;
   border: 1px solid var(--ct-gray-200);
   border-radius: 12px;
@@ -94,7 +95,7 @@
 .sc-calendar {
   min-width: 0;
   display: grid;
-  grid-template-columns: 52px repeat(7, minmax(96px, 1fr));
+  grid-template-columns: 52px repeat(7, minmax(112px, 1fr));
 }
 .sc-time-head,
 .sc-day-head {
@@ -136,24 +137,39 @@
   background: repeating-linear-gradient(
     to bottom,
     transparent 0px,
-    transparent 119px,
-    var(--ct-gray-200) 119px,
-    var(--ct-gray-200) 120px
+    transparent 159px,
+    var(--ct-gray-200) 159px,
+    var(--ct-gray-200) 160px
   );
 }
 .sc-calendar-day:last-child {
   border-right: 0;
 }
-.sc-calendar-lesson {
+.sc-calendar-lesson-anchor {
   position: absolute;
+  display: block;
+  max-width: none;
+  vertical-align: top;
+  container-type: inline-size;
+  z-index: 1;
+}
+.sc-calendar-lesson-anchor:hover,
+.sc-calendar-lesson-anchor:focus-within {
+  z-index: 4;
+}
+.sc-calendar-lesson {
+  position: relative;
+  width: 100%;
+  height: 100%;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  justify-content: center;
-  padding: 6px;
+  justify-content: flex-start;
+  gap: 3px;
+  padding: 5px 6px;
   border: 1px solid var(--ct-gray-200);
-  border-left: 3px solid var(--ct-brand-700);
+  border-left: 3px solid var(--cal-accent, var(--ct-brand-700));
   border-radius: 7px;
   background: var(--ct-gray-50);
   text-align: left;
@@ -161,29 +177,258 @@
   color: var(--ct-gray-900);
   overflow: hidden;
   font: inherit;
+  transition: box-shadow 0.14s ease;
+}
+.sc-calendar-lesson:hover {
+  box-shadow: 0 3px 10px rgba(31, 35, 41, 0.1);
 }
 .sc-calendar-lesson:focus-visible {
   outline: 2px solid var(--ct-gray-500);
   outline-offset: 1px;
 }
-.sc-calendar-lesson strong,
-.sc-calendar-lesson span {
-  display: block;
-  font-size: 11px;
-  line-height: 16px;
+.sc-calendar-lesson-compact {
+  justify-content: center;
+  gap: 2px;
+  padding: 4px 6px;
+}
+.cal-card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  line-height: 15px;
   flex-shrink: 0;
+}
+.sc-calendar-lesson:not(.sc-calendar-lesson-compact) .cal-card-head {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+.cal-card-time {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cal-card-end {
+  font-weight: 500;
+}
+.cal-card-person {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
+  min-width: 0;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ct-gray-800);
+}
+@container (max-width: 112px) {
+  .sc-calendar-lesson-compact .cal-card-end {
+    display: none;
+  }
+}
+.cal-card-status {
+  min-width: 0;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.sc-calendar-lesson-compact {
-  padding-block: 5px;
+.cal-card-status.is-multiline {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  word-break: break-word;
+  overflow: hidden;
+  line-height: 15px;
+}
+.sc-calendar-lesson:not(.sc-calendar-lesson-compact) .cal-card-status {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  word-break: break-word;
+  overflow: hidden;
+  line-height: 16px;
+}
+.cal-card-extra {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  flex-shrink: 0;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 15px;
+}
+.sc-calendar-lesson:not(.sc-calendar-lesson-compact) .cal-card-extra {
+  flex-wrap: wrap;
+  row-gap: 1px;
+}
+.cal-card-extra-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+.cal-card-sep {
+  opacity: 0.55;
+  flex-shrink: 0;
+}
+.cal-card-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.cal-card-tag.is-info {
+  color: var(--ct-info);
+}
+.cal-card-tag.is-success {
+  color: var(--ct-success);
+}
+.cal-card-tag.is-danger {
+  color: var(--ct-danger);
 }
 .sc-calendar-lesson.sc-cancelled {
   border-left-color: var(--ct-gray-500);
 }
-.sc-cancelled strong {
+.sc-cancelled .cal-card-time {
   text-decoration: line-through;
+}
+.cal-hover-card {
+  min-width: 248px;
+  max-width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ct-gray-700);
+}
+.cal-hover-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ct-gray-100);
+}
+.cal-hover-head strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ct-gray-900);
+  font-variant-numeric: tabular-nums;
+}
+.cal-hover-duration {
+  font-size: 11px;
+  color: var(--ct-gray-500);
+}
+.cal-hover-status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ct-gray-100);
+}
+.cal-hover-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cal-hover-label {
+  flex: 0 0 52px;
+  font-size: 11px;
+  color: var(--ct-gray-500);
+}
+.cal-hover-value-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+.cal-hover-value-row strong {
+  font-weight: 600;
+  color: var(--ct-gray-900);
+}
+.cal-hover-primary-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  background: var(--ct-gray-100);
+  color: var(--ct-gray-700);
+}
+.cal-hover-primary-pill[data-status="待上课"] {
+  background: var(--ct-info-bg);
+  color: var(--ct-info);
+}
+.cal-hover-primary-pill[data-status="待确认"] {
+  background: var(--ct-warning-bg);
+  color: var(--ct-warning);
+}
+.cal-hover-primary-pill[data-status="课后异常"] {
+  background: var(--ct-purple-bg);
+  color: var(--ct-purple);
+}
+.cal-hover-primary-pill[data-status="完课"] {
+  background: var(--ct-success-bg);
+  color: var(--ct-success);
+}
+.cal-hover-primary-pill[data-status="课中异常"] {
+  background: var(--ct-danger-bg);
+  color: var(--ct-danger);
+}
+.cal-hover-primary-pill[data-status="课前取消"] {
+  background: var(--ct-gray-100);
+  color: var(--ct-gray-700);
+}
+.cal-hover-meta {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cal-hover-meta > div {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.cal-hover-meta dt {
+  flex: 0 0 52px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--ct-gray-500);
+}
+.cal-hover-meta dd {
+  margin: 0;
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--ct-gray-800);
+  word-break: break-word;
+}
+.cal-hover-note {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.cal-hover-foot {
+  padding-top: 6px;
+  border-top: 1px solid var(--ct-gray-100);
+  font-size: 11px;
+  color: var(--ct-gray-400);
 }
 .sc-current-progress {
   display: flex;
@@ -364,6 +609,19 @@
   padding: 18px;
   border-radius: 12px;
   background: var(--ct-gray-50);
+}
+.sc-editor h3 {
+  margin: 0;
+}
+.sc-editor .sc-caption {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ct-gray-500);
+}
+.sc-editor-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .sc-balance {
   margin: 0;

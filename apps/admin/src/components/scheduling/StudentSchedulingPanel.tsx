@@ -15,6 +15,7 @@ import {
   addDays,
   teacherFit,
   getFixedSchedulePlans,
+  resolveEffectiveActorAccountId,
   type FixedPlan,
   getStudentScheduleProgress,
   type Student,
@@ -51,7 +52,8 @@ export function StudentSchedulingPanel({
   onIntentSaved: () => void;
   student: Student;
 }) {
-  const { data, act, can, preview } = useDemo();
+  const { data, act, can, preview, roleId, accountId } = useDemo();
+  const actorAccountId = resolveEffectiveActorAccountId(data, roleId, accountId);
   const toast = useToast();
   const books = useMemo(() => studentMaterials(data, student), [data, student]);
   const saved = useMemo(() => {
@@ -123,9 +125,9 @@ export function StudentSchedulingPanel({
   const fixedPlans = useMemo(
     () =>
       !editingIntent && saved?.mode === "fixed"
-        ? getFixedSchedulePlans(data, student.id, saved)
+        ? getFixedSchedulePlans(data, student.id, saved, actorAccountId)
         : [],
-    [data, student.id, saved, editingIntent],
+    [data, student.id, saved, editingIntent, actorAccountId],
   );
   const sortedPlans = fixedPlans
     .filter((plan) =>
@@ -421,11 +423,11 @@ export function StudentSchedulingPanel({
       {saved?.mode === "fixed" && !editingIntent && (
         <section className="schedule-plan-section" aria-label="推荐排课方案">
           <div className="row between"><h4>推荐排课方案</h4><input aria-label="搜索推荐老师" placeholder="搜索老师姓名" value={query} onChange={e => setQuery(e.target.value)}/></div>
-          <p className="muted">限定匹配同队伍（{studentOrg.team}）且可授当前教材的老师（同队各组共享、不限渠道/项目），默认优先当前任课老师；确认前可调整单节。</p>
+          <p className="muted">每个方案固定匹配 1 位同队伍（{studentOrg.team}）且可授当前教材的老师（同队各组共享、不限渠道/项目），有可排时间优先、默认优先当前任课老师；确认前可在日历中手动调整。</p>
           <div className="schedule-recommendation-grid">{sortedPlans.map(plan => {
             const teacher = data.teachers.find(t => t.id === plan.primaryTeacherId)!;
             const fit = teacherFit(data, student, teacher);
-            const names = [...new Set(plan.slots.map(s => s.teacherId).filter(Boolean))];
+            const weeklyFull = plan.matchedWeeklySlots >= plan.requiredWeeklySlots;
             return <article className="schedule-match-card" key={teacher.id}>
               <div className="schedule-match-heading"><Avatar name={teacher.name}/><strong>{teacher.name}</strong>{student.teacherId === teacher.id && <Badge tone="info">当前任课老师</Badge>}{teacher.needConfirm && <Badge tone="warning">排课前请联系老师</Badge>}<Badge tone={plan.complete ? "success" : "warning"}>方案可排 {plan.coveredCount}/{plan.requiredCount} 节</Badge></div>
               <dl className="schedule-plan-details">
@@ -445,19 +447,26 @@ export function StudentSchedulingPanel({
                   </dd>
                 </div>
               </dl>
-              <dl className="schedule-plan-details"><div><dt>主老师承担</dt><dd>{plan.primaryCount} 节</dd></div><div><dt>整个方案</dt><dd>可排 {plan.coveredCount}/{plan.requiredCount} 节 · {plan.teacherCount} 位老师</dd></div>{plan.teacherCount > 1 && <div><dt>老师分工</dt><dd>{names.map(id => `${data.teachers.find(t => t.id === id)?.name} ${plan.slots.filter(s => s.teacherId === id).length} 节`).join(" · ")}</dd></div>}<div><dt>待安排</dt><dd>{plan.requiredCount - plan.coveredCount} 节</dd></div><div><dt>本周已排课数</dt><dd>{data.lessons.filter(l => l.teacherId === teacher.id && l.status !== "已取消" && l.date >= workloadStart && l.date < addDays(workloadStart, 7)).length} 节（所有学员）</dd></div>
-                {names.filter(id => id !== teacher.id).map(id => {
-                  const backup = data.teachers.find(t => t.id === id)!;
-                  const match = teacherFit(data, student, backup);
-                  return <div key={id}>
-                    <dt>补充老师</dt>
-                    <dd>{backup.name} {backup.needConfirm && <Badge tone="warning">排课前请联系老师</Badge>} · 补充 {plan.slots.filter(s => s.teacherId === id).length} 节
-                      <div>{[...match.matchedPrimary, ...match.matchedSecondary].join("、") || "教材与时间符合要求"}；补充主老师无法覆盖的课次。</div>
-                    </dd>
-                  </div>;
-                })}
+              <dl className="schedule-plan-details">
+                <div><dt>可排课数</dt><dd>{plan.coveredCount}/{plan.requiredCount} 节</dd></div>
+                <div><dt>待安排</dt><dd>{plan.requiredCount - plan.coveredCount} 节</dd></div>
+                <div><dt>本周已排课数</dt><dd>{data.lessons.filter(l => l.teacherId === teacher.id && l.status !== "已取消" && l.date >= workloadStart && l.date < addDays(workloadStart, 7)).length} 节（所有学员）</dd></div>
+                <div>
+                  <dt>每周时间匹配</dt>
+                  <dd className="schedule-weekly-fit">
+                    {weeklyFull ? (
+                      <span className="schedule-weekly-fit-full">
+                        每周符合全部 {plan.requiredWeeklySlots} 个时间段
+                      </span>
+                    ) : (
+                      <span className="schedule-weekly-fit-short">
+                        仅符合 {plan.matchedWeeklySlots} 个时间段
+                      </span>
+                    )}
+                  </dd>
+                </div>
               </dl>
-              <div className="schedule-match-actions"><Button variant="primary" disabled={!plan.coveredCount || !!accountIssue || preview || !can("schedule.create")} onClick={() => onFixedPlan(plan, saved)}>查看排课方案</Button><Button variant="ghost" onClick={() => onViewTeacher(teacher.id)}>查看老师资料</Button></div>
+              <div className="schedule-match-actions"><Button variant="primary" disabled={!plan.primaryCount || !plan.coveredCount || !!accountIssue || preview || !can("schedule.create")} onClick={() => onFixedPlan(plan, saved)}>查看排课方案</Button><Button variant="ghost" onClick={() => onViewTeacher(teacher.id)}>查看老师资料</Button></div>
             </article>;
           })}</div>
           {!sortedPlans.length && <EmptyState title="暂无可排课方案" description="请核对老师可授教材、学员时间或修改搜索条件。"/>}

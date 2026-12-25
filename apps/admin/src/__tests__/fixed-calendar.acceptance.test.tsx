@@ -28,6 +28,7 @@ function setup(windowEnd = "19:25", frequency = 1, weeks = 2, dailyLimit = 1) {
     t.team = "B队";
     t.group = "一组";
     t.categories = ["少儿"];
+    t.tags = [];
     t.availabilityFrom = "";
     t.availability = [{ day: 1, start: "19:00", end: "21:00" }];
   });

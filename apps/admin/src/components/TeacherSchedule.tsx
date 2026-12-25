@@ -1,9 +1,18 @@
 import { CourseViewSwitch } from "./CourseCalendarControls";
-import { isAvailable } from "@crazytalk/shared";
+import {
+  evaluateTeacherSlotLock,
+  isAvailable,
+  LESSON_PRIMARY_STATUSES,
+  operationsNow,
+  resolveEffectiveActorAccountId,
+  resolveLessonOutcome,
+  type Lesson,
+} from "@crazytalk/shared";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useDemo } from "@crazytalk/shared/react";
 import {
+  Badge,
   Button,
   DatePicker,
   EmptyState,
@@ -11,11 +20,16 @@ import {
   Select,
 } from "@crazytalk/ui";
 import LessonWeekCalendar from "./LessonWeekCalendar";
+import { formatCalendarSubLabel } from "./CalendarLessonCard";
 import TeacherFixedFreeView from "./TeacherFixedFreeView";
 import { StudentLessonDrawer } from "./StudentLessonDrawer";
 import ListPagination from "./ListPagination";
 export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
-  const { data } = useDemo();
+  const { data, roleId, accountId } = useDemo();
+  const actorAccountId = resolveEffectiveActorAccountId(data, roleId, accountId);
+  const now = operationsNow();
+  const outcomeOf = (lesson: Lesson) =>
+    resolveLessonOutcome(lesson, now, data.tasks);
   const [view, setView] = useState("list"),
     [freeScreenshotMode, setFreeScreenshotMode] = useState(false),
     [status, setStatus] = useState(""),
@@ -27,7 +41,7 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
     .filter(
       (l) =>
         l.teacherId === teacherId &&
-        (!status || l.status === status) &&
+        (!status || outcomeOf(l).primary === status) &&
         (view === "calendar" || !from || l.date >= from) &&
         (view === "calendar" || !to || l.date <= to),
     )
@@ -48,7 +62,7 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
         }}
       >
         <option value="">全部状态</option>
-        {["未开始", "待确认", "已完成", "缺席", "已取消"].map((value) => (
+        {LESSON_PRIMARY_STATUSES.map((value) => (
           <option key={value}>{value}</option>
         ))}
       </Select>
@@ -65,7 +79,7 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
               checked={freeScreenshotMode}
               onChange={(event) => setFreeScreenshotMode(event.target.checked)}
             />
-            仅看可固定空闲时间（截图模式）
+            查看老师空闲时间
           </label>
           {!freeScreenshotMode && <CourseViewSwitch value={view} onChange={setView} />}
         </div>
@@ -138,7 +152,14 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
               undefined,
               false,
               true,
-            ).length === 0
+            ).length === 0 &&
+            !evaluateTeacherSlotLock(data, {
+              teacherId,
+              date,
+              time,
+              duration: 25,
+              actorAccountId,
+            }).blocked
           }
         />
       ) : (
@@ -153,7 +174,9 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
                     "教材",
                     "时长",
                     "课程类型",
-                    "课程状态",
+                    "一级状态",
+                    "二级状态",
+                    "业务分类",
                     "操作",
                   ].map((t) => (
                     <th key={t}>{t}</th>
@@ -165,6 +188,8 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
                   .slice((currentPage - 1) * 25, currentPage * 25)
                   .map((l) => {
                     const student = data.students.find((item) => item.id === l.studentId);
+                    const resolved = outcomeOf(l);
+                    const subLabelText = formatCalendarSubLabel(l, resolved);
                     return (
                       <tr key={l.id}>
                         <td>
@@ -178,7 +203,26 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
                         <td>{l.material}</td>
                         <td>{l.duration} 分钟</td>
                         <td>{l.kind}</td>
-                        <td>{l.status}</td>
+                        <td>
+                          <Badge tone={resolved.tone}>{resolved.primary}</Badge>
+                        </td>
+                        <td>
+                          <div className="row wrap">
+                            {subLabelText ? (
+                              <Badge tone={resolved.tone}>{subLabelText}</Badge>
+                            ) : (
+                              <span className="muted">—</span>
+                            )}
+                            {resolved.waived && <Badge tone="info">已豁免</Badge>}
+                          </div>
+                        </td>
+                        <td>
+                          {resolved.categoryLabel ? (
+                            <Badge tone="neutral">{resolved.categoryLabel}</Badge>
+                          ) : (
+                            <span className="muted">—</span>
+                          )}
+                        </td>
                         <td>
                           <Button
                             size="sm"

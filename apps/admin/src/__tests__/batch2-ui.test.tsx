@@ -183,11 +183,13 @@ describe("Batch 2 UI Fixes (G3/G4/G5/G7)", () => {
 
     const coursesView = mountAdmin(
       `/students/${student.id}`,
-      <StudentCourses student={student} onReschedule={vi.fn()} />,
+      <StudentCourses student={student} />,
     );
-    expect(await screen.findByText("ClassIn：已确认课堂")).toBeTruthy();
-    const syncErrorLink = screen.getByRole("link", { name: "同步异常" });
+    const syncErrorLink = await screen.findByRole("link", { name: "同步异常" });
     expect(syncErrorLink.getAttribute("href")).toContain(failedLesson.id);
+    // 正常已同步及历史未核验课程不在列表主表刷屏展示 ClassIn 状态
+    expect(screen.queryByText(/ClassIn：已确认课堂/)).toBeNull();
+    expect(screen.queryByText(/ClassIn：历史未核验/)).toBeNull();
     coursesView.unmount();
 
     mountAdmin(

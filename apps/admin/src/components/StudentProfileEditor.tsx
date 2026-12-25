@@ -58,13 +58,20 @@ export default function StudentProfileEditor({
   const toast = useToast();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const [draft, setDraft] = useState<StudentProfileInput>(() =>
-    student ? studentProfileSchema.parse({
+  const [draft, setDraft] = useState<StudentProfileInput>(() => {
+    if (!student) return emptyStudentProfile();
+    const raw = {
       ...student,
       ...studentSurveyDetails(student),
       ...(!can("field.student_phone") && { phone: "", email: "" }),
-    }) : emptyStudentProfile(),
-  );
+    };
+    const direct = studentProfileSchema.safeParse(raw);
+    if (direct.success) return direct.data;
+    // Email input is no longer shown in the form; sanitize malformed legacy email so editing never crashes or blocks saving.
+    const sanitized = studentProfileSchema.safeParse({ ...raw, email: "" });
+    if (sanitized.success) return sanitized.data;
+    return { ...emptyStudentProfile(), ...raw, email: "" } as StudentProfileInput;
+  });
   const organization = studentOrganization(data.accounts, draft.owner, draft.roster, draft.ownerAccountId);
   const [error, setError] = useState("");
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -100,7 +107,13 @@ export default function StudentProfileEditor({
       setFieldErrors({ chineseName: "请填写学生中文名" });
       return;
     }
-    const parsed = studentProfileSchema.safeParse({...draft, name: draft.chineseName.trim(), chineseName: draft.chineseName.trim(), englishName: draft.englishName?.trim() || ""});
+    const parsed = studentProfileSchema.safeParse({
+      ...draft,
+      email: "",
+      name: draft.chineseName.trim(),
+      chineseName: draft.chineseName.trim(),
+      englishName: draft.englishName?.trim() || "",
+    });
     if (!parsed.success) {
       setFieldErrors(
         Object.fromEntries(
@@ -136,9 +149,6 @@ export default function StudentProfileEditor({
         "chineseName",
         "groupName",
         "phone",
-        "email",
-        "age",
-        "ageText",
         "ageGroup",
         "membershipDuration",
         "listeningHours",
@@ -248,33 +258,6 @@ export default function StudentProfileEditor({
                 }
                 disabled={!!student && !can("field.student_phone")}
                 onChange={(event) => patch({ phone: event.target.value })}
-              />
-            </Field>
-            <Field error={fieldErrors.email} label="邮箱">
-              <input
-                inputMode="email"
-                autoComplete="email"
-                value={draft.email ?? ""}
-                disabled={!!student && !can("field.student_phone")}
-                onChange={(event) => patch({ email: event.target.value })}
-              />
-            </Field>
-            <Field error={fieldErrors.age} label="年龄">
-              <input
-                value={draft.age ?? (matchingSurveyOptions.ageGroup.some((option) => option === draft.ageText) ? "" : draft.ageText)}
-                onChange={(event) => {
-                  const value = event.target.value;
-                  patch({
-                    age:
-                      value !== "" && /^\d+(?:\.\d+)?$/.test(value)
-                        ? Number(value)
-                        : null,
-                    ageText:
-                      value !== "" && !/^\d+(?:\.\d+)?$/.test(value)
-                        ? value
-                        : "",
-                  });
-                }}
               />
             </Field>
             <Field label="性别">

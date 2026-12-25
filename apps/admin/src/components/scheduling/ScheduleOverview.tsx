@@ -1,13 +1,16 @@
 import {
   availabilitySummary,
+  DEMO_TODAY,
   getScheduleCredits,
   schedulingBookingIssue,
+  summarizeTeacherSlotLocks,
+  TEACHER_SLOT_LOCK_PERMISSION,
   teacherSchedulingAccountIssue,
   type Student,
   type Teacher,
 } from "@crazytalk/shared";
 import { useDemo } from "@crazytalk/shared/react";
-import { Avatar, Button } from "@crazytalk/ui";
+import { Avatar, Badge, Button } from "@crazytalk/ui";
 import { Link } from "react-router-dom";
 import ClassInOperationFeedback from "../ClassInOperationFeedback";
 import StudentCourses from "../StudentCourses";
@@ -19,13 +22,11 @@ type Props = {
     | { kind: "student"; value: Student }
     | { kind: "teacher"; value: Teacher };
   onStart: (mode: "auto" | "custom" | "temp") => void;
-  onReschedule: (id: string) => void;
   onTeacherProfile: () => void;
 };
 export function ScheduleOverview({
   person,
   onStart,
-  onReschedule,
   onTeacherProfile,
 }: Props) {
   const { data, can, preview } = useDemo();
@@ -78,9 +79,37 @@ export function ScheduleOverview({
               <Link to={`/students/${student.id}`}>查看学员档案</Link>
             ) : null
           ) : (
-            <Button variant="ghost" size="sm" onClick={onTeacherProfile}>
-              查看老师资料
-            </Button>
+            <div className="row wrap">
+              {teacher &&
+                (() => {
+                  const lockSum = summarizeTeacherSlotLocks(
+                    data.teacherSlotLocks,
+                    teacher.id,
+                    DEMO_TODAY,
+                  );
+                  return (
+                    <>
+                      {lockSum.lockedCount > 0 && (
+                        <Badge tone="warning">已锁 {lockSum.lockedCount}</Badge>
+                      )}
+                      {lockSum.assignedCount > 0 && (
+                        <Badge tone="info">已分配 {lockSum.assignedCount}</Badge>
+                      )}
+                      {can(TEACHER_SLOT_LOCK_PERMISSION) && (
+                        <Link
+                          className="btn btn-ghost btn-sm"
+                          to={`/teachers/${teacher.id}?tab=availability&subtab=locks`}
+                        >
+                          锁课管理
+                        </Link>
+                      )}
+                    </>
+                  );
+                })()}
+              <Button variant="ghost" size="sm" onClick={onTeacherProfile}>
+                查看老师资料
+              </Button>
+            </div>
           )}
         </div>
         {credits ? (
@@ -207,7 +236,6 @@ export function ScheduleOverview({
           key={student.id}
           student={student}
           timetableOnly
-          onReschedule={onReschedule}
         />
       ) : (
         <section

@@ -1,296 +1,741 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEMO_NOW } from "./clock";
 import { createSeed } from "./seed";
-import { transition } from "./domain";
-import { assertCommandAccess } from "./access";
-import { getStudentCancelEntitlement } from "./packageBalances";
+import {
+  assertCommandAccess,
+  CommandAccessError,
+} from "./access";
+import { autoSettleLessons, canAutoSettleLesson } from "./autoLessonSettlement";
+import {
+  findChangeTeacherBlockingLessons,
+  findStudentLifecycleBlockingLessons,
+  transition,
+} from "./domain";
 import { halfMonthStatement } from "./halfMonthPayroll";
 import {
-  LESSON_FINALIZED_PRIMARIES,
-  LESSON_OUTCOME_CODES_BY_PRIMARY,
+  LESSON_CANCEL_CATEGORY_META,
   LESSON_OUTCOME_META,
-  LESSON_PRIMARY_STATUSES,
+  deriveAttendanceOutcomeCode,
+  lessonOutcomeSchema,
   resolveLessonOutcome,
   type LessonOutcomeCode,
 } from "./lessonOutcome";
-import { needsLessonOutcomeReview } from "./lessonAttendance";
-import type { DemoState, Lesson } from "./model";
+import { getStudentCancelEntitlement } from "./packageBalances";
+import { migrateStudentLifecyclePermission } from "./organization";
+import {
+  configureBusinessClock,
+  permissionLabels,
+  resetBusinessClock,
+  type DemoState,
+  type Lesson,
+} from "./model";
 
-const PERIOD = "2026-11-1";
-const AFTER_PERIOD = Date.parse("2026-11-16T01:00:00+08:00");
-
-const opsActor: Parameters<typeof assertCommandAccess>[1] = {
-  accountId: "u2",
-  roleId: "ops",
-  name: "Rita",
-};
-const leadActor: Parameters<typeof assertCommandAccess>[1] = {
-  accountId: "u-lead",
-  roleId: "ops_lead",
-  name: "Grace",
-};
-
-function buildFixture(opts?: {
-  payMode?: "NP" | "OP";
-  rate?: number;
-  officeRate?: number;
-  purchaseKind?: "新购" | "续费";
-  purchaseUnits?: number;
-  duration?: 25 | 50;
-}) {
-  const data: DemoState = createSeed();
+function setupFixture(): {
+  data: DemoState;
+  studentId: string;
+  teacherId: string;
+  template: Lesson;
+} {
+  const data = createSeed();
   const student = data.students[0];
   const teacher = data.teachers[0];
-  const payMode = opts?.payMode ?? "NP";
-  const rate = opts?.rate ?? 180;
-  const officeRate = opts?.officeRate ?? 60;
-  const purchaseKind = opts?.purchaseKind ?? "新购";
-  const purchaseUnits = opts?.purchaseUnits ?? 72;
-  const duration = opts?.duration ?? 25;
-  const units = duration === 50 ? 2 : 1;
-
-  const u2 = data.accounts.find((a) => a.id === "u2");
-  if (u2) u2.scope = "全部";
-  data.accounts.push({
-    id: "u-lead",
-    phone: "13900009999",
-    name: "Grace",
-    roleId: "ops_lead",
-    scope: "全部",
-    enabled: true,
-  });
-
+  student.status = "在读";
+  student.balance = 72;
   Object.assign(teacher, {
-    payMode,
-    rate,
+    payMode: "NP",
+    rate: 180,
     startDate: "2026-10-01",
-    availabilityFrom: "2026-11-01",
-    availability:
-      payMode === "OP"
-        ? [{ day: 1, start: "19:00", end: "20:00" }]
-        : teacher.availability,
+    status: "在职",
   });
-  data.officePayRates = { [teacher.so]: officeRate };
+  data.officePayRates = { [teacher.so]: 60 };
   data.packageBalanceVersion = 2;
   data.orders = [
     {
-      id: "ord-1",
+      id: "ord-new-72",
       studentIds: [student.id],
-      units: purchaseUnits,
-      balance: purchaseUnits,
-      date: "2026-11-01",
-      kind: purchaseKind,
+      units: 72,
+      balance: 72,
+      date: "2026-10-01",
+      kind: "新购",
       channel: student.channel,
       project: student.project,
     },
   ];
   data.credits = [
     {
-      id: "cred-1",
-      orderId: "ord-1",
-      purchaseId: "ord-1",
+      id: "cred-new-72",
+      orderId: "ord-new-72",
+      purchaseId: "ord-new-72",
       purchaseStudentIds: [student.id],
       studentId: student.id,
-      date: "2026-11-01",
-      type: purchaseKind,
-      units: purchaseUnits,
-      balance: purchaseUnits,
-      note: purchaseKind,
+      date: "2026-10-01",
+      type: "新购",
+      units: 72,
+      balance: 72,
+      note: "新购 72 课时",
       operator: "Rita",
     },
   ];
-  student.balance = purchaseUnits;
-
-  const baseLesson: Lesson = {
-    ...data.lessons[0],
-    id: "lo-1",
-    studentId: student.id,
-    teacherId: teacher.id,
-    orderId: "ord-1",
-    date: "2026-11-02", // Monday
-    time: "19:00",
-    duration,
-    plannedUnits: units,
-    confirmedUnits: undefined,
-    status: "待确认",
-    attendance: "正常",
-    teacherAttendance: ["正常"],
-    studentAttendance: ["正常"],
-    classInAttendanceReceived: true,
-    deducted: false,
-    incident: undefined,
-    cancellation: undefined,
-    outcome: undefined,
-    requiresScreenshot: false,
-  };
-  data.lessons = [baseLesson];
+  data.lessons = [];
+  data.leaves = [];
   data.feedback = [];
   data.actions = [];
   data.reports = [];
-  data.settlements = [];
-  data.leaves = [];
   data.halfMonthPayroll = [];
-  return { data, student, teacher, lesson: baseLesson, units };
+  data.payRuleChanges = [];
+
+  const template: Lesson = {
+    id: "l-template",
+    studentId: student.id,
+    teacherId: teacher.id,
+    orderId: "ord-new-72",
+    date: "2026-10-10",
+    time: "19:00",
+    duration: 25,
+    plannedUnits: 1,
+    kind: "固定课",
+    material: "Wonders G1",
+    status: "待确认",
+    attendance: "正常",
+    deducted: false,
+    sync: "已同步",
+    syncReason: "",
+    leaveFlag: false,
+    conflict: false,
+    note: "",
+    teacherIn: "19:00",
+    teacherOut: "19:25",
+    studentIn: "19:00",
+    studentOut: "19:25",
+    requiresScreenshot: false,
+    classInAttendanceReceived: true,
+    teacherAttendance: ["正常"],
+    studentAttendance: ["正常"],
+  };
+
+  return { data, studentId: student.id, teacherId: teacher.id, template };
 }
 
-describe("二级课程状态体系（LessonOutcome）与规则闭环", () => {
-  it("20 个二级状态完整覆盖 4 个已结案一级状态，且全部存在元数据", () => {
-    expect(LESSON_PRIMARY_STATUSES).toEqual([
-      "待上课",
-      "待确认",
-      "完课",
-      "课前取消",
-      "课中异常",
-      "课后异常",
-    ]);
-    const allCodes = LESSON_FINALIZED_PRIMARIES.flatMap(
-      (p) => LESSON_OUTCOME_CODES_BY_PRIMARY[p],
-    );
-    expect(allCodes).toHaveLength(20);
-    expect(new Set(allCodes).size).toBe(20);
-    for (const code of allCodes) {
-      const meta = LESSON_OUTCOME_META[code];
-      expect(meta.code).toBe(code);
-      expect(meta.uiLabel.length).toBeGreaterThan(0);
-    }
+describe("最终确认单 V3 · 三级课程状态、固定 PHP 薪资、3h 拦截与前置清课规则", () => {
+  beforeEach(() => {
+    vi.spyOn(Date, "now").mockReturnValue(DEMO_NOW);
+    configureBusinessClock(DEMO_NOW);
   });
 
-  it("resolveLessonOutcome 兼容历史未写 outcome 的记录并正确映射二级状态", () => {
-    const { lesson } = buildFixture();
-    // 未来未开始 -> 待上课
+  afterEach(() => {
+    resetBusinessClock();
+    vi.restoreAllMocks();
+  });
+
+  it("1. 全部 19 个二级码 + 9 个三级业务分类独立解析，旧版存储数据可无损兼容映射", () => {
+    const { template } = setupFixture();
+
+    const preTeacher: Lesson = {
+      ...template,
+      id: "l-pre-t",
+      status: "已取消",
+      outcome: {
+        code: "pre_teacher_cancel_1_5d",
+        category: "teacher_schedule_adjust",
+        source: "system",
+      },
+    };
+    const r1 = resolveLessonOutcome(preTeacher);
+    expect(r1.primary).toBe("课前取消");
+    expect(r1.subLabel).toBe("老师取消1-5天");
+    expect(r1.category).toBe("teacher_schedule_adjust");
+    expect(r1.categoryLabel).toBe("老师课表调整");
+
+    const preStudent: Lesson = {
+      ...template,
+      id: "l-pre-s",
+      status: "已取消",
+      outcome: {
+        code: "pre_student_cancel_gt_3h",
+        category: "student_refund",
+        source: "manual",
+      },
+    };
+    const r2 = resolveLessonOutcome(preStudent);
+    expect(r2.primary).toBe("课前取消");
+    expect(r2.subLabel).toBe("学员3h前取消");
+    expect(r2.categoryLabel).toBe("退费");
+
+    // 历史旧码通过 Zod schema 与 resolveLessonOutcome 自动无损兼容
     expect(
-      resolveLessonOutcome(
-        { ...lesson, status: "未开始" },
-        Date.parse("2026-11-02T18:00:00+08:00"),
-      ),
-    ).toMatchObject({ primary: "待上课", uiLabel: "待上课", isUpcoming: true });
-    // 过期未开始 -> 待确认
+      lessonOutcomeSchema.parse({
+        code: "in_teacher_late",
+        source: "manual",
+        minutes: 4,
+      }),
+    ).toMatchObject({ code: "completed_teacher_late", minutes: 4 });
     expect(
-      resolveLessonOutcome(
-        { ...lesson, status: "未开始" },
-        Date.parse("2026-11-02T20:00:00+08:00"),
-      ),
-    ).toMatchObject({ primary: "待确认", uiLabel: "待确认", isPending: true });
-    // 历史已取消（老师 1-5 天）
+      lessonOutcomeSchema.parse({
+        code: "in_student_network",
+        source: "manual",
+      }),
+    ).toMatchObject({ code: "completed_student_network" });
     expect(
-      resolveLessonOutcome({
-        ...lesson,
-        status: "已取消",
-        cancellation: {
-          responsibility: "老师",
-          kind: "老师取消",
-          at: "2026-10-31T19:00:00+08:00",
-          waived: false,
-        },
+      lessonOutcomeSchema.parse({
+        code: "pre_change_teacher",
+        source: "system",
       }),
     ).toMatchObject({
-      primary: "课前取消",
-      code: "pre_teacher_cancel_1_5d",
-      uiLabel: "课前-老师取消1-5天",
+      code: "pre_student_cancel_gt_3h",
+      category: "change_teacher",
     });
-    // 历史拆分教务取消
-    for (const [kind, expectedCode] of [
-      ["换老师", "pre_change_teacher"],
-      ["换时间", "pre_change_time"],
-      ["停课", "pre_student_stop"],
-      ["老师离职", "pre_teacher_offboard"],
-    ] as const) {
-      expect(
-        resolveLessonOutcome({
-          ...lesson,
-          status: "已取消",
-          cancellation: {
-            responsibility: "平台",
-            kind,
-            at: "2026-11-01T10:00:00+08:00",
-            waived: false,
-          },
-        }).code,
-      ).toBe(expectedCode);
-    }
+    expect(
+      lessonOutcomeSchema.parse({
+        code: "post_cs_error_student_notified",
+        source: "manual",
+      }),
+    ).toMatchObject({ code: "post_error_student_notified" });
+
+    expect(Object.keys(LESSON_OUTCOME_META)).toHaveLength(19);
+    expect(Object.keys(LESSON_CANCEL_CATEGORY_META)).toHaveLength(9);
   });
 
-  it("课前-老师取消 24h 内扣 2x，1-5 天倒扣 0.5x（不发底薪），>5 天扣 0；更正档位优先尊重 outcome.code", () => {
-    const { data, teacher, lesson } = buildFixture();
-    const unstartedBase: Lesson = {
-      ...lesson,
-      status: "未开始",
-      attendance: "无数据",
-      teacherAttendance: undefined,
-      studentAttendance: undefined,
-      classInAttendanceReceived: false,
-      teacherIn: "",
-      teacherOut: "",
-      studentIn: "",
-      studentOut: "",
-    };
+  it("2. 固定 PHP 金额薪资矩阵（含 50 分钟 2 课时 ×2、NP 学员缺席/操作失误固定 50p 且 SO=0、PAB 全勤影响）", () => {
+    const { data, teacherId, template } = setupFixture();
+    const t = data.teachers.find((item) => item.id === teacherId)!;
+
     data.lessons = [
-      { ...unstartedBase, id: "tc-24h" },
-      { ...unstartedBase, id: "tc-3d", time: "20:00" },
-      { ...unstartedBase, id: "tc-6d", time: "21:00" },
+      // 25m 老师取消 24h 内 -> -100 php
+      {
+        ...template,
+        id: "p-tc-24h-25",
+        date: "2026-10-02",
+        status: "已取消",
+        outcome: { code: "pre_teacher_cancel_24h", category: "teacher_leave", source: "system" },
+      },
+      // 50m (2课时) 老师取消 24h 内 -> -200 php
+      {
+        ...template,
+        id: "p-tc-24h-50",
+        date: "2026-10-03",
+        duration: 50,
+        plannedUnits: 2,
+        status: "已取消",
+        outcome: { code: "pre_teacher_cancel_24h", category: "teacher_schedule_adjust", source: "system" },
+      },
+      // 50m 老师取消 1-5 天 -> -100 php (50 * 2)
+      {
+        ...template,
+        id: "p-tc-15d-50",
+        date: "2026-10-04",
+        duration: 50,
+        plannedUnits: 2,
+        status: "已取消",
+        outcome: { code: "pre_teacher_cancel_1_5d", category: "teacher_leave", source: "system" },
+      },
+      // 50m 老师缺席 -> -400 php (200 * 2)
+      {
+        ...template,
+        id: "p-tabs-50",
+        date: "2026-10-05",
+        duration: 50,
+        plannedUnits: 2,
+        status: "已完成",
+        outcome: { code: "in_teacher_absent", source: "manual" },
+      },
+      // 25m 老师学员缺席 -> -200 php
+      {
+        ...template,
+        id: "p-both-25",
+        date: "2026-10-06",
+        status: "已完成",
+        outcome: { code: "in_both_absent", source: "manual" },
+      },
+      // 50m 老师网络设备问题 -> -200 php (100 * 2)
+      {
+        ...template,
+        id: "p-tnet-50",
+        date: "2026-10-07",
+        duration: 50,
+        plannedUnits: 2,
+        status: "已完成",
+        outcome: { code: "in_teacher_network", source: "manual" },
+      },
+      // 25m 课中-老师早退 (≥5分) -> 不计薪，无额外违约扣款
+      {
+        ...template,
+        id: "p-tearly-in",
+        date: "2026-10-08",
+        status: "已完成",
+        outcome: { code: "in_teacher_early", source: "manual", minutes: 6 },
+      },
+      // 50m 课中-学员缺席 -> NP +100 php (50 * 2), SO = 0
+      {
+        ...template,
+        id: "p-sabs-50",
+        date: "2026-10-09",
+        duration: 50,
+        plannedUnits: 2,
+        status: "已完成",
+        outcome: { code: "in_student_absent", source: "manual" },
+      },
+      // 25m 课后-操作失误-学员已通知 -> NP +50 php, SO = 0
+      {
+        ...template,
+        id: "p-err-stu-25",
+        date: "2026-10-10",
+        status: "已完成",
+        outcome: { code: "post_error_student_notified", source: "manual" },
+      },
+      // 25m 课后-操作失误-老师已通知 -> 不计薪不扣款
+      {
+        ...template,
+        id: "p-err-tea-25",
+        date: "2026-10-11",
+        status: "已完成",
+        outcome: { code: "post_error_teacher_notified", source: "manual" },
+      },
+      // 25m 完课-学员迟到 & 完课-学员早退 & 完课-学员设备网络问题 -> 正常计薪 (180 / 60)
+      {
+        ...template,
+        id: "p-slate",
+        date: "2026-10-12",
+        status: "已完成",
+        deducted: true,
+        confirmedUnits: 1,
+        outcome: { code: "completed_student_late", source: "system" },
+      },
+      {
+        ...template,
+        id: "p-searly",
+        date: "2026-10-13",
+        status: "已完成",
+        deducted: true,
+        confirmedUnits: 1,
+        outcome: { code: "completed_student_early", source: "system" },
+      },
+      {
+        ...template,
+        id: "p-snet",
+        date: "2026-10-14",
+        status: "已完成",
+        deducted: true,
+        confirmedUnits: 1,
+        outcome: { code: "completed_student_network", source: "manual" },
+      },
     ];
-    let state = transition(data, {
-      type: "lesson.cancel",
-      id: "tc-24h",
-      responsibility: "老师",
-      kind: "老师取消",
-      cancelledAt: "2026-11-02T10:00:00+08:00",
-      reason: "突发情况",
-    }).data;
-    state = transition(state, {
-      type: "lesson.cancel",
-      id: "tc-3d",
-      responsibility: "老师",
-      kind: "老师取消",
-      cancelledAt: "2026-10-30T20:00:00+08:00",
-      reason: "提前3天取消",
-    }).data;
-    state = transition(state, {
-      type: "lesson.cancel",
-      id: "tc-6d",
-      responsibility: "老师",
-      kind: "老师请假",
-      cancelledAt: "2026-10-26T21:00:00+08:00",
-      reason: "提前6天请假",
-    }).data;
 
-    expect(state.lessons.map((l) => l.outcome?.code)).toEqual([
-      "pre_teacher_cancel_24h",
-      "pre_teacher_cancel_1_5d",
-      "pre_teacher_leave_gt_5d",
+    const stmt = halfMonthStatement(
+      data,
+      t,
+      "2026-10-1",
+      Date.parse("2026-10-16T01:00:00+08:00"),
+    );
+    const bySrc = (id: string) => stmt.rows.filter((r) => r.source === id);
+
+    expect(bySrc("p-tc-24h-25").map((r) => [r.category, r.teacher])).toEqual([["扣款", -100]]);
+    expect(bySrc("p-tc-24h-50").map((r) => [r.category, r.teacher])).toEqual([["扣款", -200]]);
+    expect(bySrc("p-tc-15d-50").map((r) => [r.category, r.teacher])).toEqual([["扣款", -100]]);
+    expect(bySrc("p-tabs-50").map((r) => [r.category, r.teacher])).toEqual([["扣款", -400]]);
+    expect(bySrc("p-both-25").map((r) => [r.category, r.teacher])).toEqual([["扣款", -200]]);
+    expect(bySrc("p-tnet-50").map((r) => [r.category, r.teacher])).toEqual([["扣款", -200]]);
+    expect(bySrc("p-tearly-in")).toEqual([]); // 不计薪无罚款
+    expect(bySrc("p-sabs-50")).toMatchObject([
+      { category: "底薪", title: "NP 学员缺席", teacher: 100, office: 0 },
     ]);
+    expect(bySrc("p-err-stu-25")).toMatchObject([
+      { category: "底薪", title: "NP 操作失误（学员已通知）", teacher: 50, office: 0 },
+    ]);
+    expect(bySrc("p-err-tea-25")).toEqual([]);
+    expect(bySrc("p-slate")).toMatchObject([{ category: "底薪", teacher: 180, office: 60 }]);
+    expect(bySrc("p-searly")).toMatchObject([{ category: "底薪", teacher: 180, office: 60 }]);
+    expect(bySrc("p-snet")).toMatchObject([{ category: "底薪", teacher: 180, office: 60 }]);
 
-    const rows = halfMonthStatement(state, teacher, PERIOD, AFTER_PERIOD).rows;
-    expect(rows.filter((r) => r.category === "底薪")).toEqual([]);
-    expect(rows.find((r) => r.source === "tc-24h")?.teacher).toBe(-360); // -2x
-    expect(rows.find((r) => r.source === "tc-3d")?.teacher).toBe(-90); // -0.5x (not +90!)
-    expect(rows.find((r) => r.source === "tc-6d")).toBeUndefined(); // 0 fine
+    // 验证「课后-操作失误-老师已通知」会取消全勤奖（PAB），而「操作失误-学员已通知」不影响 PAB
+    const pabFixture = setupFixture();
+    const pabTeacher = pabFixture.data.teachers[0];
+    pabFixture.data.payRuleChanges = [
+      { at: "2026-10-01T00:00:00+08:00", values: { ...halfMonthStatement(pabFixture.data, pabTeacher, "2026-10-1").rules, attendanceUnits: 1 } },
+    ];
+    pabFixture.data.lessons = [
+      { ...pabFixture.template, id: "pab-ok", date: "2026-10-02", status: "已完成", deducted: true, confirmedUnits: 1, outcome: { code: "completed", source: "system" } },
+      { ...pabFixture.template, id: "pab-stu-err", date: "2026-10-03", status: "已完成", deducted: false, outcome: { code: "post_error_student_notified", source: "manual" } },
+    ];
+    const withPab = halfMonthStatement(pabFixture.data, pabTeacher, "2026-10-1", Date.parse("2026-10-16T01:00:00+08:00"));
+    expect(withPab.rows.some((r) => r.key === "attendance-award")).toBe(true);
 
-    // 更正 24h 内取消 -> >5天请假（即使原取消时间戳在 24h 内，也应按更正后的 outcome.code 不扣违约金）
+    pabFixture.data.lessons.push({
+      ...pabFixture.template,
+      id: "pab-tea-err",
+      date: "2026-10-04",
+      status: "已完成",
+      deducted: false,
+      outcome: { code: "post_error_teacher_notified", source: "manual" },
+    });
+    const noPab = halfMonthStatement(pabFixture.data, pabTeacher, "2026-10-1", Date.parse("2026-10-16T01:00:00+08:00"));
+    expect(noPab.rows.some((r) => r.key === "attendance-award")).toBe(false);
+  });
+
+  it("3. 迟到上限 18p、早退 5 分钟分段（<5分上限 10p vs ≥5分课中早退返课时不计薪）、迟到>早退优先级", () => {
+    const { data, teacherId, template } = setupFixture();
+    const t = data.teachers.find((item) => item.id === teacherId)!;
+
+    data.lessons = [
+      // 同时迟到 3 分钟 + 轻微早退 2 分钟（<5分）：迟到 > 早退，仅扣迟到 6p（不叠加早退 4p）
+      {
+        ...template,
+        id: "t-late-and-mild-early",
+        date: "2026-10-02",
+        status: "待确认",
+        classInAttendanceReceived: true,
+        teacherAttendance: ["迟到"],
+        studentAttendance: ["正常"],
+        classInTeacherLateSeconds: 180,
+        classInTeacherEarlySeconds: 120,
+        classInTeacherLateMinutes: 3,
+        classInTeacherEarlyMinutes: 2,
+        classInTeacherExceptionMinutes: 3,
+      },
+      // 完课-老师早退 4分50秒（<300秒，向上取整 5 分钟）：上限 10p，正常计薪
+      {
+        ...template,
+        id: "t-mild-early-cap",
+        date: "2026-10-03",
+        status: "待确认",
+        classInAttendanceReceived: true,
+        teacherAttendance: ["早退"],
+        studentAttendance: ["正常"],
+        classInTeacherLateSeconds: 0,
+        classInTeacherEarlySeconds: 290,
+        classInTeacherEarlyMinutes: 5,
+        classInTeacherExceptionMinutes: 5,
+      },
+      // 完课-老师迟到 9分50秒（<600秒，向上取整 10 分钟）：上限 18p，正常计薪
+      {
+        ...template,
+        id: "t-late-cap",
+        date: "2026-10-04",
+        status: "待确认",
+        classInAttendanceReceived: true,
+        teacherAttendance: ["迟到"],
+        studentAttendance: ["正常"],
+        classInTeacherLateSeconds: 590,
+        classInTeacherEarlySeconds: 0,
+        classInTeacherLateMinutes: 10,
+        classInTeacherExceptionMinutes: 10,
+      },
+      // 课中-老师早退 5分00秒（>=300秒）：不计薪，无罚款
+      {
+        ...template,
+        id: "t-severe-early",
+        date: "2026-10-05",
+        status: "待确认",
+        classInAttendanceReceived: true,
+        teacherAttendance: ["早退"],
+        studentAttendance: ["正常"],
+        classInTeacherLateSeconds: 0,
+        classInTeacherEarlySeconds: 300,
+        classInTeacherEarlyMinutes: 5,
+        classInTeacherExceptionMinutes: 5,
+      },
+    ];
+
+    expect(deriveAttendanceOutcomeCode(data.lessons[0])).toBe("completed_teacher_late");
+    expect(deriveAttendanceOutcomeCode(data.lessons[1])).toBe("completed_teacher_early");
+    expect(deriveAttendanceOutcomeCode(data.lessons[2])).toBe("completed_teacher_late");
+    expect(deriveAttendanceOutcomeCode(data.lessons[3])).toBe("in_teacher_early");
+
+    const stmt = halfMonthStatement(
+      data,
+      t,
+      "2026-10-1",
+      Date.parse("2026-10-16T01:00:00+08:00"),
+    );
+    const bySrc = (id: string) => stmt.rows.filter((r) => r.source === id);
+    expect(bySrc("t-late-and-mild-early").map((r) => [r.category, r.title, r.teacher])).toEqual([
+      ["扣款", "老师迟到", -6],
+      ["底薪", "NP 正常完课", 180],
+    ]);
+    expect(bySrc("t-mild-early-cap").map((r) => [r.category, r.title, r.teacher])).toEqual([
+      ["扣款", "老师早退", -10],
+      ["底薪", "NP 正常完课", 180],
+    ]);
+    expect(bySrc("t-late-cap").map((r) => [r.category, r.title, r.teacher])).toEqual([
+      ["扣款", "老师迟到", -18],
+      ["底薪", "NP 正常完课", 180],
+    ]);
+    expect(bySrc("t-severe-early")).toEqual([]);
+
+    // 自动完结扣课：完课-*（含老师迟到/轻微早退/学员迟到/学员早退）自动完结，课中-老师早退(>=5分)不自动扣课
+    const autoNow = Date.parse("2026-10-10T00:00:00+08:00");
+    expect(canAutoSettleLesson(data.lessons[0], autoNow)).toBe(true);
+    expect(canAutoSettleLesson(data.lessons[1], autoNow)).toBe(true);
+    expect(canAutoSettleLesson(data.lessons[3], autoNow)).toBe(false);
+    const settled = autoSettleLessons(data, autoNow);
+    expect(settled.lessons.find((l) => l.id === "t-late-and-mild-early")?.outcome?.code).toBe("completed_teacher_late");
+    expect(settled.lessons.find((l) => l.id === "t-mild-early-cap")?.outcome?.code).toBe("completed_teacher_early");
+    expect(settled.lessons.find((l) => l.id === "t-severe-early")?.status).toBe("待确认");
+    expect(settled.lessons.find((l) => l.id === "t-severe-early")?.deducted).toBe(false);
+  });
+
+  it("4. 老师缺席自动补偿与更正冲回、老师网络问题改为返还 1 课时、三方共用 1 套餐 1 次免扣池", () => {
+    const { data, studentId, template } = setupFixture();
+    data.lessons = [
+      { ...template, id: "l-tnet", date: "2026-10-08", status: "待确认" },
+      { ...template, id: "l-both-1", date: "2026-10-09", status: "待确认", teacherAttendance: ["缺席"], studentAttendance: ["缺席"] },
+      { ...template, id: "l-sabs-2", date: "2026-10-10", status: "待确认", teacherAttendance: ["正常"], studentAttendance: ["缺席"] },
+      { ...template, id: "l-tabs-50", date: "2026-10-11", duration: 50, plannedUnits: 2, status: "待确认" },
+    ];
+
+    // 4a. 课中-老师网络设备问题：默认返还学员 1 课时（不扣课）
+    let state = transition(data, {
+      type: "lesson.resolve",
+      ids: ["l-tnet"],
+      decision: "不扣",
+      outcomeCode: "in_teacher_network",
+      reason: "老师端断网",
+    }).data;
+    expect(state.lessons.find((l) => l.id === "l-tnet")?.deducted).toBe(false);
+    expect(state.students[0].balance).toBe(72);
+
+    // 4b. 课中-老师学员缺席：使用新购 1 次免扣权益 -> 不扣课、无补偿，消耗共用额度（剩余 0/1）
+    state = transition(state, {
+      type: "lesson.resolve",
+      ids: ["l-both-1"],
+      decision: "不扣",
+      outcomeCode: "in_both_absent",
+      waiverMode: "entitlement",
+      reason: "师生均未进教室，使用套餐免扣",
+    }).data;
+    expect(state.lessons.find((l) => l.id === "l-both-1")?.outcome).toMatchObject({
+      code: "in_both_absent",
+      waived: true,
+      waiverType: "entitlement",
+    });
+    expect(state.lessons.find((l) => l.id === "l-both-1")?.outcome?.compensatedUnits).toBeUndefined();
+    expect(getStudentCancelEntitlement(state, studentId).remaining).toBe(0);
+
+    // 4c. 同套餐再遇课中-学员缺席：共用额度已用完，无法再次使用 entitlement
+    expect(() =>
+      transition(state, {
+        type: "lesson.resolve",
+        ids: ["l-sabs-2"],
+        decision: "不扣",
+        outcomeCode: "in_student_absent",
+        waiverMode: "entitlement",
+        reason: "尝试重复使用免扣",
+      }),
+    ).toThrow("当前学员没有可用的新购免扣权益");
+
+    // 4d. 50 分钟课老师缺席 -> 自动补偿 +2（72 -> 74），更正为老师学员缺席后自动收回补偿 -2（74 -> 72）并默认扣 2 课时（72 -> 70）
+    state = transition(state, {
+      type: "lesson.resolve",
+      ids: ["l-tabs-50"],
+      decision: "不扣",
+      outcomeCode: "in_teacher_absent",
+      reason: "50分钟课老师缺席",
+    }).data;
+    expect(state.students[0].balance).toBe(74);
+    expect(state.lessons.find((l) => l.id === "l-tabs-50")?.outcome?.compensatedUnits).toBe(2);
+
     state = transition(state, {
       type: "lesson.correct",
-      id: "tc-24h",
-      outcomeCode: "pre_teacher_leave_gt_5d",
-      deduct: false,
-      reason: "老师实际提前6天微信告知，补录较晚",
+      id: "l-tabs-50",
+      outcomeCode: "in_both_absent",
+      deduct: true,
+      units: 2,
+      reason: "复核发现学员也缺席，更正为老师学员缺席",
     }).data;
-    const rowsAfter = halfMonthStatement(state, teacher, PERIOD, AFTER_PERIOD).rows;
-    expect(rowsAfter.find((r) => r.source === "tc-24h")).toBeUndefined();
-    expect(rowsAfter.find((r) => r.source === "tc-3d")?.teacher).toBe(-90);
+    expect(state.students[0].balance).toBe(70);
+    expect(state.lessons.find((l) => l.id === "l-tabs-50")?.outcome?.compensatedUnits).toBeUndefined();
   });
 
-  it("共用免扣权益（1 套餐 1 次）：课前-学员3h内取消 与 课中-学员缺席 共用且不叠加，更正后释放额度", () => {
-    const { data, student, teacher, lesson } = buildFixture();
+  it("5. 课前 3h 硬拦截：老师 <3h 不可取消、调课 <3h 禁止、学员 <3h 仅权益/组长特批免扣可取消（不可扣课取消）", () => {
+    const { data, studentId, teacherId, template } = setupFixture();
+    const t = data.teachers.find((item) => item.id === teacherId)!;
+    // 确保老师全周可用便于调课校验
+    t.availability = [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+      day,
+      start: "08:00",
+      end: "22:00",
+    }));
+    const opsAccount =
+      data.accounts.find((a) => a.id === data.students[0].ownerAccountId) ??
+      data.accounts.find((a) => a.roleId === "ops")!;
+    const leadAccount =
+      data.accounts.find(
+        (a) => a.roleId === "ops_lead" && a.team === opsAccount.team,
+      ) ?? data.accounts.find((a) => a.roleId === "ops_lead")!;
+    data.students[0].ownerAccountId = opsAccount.id;
+    data.students[0].owner = opsAccount.name;
+    opsAccount.team = leadAccount.team;
+    opsAccount.group = leadAccount.group;
+    const opsIdentity = {
+      accountId: opsAccount.id,
+      roleId: opsAccount.roleId,
+      name: opsAccount.name,
+      permissions: ["student.reschedule"],
+    };
+    const leadIdentity = {
+      accountId: leadAccount.id,
+      roleId: leadAccount.roleId,
+      name: leadAccount.name,
+      permissions: ["student.reschedule", "lesson.waive_extra"],
+    };
+
+    // DEMO_NOW = 2026-10-31T18:00:00+08:00 -> 20:00 距开课 2 小时 (<3h)，22:00 距开课 4 小时 (>=3h)
     data.lessons = [
-      { ...lesson, id: "l-abs", status: "待确认" },
-      {
-        ...lesson,
-        id: "l-cancel-3h",
-        status: "未开始",
-        date: "2026-11-04",
+      { ...template, id: "l-in-2h-a", date: "2026-10-31", time: "20:00", status: "未开始", classInAttendanceReceived: false, teacherIn: "", teacherOut: "", studentIn: "", studentOut: "" },
+      { ...template, id: "l-in-2h-b", date: "2026-10-31", time: "20:30", status: "未开始", classInAttendanceReceived: false, teacherIn: "", teacherOut: "", studentIn: "", studentOut: "" },
+      { ...template, id: "l-in-4h", date: "2026-10-31", time: "22:00", status: "未开始", classInAttendanceReceived: false, teacherIn: "", teacherOut: "", studentIn: "", studentOut: "" },
+    ];
+
+    // 5a. 系统已全面取消单节调课功能（无论学员还是老师、无论距开课多久均拦截）
+    expect(() =>
+      transition(data, {
+        type: "lesson.reschedule",
+        id: "l-in-2h-a",
+        date: "2026-11-02",
         time: "19:00",
-        attendance: "无数据",
-        teacherAttendance: undefined,
-        studentAttendance: undefined,
+        teacherId,
+        responsibility: "学员",
+        reason: "3h内尝试调课",
+      }),
+    ).toThrow("系统已取消单节调课功能，请先取消原课程，再重新排课");
+    expect(() =>
+      transition(data, {
+        type: "lesson.reschedule",
+        id: "l-in-4h",
+        date: "2026-11-02",
+        time: "19:00",
+        teacherId,
+        responsibility: "老师",
+        reason: "常规提前尝试调课",
+      }),
+    ).toThrow("系统已取消单节调课功能，请先取消原课程，再重新排课");
+
+    // 5b. 3h 内禁止老师取消
+    expect(() =>
+      transition(data, {
+        type: "lesson.cancel",
+        id: "l-in-2h-a",
+        responsibility: "老师",
+        kind: "老师请假/取消",
+        outcomeCategory: "teacher_leave",
+        reason: "老师临时请假",
+      }),
+    ).toThrow("距离开课不足 3 小时，老师侧不允许取消课程");
+
+    // 5c. 3h 内禁止 CS 选换老师/换时间/停课/退费取消
+    expect(() =>
+      transition(data, {
+        type: "lesson.cancel",
+        id: "l-in-2h-a",
+        responsibility: "学员",
+        kind: "换老师",
+        outcomeCategory: "change_teacher",
+        reason: "3h内换老师取消",
+      }),
+    ).toThrow("距离开课不足 3 小时，不支持因换老师/换时间/停课/退费取消课程");
+
+    // 5d. 3h 内禁止普通 CS 选择「不豁免扣课取消」
+    expect(() =>
+      transition(data, {
+        type: "lesson.cancel",
+        id: "l-in-2h-a",
+        responsibility: "学员",
+        kind: "学员取消",
+        waiverMode: "none",
+        reason: "尝试3h内直接扣课取消",
+      }),
+    ).toThrow("不可扣课取消");
+
+    // 5e. 学员有 1 次新购免扣权益 -> 3h 内允许免扣取消并消耗权益（余额不变 72）
+    const afterFirst = transition(data, {
+      type: "lesson.cancel",
+      id: "l-in-2h-a",
+      responsibility: "学员",
+      kind: "学员取消",
+      waiverMode: "entitlement",
+      reason: "3h内使用免扣权益取消",
+    }).data;
+    expect(afterFirst.students[0].balance).toBe(72);
+    expect(afterFirst.lessons.find((l) => l.id === "l-in-2h-a")?.outcome).toMatchObject({
+      code: "pre_student_cancel_lt_3h",
+      category: "student_cancel",
+      waived: true,
+      waiverType: "entitlement",
+    });
+    expect(getStudentCancelEntitlement(afterFirst, studentId).remaining).toBe(0);
+
+    // 5f. 权益耗尽后，普通 CS 对第二节 3h 内课程不可取消（access + domain 双重拦截）
+    expect(() =>
+      assertCommandAccess(afterFirst, opsIdentity, {
+        type: "lesson.cancel",
+        id: "l-in-2h-b",
+        responsibility: "学员",
+        kind: "学员取消",
+        reason: "无权益尝试取消",
+      }),
+    ).toThrow(CommandAccessError);
+    expect(() =>
+      transition(afterFirst, {
+        type: "lesson.cancel",
+        id: "l-in-2h-b",
+        responsibility: "学员",
+        kind: "学员取消",
+        reason: "无权益尝试取消",
+      }),
+    ).toThrow("不可取消");
+
+    // 5g. 教务组长（ops_lead）特批免扣取消 -> 允许通过且不扣课时
+    expect(() =>
+      assertCommandAccess(afterFirst, leadIdentity, {
+        type: "lesson.cancel",
+        id: "l-in-2h-b",
+        responsibility: "学员",
+        kind: "学员取消",
+        waiverMode: "leader_override",
+        reason: "组长特批免扣取消",
+      }),
+    ).not.toThrow();
+    const afterOverride = transition(afterFirst, {
+      type: "lesson.cancel",
+      id: "l-in-2h-b",
+      responsibility: "学员",
+      kind: "学员取消",
+      waiverMode: "leader_override",
+      reason: "组长特批免扣取消",
+      operator: leadAccount.name,
+    }).data;
+    expect(afterOverride.students[0].balance).toBe(72);
+    expect(afterOverride.lessons.find((l) => l.id === "l-in-2h-b")?.outcome).toMatchObject({
+      code: "pre_student_cancel_lt_3h",
+      category: "student_cancel",
+      waived: true,
+      waiverType: "leader_override",
+    });
+
+    // 5h. >=3h 的课允许 CS 以「换老师」免费取消（不耗免扣权益）
+    const after4h = transition(afterOverride, {
+      type: "lesson.cancel",
+      id: "l-in-4h",
+      responsibility: "学员",
+      kind: "换老师",
+      outcomeCategory: "change_teacher",
+      reason: "提前4小时换老师取消",
+    }).data;
+    expect(after4h.lessons.find((l) => l.id === "l-in-4h")?.outcome).toMatchObject({
+      code: "pre_student_cancel_gt_3h",
+      category: "change_teacher",
+    });
+  });
+
+  it("6. 换老师 / 停课 / 结课 / 退费前置清课拦截：未取消未开始课程前禁止操作，取消后可正常办理", () => {
+    const { data, studentId, teacherId, template } = setupFixture();
+    data.students[0].teacherId = teacherId;
+    data.lessons = [
+      {
+        ...template,
+        id: "l-future-block",
+        date: "2026-11-05",
+        time: "19:00",
+        status: "未开始",
         classInAttendanceReceived: false,
         teacherIn: "",
         teacherOut: "",
@@ -299,392 +744,276 @@ describe("二级课程状态体系（LessonOutcome）与规则闭环", () => {
       },
     ];
 
-    // 1. 先在 课中-学员缺席 使用 1 次新购免扣权益
-    const resolveCmd = {
-      type: "lesson.resolve" as const,
-      ids: ["l-abs"],
-      outcomeCode: "in_student_absent" as LessonOutcomeCode,
-      decision: "不扣" as const,
-      waived: true,
-      waiverMode: "entitlement" as const,
-      reason: "学员首次课中缺席，使用新购免扣权益",
-    };
-    assertCommandAccess(data, opsActor, resolveCmd);
-    let state = transition(data, resolveCmd).data;
+    expect(findChangeTeacherBlockingLessons(data, studentId, teacherId)).toHaveLength(1);
+    expect(findStudentLifecycleBlockingLessons(data, studentId, "停课")).toHaveLength(1);
+    expect(findStudentLifecycleBlockingLessons(data, studentId, "结课")).toHaveLength(1);
+    expect(findStudentLifecycleBlockingLessons(data, studentId, "退费")).toHaveLength(1);
 
-    expect(state.students[0].balance).toBe(72); // 未扣课
-    expect(getStudentCancelEntitlement(state, student.id)).toMatchObject({
-      granted: 1,
-      used: 1,
-      remaining: 0,
-      overrideCount: 0,
-    });
-
-    // 2. 紧接着对另一节课做 课前-学员3h内取消 并尝试再用免扣权益 -> 普通教务被拦截！
-    const cancelCmd = {
-      type: "lesson.cancel" as const,
-      id: "l-cancel-3h",
-      responsibility: "学员" as const,
-      kind: "学员请假",
-      cancelledAt: "2026-11-04T18:50:00+08:00", // 课前 10 分钟
-      waived: true,
-      waiverMode: "entitlement" as const,
-      reason: "再次申请免扣",
-    };
-    expect(() => assertCommandAccess(state, opsActor, cancelCmd)).toThrow(/免扣|教务组长/);
-
-    // 3. 教务组长特批免扣成功，且不占常规次数；同时核对薪资：课中-学员缺席给 NP 50% (90/30)，课前 10m 取消给 NP 0%！
-    const leadCancelCmd = { ...cancelCmd, waiverMode: "leader_override" as const, operator: "Grace" };
-    assertCommandAccess(state, leadActor, leadCancelCmd);
-    state = transition(state, leadCancelCmd).data;
-    expect(state.students[0].balance).toBe(72);
-    expect(getStudentCancelEntitlement(state, student.id)).toMatchObject({
-      granted: 1,
-      used: 1,
-      remaining: 0,
-      overrideCount: 1,
-    });
-
-    const rows = halfMonthStatement(state, teacher, PERIOD, AFTER_PERIOD).rows;
-    expect(rows.find((r) => r.source === "l-abs")).toMatchObject({
-      title: "NP 学员缺席",
-      teacher: 90,
-      office: 30,
-    });
-    expect(rows.find((r) => r.source === "l-cancel-3h")).toBeUndefined();
-
-    // 4. 将课中-学员缺席更正为已完课（扣 1 课时）-> 释放原占用的 1 次免扣额度！
-    state = transition(state, {
-      type: "lesson.correct",
-      id: "l-abs",
-      outcomeCode: "completed",
-      deduct: true,
-      units: 1,
-      reason: "核对实为正常完课",
-    }).data;
-    expect(state.students[0].balance).toBe(71);
-    expect(getStudentCancelEntitlement(state, student.id)).toMatchObject({
-      granted: 1,
-      used: 0,
-      remaining: 1,
-      overrideCount: 1,
-    });
-  });
-
-  it("课中-老师缺席自动等量补偿（25分+1 / 50分+2），幂等防重，更正时自动收回并校验余额不足", () => {
-    // 50 分钟课（2 课时）老师缺席 -> 返还本节并自动补偿 +2 课时
-    const { data, student } = buildFixture({ duration: 50, purchaseUnits: 10 });
-    let state = transition(data, {
-      type: "lesson.resolve",
-      ids: ["lo-1"],
-      outcomeCode: "in_teacher_absent",
-      decision: "不扣",
-      reason: "老师开课超10分钟未到堂",
-    }).data;
-    expect(state.students[0].balance).toBe(12); // 10 + 2
-    expect(state.lessons[0].outcome).toMatchObject({
-      code: "in_teacher_absent",
-      compensatedUnits: 2,
-    });
-    expect(state.lessons[0].outcome?.compensatedCreditId).toBeTruthy();
-
-    // 再次更正仍为老师缺席 -> 幂等不重复补偿
-    state = transition(state, {
-      type: "lesson.correct",
-      id: "lo-1",
-      outcomeCode: "in_teacher_absent",
-      deduct: false,
-      reason: "补充说明",
-    }).data;
-    expect(state.students[0].balance).toBe(12);
-    expect(
-      state.credits.filter((c) => c.lessonId === "lo-1" && c.type === "补偿"),
-    ).toHaveLength(1);
-
-    // 更正为已完课（扣 2 课时）-> 先自动收回补偿 -2，再扣本节 -2 => 12 - 2 - 2 = 8
-    state = transition(state, {
-      type: "lesson.correct",
-      id: "lo-1",
-      outcomeCode: "completed",
-      deduct: true,
-      units: 2,
-      reason: "原记录误判，实际正常完课",
-    }).data;
-    expect(state.students[0].balance).toBe(8);
-    expect(state.lessons[0].outcome?.compensatedCreditId).toBeUndefined();
-    expect(state.lessons[0].outcome?.compensatedUnits).toBeUndefined();
-    expect(
-      state.credits.some((c) => c.lessonId === "lo-1" && c.type === "补偿退回" && c.units === -2),
-    ).toBe(true);
-
-    // 余额不足阻断：再次判老师缺席获得 +2 补偿，把余额降到 1 后尝试更正改回非缺席（不扣课状态）-> 抛清晰中文错误
-    state = transition(state, {
-      type: "lesson.correct",
-      id: "lo-1",
-      outcomeCode: "in_teacher_absent",
-      deduct: false,
-      reason: "复核确认缺席",
-    }).data;
-    expect(state.students[0].balance).toBe(12);
-    state.orders![0].balance = 1;
-    state.students[0].balance = 1;
     expect(() =>
-      transition(state, {
-        type: "lesson.correct",
-        id: "lo-1",
-        outcomeCode: "in_teacher_material",
-        deduct: false,
-        reason: "尝试改回非缺席",
+      transition(data, {
+        type: "lesson.changeTeacher",
+        studentId,
+        originalTeacherId: teacherId,
+        reason: "换老师",
       }),
-    ).toThrow(/无法收回原老师缺席补偿课时/);
-    void student;
+    ).toThrow("请先取消相关课程后再办理换老师");
+
+    for (const status of ["停课", "结课", "退费"] as const) {
+      expect(() =>
+        transition(data, {
+          type: "student.lifecycle",
+          studentId,
+          status,
+          reason: `申请${status}`,
+        }),
+      ).toThrow(`请先取消相关课程后再办理${status}`);
+    }
+
+    // 先取消该未开始课程（≥3h，选 换老师），即使 ClassIn 取消同步仍处于 pending，也不应误拦截换老师与停课
+    const afterCancel = transition(data, {
+      type: "lesson.cancel",
+      id: "l-future-block",
+      responsibility: "学员",
+      kind: "换老师",
+      outcomeCategory: "change_teacher",
+      reason: "换老师先取消课程",
+    }).data;
+    const cancelledLesson = afterCancel.lessons.find((l) => l.id === "l-future-block")!;
+    cancelledLesson.sync = "处理中";
+    cancelledLesson.syncState = "pending";
+    expect(findChangeTeacherBlockingLessons(afterCancel, studentId, teacherId)).toHaveLength(0);
+    expect(findStudentLifecycleBlockingLessons(afterCancel, studentId, "退费")).toHaveLength(0);
+    const afterChangeTeacher = transition(afterCancel, {
+      type: "lesson.changeTeacher",
+      studentId,
+      originalTeacherId: teacherId,
+      reason: "换老师",
+    }).data;
+    expect(afterChangeTeacher.students[0].teacherId).toBe("");
+
+    const afterStop = transition(afterChangeTeacher, {
+      type: "student.lifecycle",
+      studentId,
+      status: "停课",
+      reason: "课程已清完，办理停课",
+    }).data;
+    expect(afterStop.students[0].status).toBe("停课");
   });
 
-  it("课中-老师网络设备问题（NP0/OP冲减 + 扣2x + 失全勤）vs 学员设备网络问题（正常计薪 + 0扣款 + 保全勤）vs 老师教材错误", () => {
-    const f1 = buildFixture();
-    f1.data.lessons = [
-      { ...f1.lesson, id: "l-tnet" },
-      { ...f1.lesson, id: "l-snet", time: "20:00" },
-      { ...f1.lesson, id: "l-mat", time: "21:00" },
+  it("7. 老师离职两阶段自动批量取消：按「发起离职申请时间 requestedAt」算提前量归档并按固定 PHP 扣款", () => {
+    const { data, studentId, teacherId, template } = setupFixture();
+    // DEMO_TODAY = 2026-10-31, DEMO_NOW = 2026-10-31T18:00:00+08:00
+    // 发起离职（10-31 18:00），设离职生效日 = 2026-10-31（当天生效日后 11-01/11-03/11-08 均需取消）：
+    // - 11-01 10:00 距 10-31 18:00 = 16h (<=24h) -> pre_teacher_cancel_24h (-100 php)
+    // - 11-03 19:00 距 10-31 18:00 = 73h (1-5天) -> pre_teacher_cancel_1_5d (-50 php)
+    // - 11-08 19:00 距 10-31 18:00 = 8天 (>5天)  -> pre_teacher_leave_gt_5d (0 php)
+    data.lessons = [
+      { ...template, id: "ob-24h", date: "2026-11-01", time: "10:00", status: "未开始", classInAttendanceReceived: false, teacherIn: "", teacherOut: "", studentIn: "", studentOut: "" },
+      { ...template, id: "ob-15d", date: "2026-11-03", time: "19:00", status: "未开始", classInAttendanceReceived: false, teacherIn: "", teacherOut: "", studentIn: "", studentOut: "" },
+      { ...template, id: "ob-gt5d", date: "2026-11-08", time: "19:00", status: "未开始", classInAttendanceReceived: false, teacherIn: "", teacherOut: "", studentIn: "", studentOut: "" },
     ];
-    let s1 = transition(f1.data, {
-      type: "lesson.resolve",
-      ids: ["l-tnet"],
-      outcomeCode: "in_teacher_network",
-      decision: "扣课",
-      units: 1,
-      reason: "老师断网超过10分钟",
+
+    let state = transition(data, {
+      type: "teacher.offboard",
+      teacherId,
+      effectiveDate: "2026-10-31",
+      reason: "紧急个人原因离职",
     }).data;
-    s1 = transition(s1, {
-      type: "lesson.resolve",
-      ids: ["l-snet"],
-      outcomeCode: "in_student_network",
-      decision: "扣课",
-      units: 1,
-      reason: "学员端卡顿",
-    }).data;
-    s1 = transition(s1, {
-      type: "lesson.resolve",
-      ids: ["l-mat"],
-      outcomeCode: "in_teacher_material",
-      decision: "不扣",
-      reason: "老师讲错教材",
+    expect(state.teachers[0].status).toBe("待离职");
+
+    // CS 勾选通知学员 -> 触发 confirmTeacherOffboard 自动取消生效日后课程
+    state = transition(state, {
+      type: "teacher.offboard.notifyStudent",
+      teacherId,
+      studentId,
+      notified: true,
     }).data;
 
-    expect(needsLessonOutcomeReview(s1.lessons[2])).toBe(false);
-    expect(s1.lessons[2]).toMatchObject({ status: "已完成", deducted: false });
+    expect(state.lessons.find((l) => l.id === "ob-24h")?.outcome).toMatchObject({
+      code: "pre_teacher_cancel_24h",
+      category: "teacher_offboard",
+    });
+    expect(state.lessons.find((l) => l.id === "ob-15d")?.outcome).toMatchObject({
+      code: "pre_teacher_cancel_1_5d",
+      category: "teacher_offboard",
+    });
+    expect(state.lessons.find((l) => l.id === "ob-gt5d")?.outcome).toMatchObject({
+      code: "pre_teacher_leave_gt_5d",
+      category: "teacher_offboard",
+    });
+    expect(state.lessons.find((l) => l.id === "ob-24h")?.cancellation?.waived).toBe(false);
 
-    const rows = halfMonthStatement(s1, f1.teacher, PERIOD, AFTER_PERIOD).rows;
-    expect(rows.filter((r) => r.source === "l-tnet")).toEqual([
-      expect.objectContaining({
-        category: "扣款",
-        title: "老师网络设备问题",
-        teacher: -360,
-        office: 0,
-      }),
-    ]);
-    expect(rows.filter((r) => r.source === "l-snet")).toEqual([
-      expect.objectContaining({
-        category: "底薪",
-        title: "NP 正常完课",
-        teacher: 180,
-        office: 60,
-      }),
-    ]);
-    expect(rows.filter((r) => r.source === "l-mat")).toEqual([]);
-
-    // 单独验证学员设备网络问题不影响全勤奖
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date("2026-11-01T10:00:00+08:00"));
-      const f2 = buildFixture();
-      let s2 = transition(f2.data, {
-        type: "halfPay.rules",
-        values: { attendanceUnits: 1, attendanceAward: 500 },
-      }).data;
-      s2 = transition(s2, {
-        type: "lesson.resolve",
-        ids: ["lo-1"],
-        outcomeCode: "in_student_network",
-        decision: "扣课",
-        units: 1,
-        reason: "学员网络波动",
-      }).data;
-      const awardRows = halfMonthStatement(s2, f2.teacher, PERIOD, AFTER_PERIOD).rows;
-      expect(awardRows.some((r) => r.key === "attendance-award" && r.teacher === 500)).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
+    // 核验 2026-11-1 半月工资单：ob-24h 扣 -100，ob-15d 扣 -50，ob-gt5d 0 扣款
+    const stmt = halfMonthStatement(
+      state,
+      state.teachers[0],
+      "2026-11-1",
+      Date.parse("2026-11-16T01:00:00+08:00"),
+    );
+    expect(stmt.rows.find((r) => r.source === "ob-24h")).toMatchObject({
+      category: "扣款",
+      title: "老师取消24h内",
+      teacher: -100,
+    });
+    expect(stmt.rows.find((r) => r.source === "ob-15d")).toMatchObject({
+      category: "扣款",
+      title: "老师取消1-5天",
+      teacher: -50,
+    });
+    expect(stmt.rows.find((r) => r.source === "ob-gt5d")).toBeUndefined();
   });
 
-  it("课后异常（CS操作失误）：学员已通知给 NP 100% / OP 照发且保全勤；老师已通知则 NP 0% / OP 冲减且保全勤", () => {
-    vi.useFakeTimers();
-    try {
-      vi.setSystemTime(new Date("2026-11-01T10:00:00+08:00"));
-      // NP 模式验证
-      const np = buildFixture({ payMode: "NP" });
-      np.data.lessons = [
-        { ...np.lesson, id: "cs-stu" },
-        { ...np.lesson, id: "cs-tea", time: "20:00" },
-      ];
-      let sNp = transition(np.data, {
-        type: "halfPay.rules",
-        values: { attendanceUnits: 1, attendanceAward: 500 },
-      }).data;
-      // 加 1 节完课满足全勤门槛
-      sNp.lessons.push({
-        ...np.lesson,
-        id: "done-1",
-        date: "2026-11-03",
-        status: "已完成",
-        deducted: true,
-        confirmedUnits: 1,
-        outcome: { code: "completed", source: "manual" },
-      });
-      sNp = transition(sNp, {
-        type: "lesson.resolve",
-        ids: ["cs-stu"],
-        outcomeCode: "post_cs_error_student_notified",
-        decision: "不扣",
-        reason: "学员提前请假但CS漏操作，老师已进教室空等",
-      }).data;
-      sNp = transition(sNp, {
-        type: "lesson.resolve",
-        ids: ["cs-tea"],
-        outcomeCode: "post_cs_error_teacher_notified",
-        decision: "不扣",
-        reason: "老师提前请假但CS漏操作",
-      }).data;
+  it("8. 权限拆分：取消课程与换老师（student.reschedule）、停课/复课/结课（student.lifecycle）与退费（student.refund）独立鉴权并平滑迁移", () => {
+    const { data, studentId, teacherId, template } = setupFixture();
+    expect(permissionLabels["student.reschedule"]).toBe("取消课程与换老师");
+    expect(permissionLabels["student.lifecycle"]).toBe("停课/复课/结课");
 
-      // 学员均不扣课时且不耗免扣权益
-      expect(sNp.students[0].balance).toBe(72);
-      expect(getStudentCancelEntitlement(sNp, np.student.id).used).toBe(0);
-
-      const npRows = halfMonthStatement(sNp, np.teacher, PERIOD, AFTER_PERIOD).rows;
-      expect(npRows.find((r) => r.source === "cs-stu")).toMatchObject({
-        category: "底薪",
-        title: "NP CS失误（学员已通知）",
-        teacher: 180,
-        office: 60,
-      });
-      expect(npRows.find((r) => r.source === "cs-tea")).toBeUndefined();
-      expect(npRows.some((r) => r.key === "attendance-award" && r.teacher === 500)).toBe(true);
-
-      // OP 模式验证：学员已通知不冲减底薪；老师已通知冲减对应底薪且 0 额外违约金
-      const op = buildFixture({ payMode: "OP" });
-      op.data.lessons = [
-        { ...op.lesson, id: "op-cs-stu", time: "19:00" },
-        { ...op.lesson, id: "op-cs-tea", time: "19:30" },
-      ];
-      let sOp = transition(op.data, {
-        type: "lesson.resolve",
-        ids: ["op-cs-stu"],
-        outcomeCode: "post_cs_error_student_notified",
-        decision: "不扣",
-        reason: "CS漏操作-学员已通知",
-      }).data;
-      sOp = transition(sOp, {
-        type: "lesson.resolve",
-        ids: ["op-cs-tea"],
-        outcomeCode: "post_cs_error_teacher_notified",
-        decision: "不扣",
-        reason: "CS漏操作-老师已通知",
-      }).data;
-
-      const opRows = halfMonthStatement(sOp, op.teacher, PERIOD, AFTER_PERIOD).rows;
-      expect(opRows.find((r) => r.key === "reversal:op-cs-stu")).toBeUndefined();
-      expect(opRows.find((r) => r.key === "reversal:op-cs-tea")).toMatchObject({
-        title: "OP 底薪冲减",
-        teacher: -180,
-        office: -60,
-      });
-      expect(opRows.filter((r) => r.category === "扣款")).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("权限越权校验（lesson.incident / lesson.correct 共用免扣）与教务拆分取消（换老师/停课/离职）计薪边界", () => {
-    const { data, student, teacher, lesson } = buildFixture();
-    const otherTeacher = data.teachers[1];
-    Object.assign(otherTeacher, { status: "在职", trained: true });
+    const opsAccount = data.accounts.find((a) => a.roleId === "ops")!;
+    data.students[0].ownerAccountId = opsAccount.id;
+    data.students[0].owner = opsAccount.name;
     data.lessons = [
       {
-        ...lesson,
-        id: "perm-used",
-        date: "2026-11-02",
-        time: "19:00",
-        status: "已取消",
-        outcome: {
-          code: "pre_student_cancel_lt_3h",
-          source: "manual",
-          waived: true,
-          waiverType: "entitlement",
-        },
-        cancellation: {
-          responsibility: "学员",
-          kind: "学员请假",
-          at: "2026-11-02T18:00:00+08:00",
-          waived: true,
-          waiverType: "entitlement",
-        },
-      },
-      { ...lesson, id: "perm-inc", date: "2026-11-03", time: "19:00", status: "待确认" },
-      { ...lesson, id: "perm-cor", date: "2026-11-04", time: "19:00", status: "已完成", deducted: true, confirmedUnits: 1 },
-      {
-        ...lesson,
-        id: "ops-stop",
-        date: "2026-11-06",
+        ...template,
+        id: "perm-lesson-1",
+        date: "2026-11-05",
         time: "19:00",
         status: "未开始",
-        attendance: "无数据",
-        teacherAttendance: undefined,
-        studentAttendance: undefined,
         classInAttendanceReceived: false,
       },
     ];
 
-    // 免扣权益已被课前3h内取消用完 -> 普通教务通过 lesson.incident / lesson.correct 尝试给课中-学员缺席免扣均被拦截
-    const incCmd = {
-      type: "lesson.incident" as const,
-      id: "perm-inc",
-      outcomeCode: "in_student_absent" as LessonOutcomeCode,
-      reason: "学员缺席",
-      note: "尝试重复免扣",
-      deduct: false,
-      waived: true,
-      waiverMode: "entitlement" as const,
-    };
-    const corCmd = {
-      type: "lesson.correct" as const,
-      id: "perm-cor",
-      outcomeCode: "in_student_absent" as LessonOutcomeCode,
-      deduct: false,
-      waived: true,
-      waiverMode: "entitlement" as const,
-      reason: "尝试更正免扣",
-    };
-    expect(() => assertCommandAccess(data, opsActor, incCmd)).toThrow(/免扣|教务组长/);
-    expect(() => assertCommandAccess(data, opsActor, corCmd)).toThrow(/免扣|教务组长/);
+    data.roles.push(
+      {
+        id: "role-only-cancel",
+        name: "仅取消与换老师",
+        description: "仅取消课程与换老师",
+        scope: "全部",
+        permissions: ["student.reschedule"],
+      },
+      {
+        id: "role-only-lifecycle",
+        name: "仅停复结课",
+        description: "仅停课复课结课",
+        scope: "全部",
+        permissions: ["student.lifecycle"],
+      },
+      {
+        id: "role-only-refund",
+        name: "仅退费",
+        description: "仅退费停用",
+        scope: "全部",
+        permissions: ["student.refund"],
+      },
+    );
+    data.accounts.push(
+      { ...opsAccount, id: "acc-only-cancel", roleId: "role-only-cancel", scope: "全部" },
+      { ...opsAccount, id: "acc-only-lifecycle", roleId: "role-only-lifecycle", scope: "全部" },
+      { ...opsAccount, id: "acc-only-refund", roleId: "role-only-refund", scope: "全部" },
+    );
 
-    // 教务组长特批均放行
-    assertCommandAccess(data, leadActor, { ...incCmd, waiverMode: "leader_override" });
-    assertCommandAccess(data, leadActor, { ...corCmd, waiverMode: "leader_override" });
+    const onlyCancelIdentity = {
+      accountId: "acc-only-cancel",
+      roleId: "role-only-cancel",
+      scope: "全部" as const,
+      name: opsAccount.name,
+      permissions: ["student.reschedule"],
+    };
+    const onlyLifecycleIdentity = {
+      accountId: "acc-only-lifecycle",
+      roleId: "role-only-lifecycle",
+      scope: "全部" as const,
+      name: opsAccount.name,
+      permissions: ["student.lifecycle"],
+    };
+    const onlyRefundIdentity = {
+      accountId: "acc-only-refund",
+      roleId: "role-only-refund",
+      scope: "全部" as const,
+      name: opsAccount.name,
+      permissions: ["student.refund"],
+    };
 
-    // 学员停课批量取消未开始课 -> 写入拆分二级码 pre_student_stop，不扣课，不计薪，无扣款
-    const afterStop = transition(data, {
-      type: "student.lifecycle",
-      studentId: student.id,
-      status: "停课",
-      reason: "学员出国停课",
-    }).data;
-    const stoppedLesson = afterStop.lessons.find((l) => l.id === "ops-stop")!;
-    expect(stoppedLesson.status).toBe("已取消");
-    expect(stoppedLesson.outcome?.code).toBe("pre_student_stop");
-    expect(
-      halfMonthStatement(afterStop, teacher, PERIOD, AFTER_PERIOD).rows.filter(
-        (r) => r.source === "ops-stop",
-      ),
-    ).toEqual([]);
+    // 仅有 student.reschedule：可取消课程、可换老师，不可办停课/结课/退费
+    expect(() =>
+      assertCommandAccess(data, onlyCancelIdentity, {
+        type: "lesson.cancel",
+        id: "perm-lesson-1",
+        responsibility: "学员",
+        kind: "学员请假",
+        reason: "正常请假",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertCommandAccess(data, onlyCancelIdentity, {
+        type: "lesson.changeTeacher",
+        studentId,
+        originalTeacherId: teacherId,
+        reason: "换老师",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertCommandAccess(data, onlyCancelIdentity, {
+        type: "student.lifecycle",
+        studentId,
+        status: "停课",
+        reason: "申请停课",
+      }),
+    ).toThrow(CommandAccessError);
+    expect(() =>
+      assertCommandAccess(data, onlyCancelIdentity, {
+        type: "student.lifecycle",
+        studentId,
+        status: "退费",
+        reason: "申请退费",
+      }),
+    ).toThrow(CommandAccessError);
+
+    // 仅有 student.lifecycle：可办停课/结课/复课，不可取消课程、不可退费
+    expect(() =>
+      assertCommandAccess(data, onlyLifecycleIdentity, {
+        type: "student.lifecycle",
+        studentId,
+        status: "停课",
+        reason: "申请停课",
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertCommandAccess(data, onlyLifecycleIdentity, {
+        type: "student.lifecycle",
+        studentId,
+        status: "退费",
+        reason: "申请退费",
+      }),
+    ).toThrow(CommandAccessError);
+    expect(() =>
+      assertCommandAccess(data, onlyLifecycleIdentity, {
+        type: "lesson.cancel",
+        id: "perm-lesson-1",
+        responsibility: "学员",
+        kind: "学员请假",
+        reason: "正常请假",
+      }),
+    ).toThrow(CommandAccessError);
+
+    // 仅有 student.refund：可办退费
+    expect(() =>
+      assertCommandAccess(data, onlyRefundIdentity, {
+        type: "student.lifecycle",
+        studentId,
+        status: "退费",
+        reason: "财务确认退费",
+      }),
+    ).not.toThrow();
+
+    // 存量老角色平滑迁移：仅执行一次，后续管理员手动取消勾选后不再被重新补回
+    const legacy = structuredClone(data);
+    legacy.importedBatches = [];
+    const opsRole = legacy.roles.find((r) => r.id === "ops")!;
+    opsRole.permissions = opsRole.permissions.filter((p) => p !== "student.lifecycle");
+    expect(migrateStudentLifecyclePermission(legacy)).toBe(true);
+    expect(opsRole.permissions).toContain("student.lifecycle");
+    opsRole.permissions = opsRole.permissions.filter((p) => p !== "student.lifecycle");
+    expect(migrateStudentLifecyclePermission(legacy)).toBe(false);
+    expect(opsRole.permissions).not.toContain("student.lifecycle");
   });
 });

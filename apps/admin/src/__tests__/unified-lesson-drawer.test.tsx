@@ -110,7 +110,7 @@ async function chooseOption(
 }
 
 describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致性）", () => {
-  it("1. 未开始（>20m 可变更）：仅展示调课、取消课程、关闭，隐藏异常登记与登记反馈", () => {
+  it("1. 未开始（>=3h 可变更）：仅展示调课、取消课程、关闭，隐藏异常登记与登记反馈", () => {
     let targetId = "";
     saveFixture((data) => {
       const student = data.students.find(
@@ -129,14 +129,14 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
         ...data.lessons,
       ];
     });
-    configureBusinessClock(Date.parse("2026-11-10T18:00:00+08:00"));
+    configureBusinessClock(Date.parse("2026-11-10T15:00:00+08:00"));
     mountNode(
       "/students",
       <StudentLessonDrawer lessonId={targetId} onClose={() => {}} />,
     );
 
     const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
-    expect(dialog.getByRole("button", { name: "调课" })).toBeTruthy();
+    expect(dialog.queryByRole("button", { name: /调课/ })).toBeNull();
     expect(dialog.getByRole("button", { name: "取消课程" })).toBeTruthy();
     expect(dialog.getAllByRole("button", { name: "关闭" }).length).toBeGreaterThan(0);
 
@@ -319,12 +319,12 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     expect(dialog.queryByRole("button", { name: "调课" })).toBeNull();
     expect(dialog.queryByRole("button", { name: "取消课程" })).toBeNull();
 
-    // 4a. 通过更正结果改为课中-老师迟到 8 分钟
+    // 4a. 通过更正结果改为完课-老师迟到 8 分钟
     await testAct(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "更正结果" }));
     });
-    await chooseOption(dialog, "一级状态", "课中异常");
-    await chooseOption(dialog, "二级状态", "课中-老师迟到");
+    await chooseOption(dialog, "一级状态", "完课");
+    await chooseOption(dialog, "二级状态", "老师迟到");
     await testAct(async () => {
       fireEvent.change(dialog.getByLabelText("异常分钟数"), {
         target: { value: "8" },
@@ -343,11 +343,12 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     expect(updated.classInTeacherLateMinutes).toBe(8);
     expect(updated.incident?.note).toBe("核实老师晚进教室 8 分钟");
 
-    // 4b. 再改为课中-老师缺席 -> 强制不扣学员课时，退回原扣 1 课时 + 自动等量补偿 1 课时（余额 +2）
+    // 4b. 再改为课中异常-老师缺席 -> 强制不扣学员课时，退回原扣 1 课时 + 自动等量补偿 1 课时（余额 +2）
     await testAct(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "更正结果" }));
     });
-    await chooseOption(dialog, "二级状态", "课中-老师缺席");
+    await chooseOption(dialog, "一级状态", "课中异常");
+    await chooseOption(dialog, "二级状态", "老师缺席");
     expect(dialog.getByText(/自动补偿 \+1 课时/)).toBeTruthy();
     expect(dialog.queryByRole("spinbutton", { name: /本节扣课数量/ })).toBeNull();
     await testAct(async () => {
@@ -454,7 +455,7 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     expect(dialog.queryByRole("button", { name: "取消课程" })).toBeNull();
   });
 
-  it("跨入口一致性：上课记录与老师课表均支持内置调课，反馈管理保持只读", async () => {
+  it("跨入口一致性：上课记录与老师课表均支持内置取消（无单节调课），反馈管理保持只读", async () => {
     let targetLessonId = "";
     let teacherId = "";
     let feedbackId = "";
@@ -494,20 +495,17 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
       Date.parse("2026-11-10T18:00:00+08:00"),
     );
 
-    // 1. /lessons 上课记录页打开详情 -> 拥有 调课 / 取消课程，点 调课 直接弹出 调整这节课
+    // 1. /lessons 上课记录页打开详情 -> 拥有 取消课程，不再提供单节调课
     const lessonsView = mountNode(`/lessons?lesson=${targetLessonId}`);
     const lessonsDialog = within(
       await screen.findByRole("dialog", { name: "课程详情" }),
     );
     expect(lessonsDialog.getByRole("button", { name: "取消课程" })).toBeTruthy();
+    expect(lessonsDialog.queryByRole("button", { name: /调课/ })).toBeNull();
     expect(lessonsDialog.queryByRole("button", { name: "登记反馈" })).toBeNull();
-    await testAct(async () => {
-      fireEvent.click(lessonsDialog.getByRole("button", { name: "调课" }));
-    });
-    expect(await screen.findByRole("dialog", { name: "调整这节课" })).toBeTruthy();
     lessonsView.unmount();
 
-    // 2. TeacherSchedule 老师课表打开详情 -> 同样拥有内置 调课
+    // 2. TeacherSchedule 老师课表打开详情 -> 同样拥有内置 取消课程，无单节调课
     saveFixture((data) => {
       data.lessons = data.lessons.filter((item) => item.id === targetLessonId);
     });
@@ -523,11 +521,8 @@ describe("统一课程详情抽屉（生命周期状态交互 & 全入口一致�
     const teacherDialog = within(
       await screen.findByRole("dialog", { name: "课程详情" }),
     );
-    expect(teacherDialog.getByRole("button", { name: "调课" })).toBeTruthy();
-    await testAct(async () => {
-      fireEvent.click(teacherDialog.getByRole("button", { name: "调课" }));
-    });
-    expect(await screen.findByRole("dialog", { name: "调整这节课" })).toBeTruthy();
+    expect(teacherDialog.getByRole("button", { name: "取消课程" })).toBeTruthy();
+    expect(teacherDialog.queryByRole("button", { name: /调课/ })).toBeNull();
     teacherView.unmount();
 
     // 3. Feedback 关联课程详情 -> 纯只读（仅关闭按钮）

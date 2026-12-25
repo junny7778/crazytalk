@@ -1,4 +1,5 @@
 import { ScheduleTeacherPicker } from "./ScheduleTeacherPicker";
+import { BookingRuleConfirmModal } from "./BookingRuleConfirmModal";
 import { operationsNow } from "@crazytalk/shared";
 import { teacherSchedulingAccountIssue } from "@crazytalk/shared";
 import { TeacherSchedulingAccountNotice } from "./SchedulingAccountNotice";
@@ -7,14 +8,26 @@ import { StudentLessonDrawer } from "../StudentLessonDrawer";
 import ClassInOperationFeedback from "../ClassInOperationFeedback";
 import ClassInBookingPreview from "./ClassInBookingPreview";
 import { useScheduleCredits } from "./useScheduleCredits";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { useDemo } from "@crazytalk/shared/react";
 import {
   addDays,
+  BOOKING_CUTOFF_MS,
+  BOOKING_NEAR_TERM_MS,
+  BOOKING_OVERRIDE_PERMISSION,
+  bookingSlotStartMs,
+  buildFirstActiveLessonTimeMap,
   DEMO_TODAY,
+  evaluateBookingTimeRule,
+  evaluateBookingTimeRulesForSlots,
+  evaluateTeacherSlotLock,
+  evaluateTeacherSlotLocksForSlots,
   isAvailable,
   minutes,
+  resolveEffectiveActorAccountId,
+  schedulingNow,
+  type BookingBatchRuleSummary,
   type FixedPlan,
   type FixedPlanSlot,
   type ScheduleIntent,
@@ -47,8 +60,46 @@ export function FixedPlanCalendar({
   onClose: () => void;
   onComplete: (count: number, teachers: string) => void;
 }) {
-  const { data, act, can, preview } = useDemo();
+  const { data, act, can, preview, roleId, accountId } = useDemo();
   const toast = useToast();
+  const canOverrideBooking = can(BOOKING_OVERRIDE_PERMISSION);
+  const actorAccountId = resolveEffectiveActorAccountId(data, roleId, accountId);
+  const [nowMs, setNowMs] = useState(schedulingNow);
+  useEffect(() => {
+    setNowMs(schedulingNow());
+    const timer = window.setInterval(() => setNowMs(schedulingNow()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const firstActiveLessonTimeMap = useMemo(
+    () =>
+      buildFirstActiveLessonTimeMap(data.lessons, data.teacherFirstLessonTimes),
+    [data.lessons, data.teacherFirstLessonTimes],
+  );
+  const slotRuleFor = (
+    tid: string,
+    date: string,
+    time: string,
+    refNow = nowMs,
+  ) =>
+    evaluateBookingTimeRule(data, {
+      teacherId: tid,
+      date,
+      time,
+      nowMs: refNow,
+      canOverride: canOverrideBooking,
+      firstLessonTimeOverride:
+        firstActiveLessonTimeMap.get(`${tid}|${date}`) ?? null,
+    });
+  const slotLockFor = (tid: string, date: string, time: string) =>
+    evaluateTeacherSlotLock(data, {
+      teacherId: tid,
+      date,
+      time,
+      duration: intent.duration,
+      actorAccountId,
+    });
+  const [ruleConfirmSummary, setRuleConfirmSummary] =
+    useState<BookingBatchRuleSummary | null>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const student = data.students.find((s) => s.id === studentId);
@@ -66,6 +117,7 @@ export function FixedPlanCalendar({
   const [editing, setEditing] = useState<string | null>(null);
   const [choosingTeacher, setChoosingTeacher] = useState(false);
   const [includeFollowing, setIncludeFollowing] = useState(false);
+  const [cancelFollowing, setCancelFollowing] = useState(false);
   const [extra, setExtra] = useState<{ date: string; time: string } | null>(
     null,
   );
@@ -81,8 +133,8 @@ export function FixedPlanCalendar({
       (!student || !teacherTeamMatchIssue(data, student, t)),
   );
   const dragged = rows.find((r) => rowKey(r) === dragging && !r.lessonId);
-  function targetTeachers(date: string, time: string, source?: Row) {
-    if (date < DEMO_TODAY) return [];
+  function structuralTargetTeachers(date: string, time: string, source?: Row) {
+    if (date < DEMO_TODAY || bookingSlotStartMs(date, time) <= nowMs) return [];
     if (
       rows.some(
         (r) =>
@@ -101,6 +153,36 @@ export function FixedPlanCalendar({
         !isAvailable(data, t.id, date, time, intent.duration, studentId, undefined, false, true).length,
     );
   }
+  function targetTeachers(date: string, time: string, source?: Row) {
+    return structuralTargetTeachers(date, time, source).filter(
+      (t) =>
+        !slotRuleFor(t.id, date, time).blocked &&
+        !slotLockFor(t.id, date, time).blocked,
+    );
+  }
+  function teacherBadgesForSlot(
+    teacherList: (typeof data.teachers)[number][],
+    date: string,
+    time: string,
+  ) {
+    const map = new Map<string, { label: string; tone: "warning" | "danger" | "info" }[]>();
+    for (const t of teacherList) {
+      const ev = slotRuleFor(t.id, date, time);
+      const lockEv = slotLockFor(t.id, date, time);
+      const badges: { label: string; tone: "warning" | "danger" | "info" }[] = [];
+      if (lockEv.isAssignedToSelf) {
+        badges.push({ label: "专属已分配", tone: "info" });
+      }
+      if (ev.within30m) badges.push({ label: "特批 · 课前30分钟内", tone: "danger" });
+      if (ev.preFirstLesson)
+        badges.push({ label: `特批 · 早于首节 ${ev.firstLessonTime}`, tone: "danger" });
+      if (ev.noLessonAfterCutoff)
+        badges.push({ label: "特批 · 当日无课禁约", tone: "danger" });
+      if (ev.nearTerm) badges.push({ label: "临近 · 2小时内", tone: "warning" });
+      if (badges.length) map.set(t.id, badges);
+    }
+    return map;
+  }
   function dropLesson(date: string, time: string) {
     if (!dragged) return;
     if (dragged.date === date && dragged.time === time) {
@@ -110,7 +192,37 @@ export function FixedPlanCalendar({
     }
     const candidates = targetTeachers(date, time, dragged);
     if (!candidates.length) {
-      setMessage("该时段不可排课，课程未移动。");
+      let blockedReason = "";
+      if (date < DEMO_TODAY) blockedReason = "上课日期已过期";
+      else if (bookingSlotStartMs(date, time) <= nowMs)
+        blockedReason = "已到或已过上课时间，不可约课";
+      else {
+        const structuralList = structuralTargetTeachers(date, time, dragged);
+        const lockBlockedTeacher = structuralList.find(
+          (t) => slotLockFor(t.id, date, time).blocked,
+        );
+        const ruleBlockedTeacher = structuralList.find(
+          (t) => slotRuleFor(t.id, date, time).blocked,
+        );
+        if (lockBlockedTeacher) {
+          blockedReason = slotLockFor(
+            lockBlockedTeacher.id,
+            date,
+            time,
+          ).blockReason;
+        } else if (ruleBlockedTeacher) {
+          blockedReason = slotRuleFor(
+            ruleBlockedTeacher.id,
+            date,
+            time,
+          ).blockReason;
+        }
+      }
+      setMessage(
+        blockedReason
+          ? `${blockedReason}，课程未移动。`
+          : "该时段不可排课，课程未移动。",
+      );
       setDragging(null);
       setDropTarget(null);
       return;
@@ -162,6 +274,8 @@ export function FixedPlanCalendar({
     const accountIssue = teacherSchedulingAccountIssue(teachers.find(t=>t.id===id)!);
     if (accountIssue) return [accountIssue];
     if (r.date < DEMO_TODAY) return ["上课日期已过期"];
+    const ruleEval = slotRuleFor(id, r.date, r.time);
+    const lockEval = slotLockFor(id, r.date, r.time);
     const overlap = rows.some(
       (other) =>
         !other.lessonId &&
@@ -172,6 +286,8 @@ export function FixedPlanCalendar({
     );
     return [
       ...(overlap ? ["计划中课程重叠"] : []),
+      ...(ruleEval.blocked ? [ruleEval.blockReason] : []),
+      ...(lockEval.blocked ? [lockEval.blockReason] : []),
       ...isAvailable(data, id, r.date, r.time, intent.duration, studentId, undefined, false, !!teacherChoice || !!r.manual),
     ];
   }
@@ -180,7 +296,7 @@ export function FixedPlanCalendar({
   const pendingCount = editable.length - ready.length + missingTimeCount;
   const gaps = editable.filter((r) => issues(r).length);
   const focused = rows.find((r) => rowKey(r) === editing);
-  const following = focused && choosingTeacher && !focused.extra ? rows.filter(r =>
+  const following = focused && !focused.lessonId && !focused.extra ? rows.filter(r =>
     !r.lessonId && !r.extra && r.date > focused.date && dayOf(r.date) === dayOf(focused.date) && r.time === focused.time,
   ) : [];
   const available = focused && choosingTeacher
@@ -246,9 +362,14 @@ export function FixedPlanCalendar({
     const missing = expected - assigned.length;
     if (missing <= 0) return null;
     const pending = editable.find(r => r.date >= from && r.date < to && !ready.includes(r));
-    const reason = pending ? issues(pending)[0] : "意向时间或每日上限不足以排满";
+    const reason = pending ? issues(pending)[0] : "该老师可用时间、意向时间或每日上限不足以排满";
     return <li key={from}>第 {index + 1} 周（{from} 起）少排 {missing} 节：{reason}</li>;
   });
+  const activePositions = plan.positions.filter((p) =>
+    rows.some(
+      (r) => !r.extra && dayOf(r.date) === p.day && r.time === p.time,
+    ),
+  );
   const teacherSummary = [
     ...new Set(rows.map((r) => r.teacherId).filter(Boolean)),
   ]
@@ -267,7 +388,10 @@ export function FixedPlanCalendar({
   const [submitting, setSubmitting] = useState(false);
   useEffect(() => { onBusyChange?.(submitting); }, [submitting, onBusyChange]);
   const submitLock = useRef(false);
-  async function submit() {
+  async function executeSubmit(flags?: {
+    nearTermAcknowledged?: boolean;
+    overrideBookingRules?: boolean;
+  }) {
     if (submitLock.current) return;
     const batch = [...ready];
     if (!batch.length) return;
@@ -290,6 +414,8 @@ export function FixedPlanCalendar({
         duration: intent.duration,
         kind: lessonKind,
         material: batch[0].material || "",
+        ...(flags?.nearTermAcknowledged ? { nearTermAcknowledged: true } : {}),
+        ...(flags?.overrideBookingRules ? { overrideBookingRules: true } : {}),
       });
       if (!mounted.current) return;
       toast(result.message);
@@ -322,6 +448,40 @@ export function FixedPlanCalendar({
       submitLock.current = false;
       setSubmitting(false);
     }
+  }
+  function requestSubmit() {
+    if (submitLock.current) return;
+    const batch = [...ready];
+    if (!batch.length) return;
+    const liveNow = schedulingNow();
+    setNowMs(liveNow);
+    const slotLockSummary = evaluateTeacherSlotLocksForSlots(data, batch, {
+      duration: intent.duration,
+      actorAccountId,
+    });
+    if (slotLockSummary.blockedItems.length > 0) {
+      const first = slotLockSummary.blockedItems[0]!;
+      const msg = `${first.date} ${first.time}：${first.evaluation.blockReason}`;
+      setMessage(msg);
+      toast(msg, { tone: "error" });
+      return;
+    }
+    const summary = evaluateBookingTimeRulesForSlots(data, batch, {
+      nowMs: liveNow,
+      canOverride: canOverrideBooking,
+    });
+    if (summary.blockedItems.length > 0) {
+      const first = summary.blockedItems[0]!;
+      const msg = `${first.date} ${first.time}：${first.evaluation.blockReason}`;
+      setMessage(msg);
+      toast(msg, { tone: "error" });
+      return;
+    }
+    if (summary.requiresConfirmation) {
+      setRuleConfirmSummary(summary);
+      return;
+    }
+    void executeSubmit();
   }
   return (
     <div className="fixed-plan stack">
@@ -358,10 +518,10 @@ export function FixedPlanCalendar({
             <small>{intent.dailyLimit ? `每天最多 ${intent.dailyLimit} 节 · ` : ""}共 {intent.weeks} 周</small>
           </div>
         </div>
-        {plan.positions.length > 0 && (
+        {activePositions.length > 0 && (
           <div className="fixed-plan-slots">
             <span className="fixed-plan-slots-label">固定时段</span>
-            {plan.positions.map((p) => (
+            {activePositions.map((p) => (
               <span key={`${p.day}-${p.time}`} className="fixed-plan-slot-chip">
                 {days[p.day]} {p.time}
               </span>
@@ -417,7 +577,7 @@ export function FixedPlanCalendar({
             <ChevronRight size={18} />
           </button>
         </div>
-        <div className="row fixed-plan-lock-actions"><Button size="sm" variant="ghost" disabled={!ready.length || preview || !can("schedule.create")} onClick={async () => {try {await act({type:"slot.lock",studentId,manual:!unchangedRecommendation,duration:intent.duration,slots:ready,expiresAt:new Date(operationsNow()+30*60000).toISOString()});setMessage("档期已保留30分钟；这不会创建课程。");} catch(e) {setMessage(e instanceof Error ? e.message : "保留失败");}}}>保留方案档期30分钟</Button>{data.slotLocks?.some(l => l.studentId === studentId && Date.parse(l.expiresAt) > operationsNow()) && <Button size="sm" variant="ghost" onClick={async () => {try {await act({type:"slot.release",studentId});setMessage("已释放档期");} catch(e) {setMessage(String(e));}}}>释放保留档期</Button>}</div>
+        <div className="row fixed-plan-lock-actions"><Button size="sm" variant="ghost" disabled={!ready.length || preview || !can("schedule.create")} onClick={async () => {try {const liveNow = schedulingNow(); setNowMs(liveNow); const slotLockSummary = evaluateTeacherSlotLocksForSlots(data, ready, { duration: intent.duration, actorAccountId }); if (slotLockSummary.blockedItems.length > 0) { const first = slotLockSummary.blockedItems[0]!; setMessage(`${first.date} ${first.time}：${first.evaluation.blockReason}`); return; } const lockSummary = evaluateBookingTimeRulesForSlots(data, ready, { nowMs: liveNow, canOverride: canOverrideBooking }); if (lockSummary.blockedItems.length > 0) { const first = lockSummary.blockedItems[0]!; setMessage(`${first.date} ${first.time}：${first.evaluation.blockReason}`); return; } await act({type:"slot.lock",studentId,manual:!unchangedRecommendation,duration:intent.duration,slots:ready,expiresAt:new Date(operationsNow()+30*60000).toISOString(),...(lockSummary.requiresOverride ? { overrideBookingRules: true } : {})});setMessage("档期已保留30分钟；这不会创建课程。");} catch(e) {setMessage(e instanceof Error ? e.message : "保留失败");}}}>保留方案档期30分钟</Button>{data.slotLocks?.some(l => l.studentId === studentId && Date.parse(l.expiresAt) > operationsNow()) && <Button size="sm" variant="ghost" onClick={async () => {try {await act({type:"slot.release",studentId});setMessage("已释放档期");} catch(e) {setMessage(String(e));}}}>释放保留档期</Button>}</div>
       </div>
       <div className="fixed-calendar-scroll" ref={scroll}>
         <div
@@ -450,8 +610,19 @@ export function FixedPlanCalendar({
           {weekDates.flatMap((date, d) =>
             Array.from({ length: (end - start) / 30 }, (_, i) => {
               const time = clock(start + i * 30);
-              const canSchedule =
-                targetTeachers(date, time, dragged).length > 0;
+              const availTeachers = targetTeachers(date, time, dragged);
+              const canSchedule = availTeachers.length > 0;
+              const cellLeadMs = bookingSlotStartMs(date, time) - nowMs;
+              const isOverrideCell =
+                canSchedule &&
+                availTeachers.every(
+                  (t) => slotRuleFor(t.id, date, time).requiresOverride,
+                );
+              const isNearTermCell =
+                canSchedule &&
+                !isOverrideCell &&
+                cellLeadMs > BOOKING_CUTOFF_MS &&
+                cellLeadMs <= BOOKING_NEAR_TERM_MS;
               const preferred = date >= DEMO_TODAY && date >= intent.startDate && intent.windows.some((window) =>
                 window.day === dayOf(date) && time >= window.start &&
                 minutes(time) + intent.duration <= minutes(window.end),
@@ -460,11 +631,15 @@ export function FixedPlanCalendar({
               return (
                 <button
                   key={`${date}-${time}`}
-                  className={`fixed-empty-cell ${canSchedule ? "available" : "unavailable"} ${preferred ? "intent" : ""} ${dropTarget === targetKey ? "drop-target" : ""}`}
+                  className={`fixed-empty-cell ${canSchedule ? "available" : "unavailable"} ${preferred ? "intent" : ""} ${isOverrideCell ? "booking-override" : isNearTermCell ? "booking-near-term" : ""} ${dropTarget === targetKey ? "drop-target" : ""}`}
                   aria-label={`${date} ${time} ${canSchedule ? "可排课" : "不可排课"}`}
                   title={
                     canSchedule
-                      ? "有老师可教本节教材，可加课或拖入课程"
+                      ? isOverrideCell
+                        ? "命中约课时间限制（管理员可特批加课或拖入课程）"
+                        : isNearTermCell
+                          ? "距开课不足 2 小时（临近提醒时段），可加课或拖入课程"
+                          : "有老师可教本节教材，可加课或拖入课程"
                       : "该时段无法安排本节课程"
                   }
                   aria-disabled={!canSchedule}
@@ -482,12 +657,53 @@ export function FixedPlanCalendar({
                   }}
                   style={{ gridColumn: d + 2, gridRow: i + 2 }}
                   onClick={() => {
-                    if (!canSchedule || dragged) return;
+                    if (dragged) return;
+                    if (!canSchedule) {
+                      let reason = "";
+                      if (date < DEMO_TODAY) reason = "该日期已过期";
+                      else if (bookingSlotStartMs(date, time) <= nowMs)
+                        reason = "已到或已过上课时间，不可约课";
+                      else {
+                        const structuralList = structuralTargetTeachers(
+                          date,
+                          time,
+                        );
+                        const blockedByLock = structuralList.find(
+                          (t) => slotLockFor(t.id, date, time).blocked,
+                        );
+                        const blockedByRule = structuralList.find(
+                          (t) => slotRuleFor(t.id, date, time).blocked,
+                        );
+                        if (blockedByLock) {
+                          reason = slotLockFor(
+                            blockedByLock.id,
+                            date,
+                            time,
+                          ).blockReason;
+                        } else if (blockedByRule) {
+                          reason = slotRuleFor(
+                            blockedByRule.id,
+                            date,
+                            time,
+                          ).blockReason;
+                        }
+                      }
+                      if (reason) toast(reason, { tone: "hint" });
+                      return;
+                    }
                     setExtra({ date, time });
                     setEditing(null);
                   }}
                 >
-                  {canSchedule ? (preferred ? "＋ 意向时间" : "＋") : ""}
+                  {canSchedule
+                    ? isOverrideCell
+                      ? "＋ 特批"
+                      : isNearTermCell
+                        ? "＋ 临近"
+                        : preferred
+                          ? "＋ 意向时间"
+                          : "＋"
+                    : ""}
                 </button>
               );
             }),
@@ -520,6 +736,7 @@ export function FixedPlanCalendar({
                 aria-label={`${r.date} ${r.time} ${r.teacherId ? data.teachers.find((t) => t.id === r.teacherId)?.name : "待安排"}`}
                 onClick={() => {
                   setChoosingTeacher(false);
+                  setCancelFollowing(false);
                   setMessage("");
                   setEditing(rowKey(r));
                   setExtra(null);
@@ -572,10 +789,25 @@ export function FixedPlanCalendar({
         <span><i className="intent" />学员意向</span>
         <small>点击空档可选老师加课，拖动课程可调整本节时间。</small>
       </div>
-      {extra && (
+      {extra && (() => {
+        const extraEditing = targetTeachers(extra.date, extra.time);
+        const extraIds = new Set(extraEditing.map((t) => t.id));
+        const extraBlocked = structuralTargetTeachers(extra.date, extra.time)
+          .filter((t) => !extraIds.has(t.id))
+          .map((t) => {
+            const lockEv = slotLockFor(t.id, extra.date, extra.time);
+            const reason = lockEv.blocked
+              ? lockEv.blockReason
+              : slotRuleFor(t.id, extra.date, extra.time).blockReason;
+            return { teacher: t, reason };
+          })
+          .filter((item) => Boolean(item.reason));
+        return (
         <ScheduleTeacherPicker
           student={student} date={extra.date} time={extra.time} duration={intent.duration}
-          material={materials[0]?.name || ""} editingTeachers={targetTeachers(extra.date, extra.time)}
+          material={materials[0]?.name || ""} editingTeachers={extraEditing}
+          blockedTeachers={extraBlocked}
+          teacherRuleBadges={teacherBadgesForSlot(extraEditing, extra.date, extra.time)}
           pastTeachers={data.lessons.filter(l => l.studentId === studentId && l.status === "已完成").map(l => l.teacherId)}
           plannedTeachers={rows.map(r => r.teacherId)}
           onClose={() => setExtra(null)}
@@ -585,12 +817,33 @@ export function FixedPlanCalendar({
             setMessage("");
           }}
         />
-      )}
+        );
+      })()}
       {focused && !focused.lessonId && (choosingTeacher ? (
         <ScheduleTeacherPicker
           student={student} date={focused.date} time={focused.time} duration={intent.duration}
           material={focused.material || ""} editingTeachers={available}
           unboundTeachers={teachers.filter(t => teacherSchedulingAccountIssue(t))}
+          blockedTeachers={teachers
+            .filter(
+              (t) =>
+                !available.some((a) => a.id === t.id) &&
+                !teacherSchedulingAccountIssue(t) &&
+                !materialMatchIssue(data, student!, t, focused.material || materials[0]?.name || "") &&
+                !isAvailable(data, t.id, focused.date, focused.time, intent.duration, studentId, undefined, false, true).length &&
+                (slotRuleFor(t.id, focused.date, focused.time).blocked ||
+                  slotLockFor(t.id, focused.date, focused.time).blocked),
+            )
+            .map((t) => {
+              const lockEv = slotLockFor(t.id, focused.date, focused.time);
+              return {
+                teacher: t,
+                reason: lockEv.blocked
+                  ? lockEv.blockReason
+                  : slotRuleFor(t.id, focused.date, focused.time).blockReason,
+              };
+            })}
+          teacherRuleBadges={teacherBadgesForSlot(available, focused.date, focused.time)}
           initialTeacher={focused.teacherId} plannedTeachers={rows.map(r => r.teacherId)}
           pastTeachers={data.lessons.filter(l => l.studentId === studentId && l.status === "已完成").map(l => l.teacherId)}
           title={focused.teacherId ? "更换授课老师" : "选择授课老师"}
@@ -614,15 +867,30 @@ export function FixedPlanCalendar({
             onChange={e => setIncludeFollowing(e.target.checked)}/> 同时更换后续同一时段的 {following.length} 节课</label>}
         </ScheduleTeacherPicker>
       ) : (
-        <Modal open onClose={() => setEditing(null)} title="本节课程详情" width={440}
+        <Modal open onClose={() => { setEditing(null); setCancelFollowing(false); }} title="本节课程详情" width={440}
           footer={<div className="row between">
             <Button variant="ghost" onClick={() => {
-              setRows(rows.filter(r => r !== focused));
+              const toRemove = new Set<Row>(
+                cancelFollowing && following.length > 0
+                  ? [focused, ...following]
+                  : [focused],
+              );
+              setRows((current) => current.filter((r) => !toRemove.has(r)));
               setEditing(null);
-              setMessage("");
-            }}>取消本节安排</Button>
+              setCancelFollowing(false);
+              setMessage(
+                cancelFollowing && following.length > 0
+                  ? `已取消本节及后续同一时段的 ${following.length} 节课。`
+                  : "",
+              );
+            }}>
+              {cancelFollowing && following.length > 0
+                ? `取消本节及后续 ${following.length} 节`
+                : "取消本节安排"}
+            </Button>
             <Button variant="primary" onClick={() => {
               setIncludeFollowing(false);
+              setCancelFollowing(false);
               setChoosingTeacher(true);
             }}>{focused.teacherId ? "更换老师" : "选择老师"}</Button>
           </div>}
@@ -633,7 +901,26 @@ export function FixedPlanCalendar({
             <dt>学员</dt><dd>{student?.name}</dd>
             <dt>教材</dt><dd>{focused.material}</dd>
           </dl>
+          {following.length > 0 && (
+            <label className="fixed-lesson-following">
+              <input
+                type="checkbox"
+                checked={cancelFollowing}
+                onChange={(e) => setCancelFollowing(e.target.checked)}
+              />
+              同时取消后续同一时段的 {following.length} 节课
+            </label>
+          )}
           {focused.teacherId && issues(focused).map(issue => <p key={issue} role="alert">{issue}</p>)}
+          {focused.teacherId && (() => {
+            const focusedRule = slotRuleFor(focused.teacherId, focused.date, focused.time);
+            if (focusedRule.blocked || !focusedRule.reasons.length) return null;
+            return focusedRule.reasons.map((note) => (
+              <p key={note} role="status" className="schedule-booking-hint">
+                {note}
+              </p>
+            ));
+          })()}
         </Modal>
       ))}
       {message && !focused && <p role="alert">{message}</p>}
@@ -664,7 +951,22 @@ export function FixedPlanCalendar({
                     <td>{index + 1}</td>
                     <td>{r.date}</td>
                     <td>{days[dayOf(r.date)]}</td>
-                    <td>{r.time}–{clock(minutes(r.time) + intent.duration)}</td>
+                    <td>
+                      <div className="row wrap">
+                        <span>{r.time}–{clock(minutes(r.time) + intent.duration)}</span>
+                        {(() => {
+                          const evalItem = slotRuleFor(r.teacherId, r.date, r.time);
+                          return (
+                            <>
+                              {evalItem.within30m && <Badge tone="danger">特批 · ≤30分钟</Badge>}
+                              {evalItem.preFirstLesson && <Badge tone="danger">特批 · 首节前</Badge>}
+                              {evalItem.noLessonAfterCutoff && <Badge tone="danger">特批 · 无课日</Badge>}
+                              {evalItem.nearTerm && <Badge tone="warning">临近 · 2小时内</Badge>}
+                            </>
+                          );
+                        })()}
+                      </div>
+                    </td>
                     <td>{data.teachers.find((t) => t.id === r.teacherId)?.name}</td>
                     <td>{r.material}</td>
                     <td>{r.extra ? "临时课" : lessonKind}</td>
@@ -692,13 +994,26 @@ export function FixedPlanCalendar({
             !can("schedule.create")
           }
           loading={submitting}
-            onClick={() => reviewing ? submit() : setReviewing(true)}
+            onClick={() => reviewing ? requestSubmit() : setReviewing(true)}
         >
           {submitting ? "正在排课" : !reviewing ? "核对排课" : displayReady.length === editable.length && !missingTimeCount
             ? "确认排课"
             : `确认已安排的 ${displayReady.length} 节`}
         </Button>
       </div>
+      <BookingRuleConfirmModal
+        open={Boolean(ruleConfirmSummary)}
+        summary={ruleConfirmSummary}
+        studentName={student?.name || ""}
+        duration={intent.duration}
+        data={data}
+        submitting={submitting}
+        onClose={() => setRuleConfirmSummary(null)}
+        onConfirm={(flags) => {
+          setRuleConfirmSummary(null);
+          void executeSubmit(flags);
+        }}
+      />
     </div>
   );
 }

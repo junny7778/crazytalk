@@ -392,7 +392,7 @@ export async function verifyTeacherAccounts(
     401,
   );
 
-  // 8. TM scope check: TM can manage assigned teacher, denied for unassigned teacher
+  // 8. TM manages all teachers across teams; team-scoped manager is denied out-of-team teacher
   const tmLogin = "tm-scope-" + randomUUID().slice(0, 6);
   const tmId = randomUUID();
   const tmPwd = "TmScope1!" + randomUUID().slice(0, 6);
@@ -451,16 +451,72 @@ export async function verifyTeacherAccounts(
     ).status,
     201,
   );
+  // Team-scoped manager with teacher.account permission cannot manage a teacher from another team
+  const otherTeamEntry = state.catalog.find(
+    (c) => c.type === "队伍" && c.enabled && c.name !== tmTeacherUnassigned.team,
+  )!;
+  const otherGroupEntry = state.catalog.find(
+    (c) => c.type === "组别" && c.enabled && c.parentId === otherTeamEntry.id,
+  )!;
+  const teamRoleId = "team-mgr-" + randomUUID().slice(0, 6);
+  assert.equal(
+    (
+      await command({
+        type: "role.save",
+        role: {
+          id: teamRoleId,
+          name: "队伍老师账号管理员",
+          description: "仅管本队老师账号",
+          scope: "本队",
+          permissions: ["teacher.view", "teacher.account"],
+        },
+      })
+    ).status,
+    201,
+  );
+  const teamMgrLogin = "team-mgr-" + randomUUID().slice(0, 6);
+  const teamMgrPwd = "TeamMgr1!" + randomUUID().slice(0, 6);
+  assert.equal(
+    (
+      await command({
+        type: "account.save",
+        account: {
+          id: randomUUID(),
+          name: "本队范围验收",
+          phone: teamMgrLogin,
+          roleId: teamRoleId,
+          scope: "本队",
+          team: otherTeamEntry.name,
+          group: otherGroupEntry.name,
+          enabled: true,
+        },
+        initialPassword: teamMgrPwd,
+      })
+    ).status,
+    201,
+  );
+  const teamMgrSession = await fetch(`${baseUrl}/api/session`, {
+    method: "POST",
+    headers: adminOrigin,
+    body: JSON.stringify({ login: teamMgrLogin, password: teamMgrPwd, portal: "admin" }),
+  });
+  assert.equal(teamMgrSession.status, 201);
+  const teamMgrIdentity = await teamMgrSession.json();
+  const teamMgrHeaders = {
+    ...adminOrigin,
+    cookie: teamMgrSession.headers.get("set-cookie")!.split(";")[0],
+    "x-csrf-token": teamMgrIdentity.csrfToken,
+  };
   assert.equal(
     (
       await command(
         {
           type: "teacher.account.create",
           teacherId: tmTeacherUnassigned.id,
-          login: "tm-deny-" + randomUUID().slice(0, 6),
+          login: "team-deny-" + randomUUID().slice(0, 6),
           initialPassword,
         },
-        tmHeaders,
+        teamMgrHeaders,
       )
     ).status,
     403,
@@ -469,7 +525,7 @@ export async function verifyTeacherAccounts(
     (
       await fetch(`${baseUrl}/api/teachers/${tmTeacherUnassigned.id}/account/password`, {
         method: "POST",
-        headers: tmHeaders,
+        headers: teamMgrHeaders,
         body: JSON.stringify({ next: resetPassword }),
       })
     ).status,

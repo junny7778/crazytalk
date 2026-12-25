@@ -1,16 +1,21 @@
 import {
   isDemoClockEnabled,
   operationsNow,
+  LESSON_CANCEL_CATEGORIES,
+  LESSON_CANCEL_CATEGORY_META,
   LESSON_FINALIZED_PRIMARIES,
   LESSON_OUTCOME_CODES_BY_PRIMARY,
   LESSON_OUTCOME_META,
   LESSON_PRIMARY_STATUSES,
+  isLessonCancelCategory,
+  validCancelCategoriesForCode,
   purchasedDelivery,
   organizationView,
   getStateIndexes,
   lessonConflictLabel,
   lessonNetworkDisplayStatus,
   resolveLessonOutcome,
+  type LessonCancelCategory,
   type LessonOutcomeCode,
   type LessonPrimaryStatus,
 } from "@crazytalk/shared";
@@ -21,6 +26,10 @@ import {
   lessonReviewLabel,
   shouldShowLessonReviewAction,
 } from "../../components/LessonReviewModal";
+import {
+  BatchCancelLessonsModal,
+  type BatchCancelCompletedResult,
+} from "../../components/BatchCancelLessonsModal";
 import { StudentLessonDrawer } from "../../components/StudentLessonDrawer";
 import { resolveLessonNetworkSummary } from "../../lib/demoNetworkFixtures";
 import { lessonSyncCategory, syncCategories } from "../../lib/lessonSync";
@@ -34,7 +43,6 @@ import {
   recordAttendance as lessonRecordAttendance,
   attendanceIssue,
   teacherNoShowHint,
-  attendanceOptions,
 } from "../../lib/lessonAttendance";
 import { DatePicker } from "@crazytalk/ui";
 import DataTransferButton from "../../components/DataTransferButton";
@@ -61,8 +69,70 @@ import {
 } from "@crazytalk/ui";
 import { exportCsv } from "./common";
 import "./operations.css";
+
+const PENDING_SUB_STATUSES = [
+  "等待回传",
+  "数据缺失",
+  "账号待关联",
+  "待核实",
+  "外部取消待核",
+] as const;
+
+type PendingSubStatus = (typeof PENDING_SUB_STATUSES)[number];
+
+function isPendingSubStatus(value: string): value is PendingSubStatus {
+  return (PENDING_SUB_STATUSES as readonly string[]).includes(value);
+}
+
+function matchesPendingSubStatus(
+  resolved: ReturnType<typeof resolveLessonOutcome>,
+  filter: PendingSubStatus,
+): boolean {
+  if (resolved.primary !== "待确认") return false;
+  if (filter === "待核实") {
+    return (
+      resolved.subLabel === "待核实" ||
+      resolved.subLabel === "数据异常" ||
+      (Boolean(resolved.subLabel?.endsWith("待核")) &&
+        resolved.subLabel !== "外部取消待核")
+    );
+  }
+  return resolved.subLabel === filter;
+}
+
+const WEEKDAY_OPTIONS = [
+  { value: "1", label: "周一" },
+  { value: "2", label: "周二" },
+  { value: "3", label: "周三" },
+  { value: "4", label: "周四" },
+  { value: "5", label: "周五" },
+  { value: "6", label: "周六" },
+  { value: "0", label: "周日" },
+] as const;
+
+const WEEKDAY_SHORT = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"] as const;
+
+function lessonWeekday(date: string) {
+  return new Date(`${date}T12:00:00+08:00`).getUTCDay();
+}
+
+function matchesTimeSlotFilter(time: string, filter: string) {
+  if (!filter) return true;
+  if (filter === "morning") return time >= "06:00" && time < "12:00";
+  if (filter === "afternoon") return time >= "12:00" && time < "18:00";
+  if (filter === "evening") return time >= "18:00";
+  return time === filter;
+}
+
+function timeSlotLabel(filter: string) {
+  if (filter === "morning") return "上午（06:00–12:00）";
+  if (filter === "afternoon") return "下午（12:00–18:00）";
+  if (filter === "evening") return "晚上（18:00–24:00）";
+  return filter;
+}
+
 export default function Lessons() {
-  const { data: allData, can } = useDemo();
+  const { data: allData, can, preview } = useDemo();
   const [now, setNow] = useState(operationsNow);
   useEffect(() => {
     if (isDemoClockEnabled()) return;
@@ -101,9 +171,20 @@ export default function Lessons() {
     params.get("status") || "",
   );
   const rawSubFilter = params.get("subStatus") || "";
-  const subFilter: LessonOutcomeCode | "" =
+  const subCodeFilter: LessonOutcomeCode | "" =
     rawSubFilter && rawSubFilter in LESSON_OUTCOME_META
       ? (rawSubFilter as LessonOutcomeCode)
+      : "";
+  const pendingSubFilter: PendingSubStatus | "" = isPendingSubStatus(rawSubFilter)
+    ? rawSubFilter
+    : "";
+  const subFilterValue = subCodeFilter || pendingSubFilter;
+  const effectivePrimary: LessonPrimaryStatus | "" =
+    tab === "confirm" ? "待确认" : primaryFilter;
+  const rawCategoryFilter = params.get("category") || "";
+  const categoryFilter: LessonCancelCategory | "" =
+    rawCategoryFilter && isLessonCancelCategory(rawCategoryFilter)
+      ? rawCategoryFilter
       : "";
   const filteredStudentId =
     data.studentIdAliases?.[params.get("student") || ""] ??
@@ -134,10 +215,17 @@ export default function Lessons() {
   };
   const [reviewingLessonId, setReviewingLessonId] = useState("");
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchCancelOpen, setBatchCancelOpen] = useState(false);
+  const [batchResult, setBatchResult] = useState<BatchCancelCompletedResult | null>(null);
   const date = params.get("date") || "";
+  const weekdayFilter = params.get("weekday") || "";
+  const timeSlotFilter = params.get("timeSlot") || "";
   const update = (key: string, value: string) => {
     const next = new URLSearchParams(params);
-    next.set(key, value);
+    if (value) next.set(key, value);
+    else next.delete(key);
     setParams(next);
   };
   const student = (id: string) => indexes.studentsById.get(id);
@@ -145,6 +233,16 @@ export default function Lessons() {
   const scopedLessons = params.get("student")
     ? (indexes.lessonsByStudentId.get(filteredStudentId || "") ?? [])
     : data.lessons;
+  const distinctTimeSlots = [
+    ...new Set([
+      ...scopedLessons.map((item) => item.time),
+      ...(timeSlotFilter && !["morning", "afternoon", "evening"].includes(timeSlotFilter)
+        ? [timeSlotFilter]
+        : []),
+    ]),
+  ]
+    .filter(Boolean)
+    .sort((a, b) => a.localeCompare(b));
   const detail = detailId ? indexes.lessonsById.get(detailId) : undefined;
   const reviewingLesson = reviewingLessonId
     ? (allData.lessons.find((item) => item.id === reviewingLessonId) ?? null)
@@ -154,6 +252,8 @@ export default function Lessons() {
       (l) =>
         (!affectedLessonSet || affectedLessonSet.has(l.id)) &&
         (!date || l.date === date) &&
+        (!weekdayFilter || String(lessonWeekday(l.date)) === weekdayFilter) &&
+        matchesTimeSlotFilter(l.time, timeSlotFilter) &&
         (params.get("occurred") !== "1" || occurred(l)) &&
         (!params.get("from") || l.date >= (params.get("from") || "")) &&
         (!params.get("to") || l.date <= (params.get("to") || "")) &&
@@ -166,7 +266,9 @@ export default function Lessons() {
         (!params.get("attendance") ||
           recordAttendance(l).includes(params.get("attendance") || "") ||
           (params.get("attendance") === "待核实" && recordAttendance(l).includes("数据缺失"))) &&
-        (!subFilter || outcomeOf(l).code === subFilter) &&
+        (!subCodeFilter || outcomeOf(l).code === subCodeFilter) &&
+        (!pendingSubFilter || matchesPendingSubStatus(outcomeOf(l), pendingSubFilter)) &&
+        (!categoryFilter || outcomeOf(l).category === categoryFilter) &&
         (view !== "attendance" ||
           (l.status !== "已取消" &&
             (Boolean(l.studentIn) ||
@@ -224,12 +326,27 @@ export default function Lessons() {
       sub: `课前取消 ${preCancelledCount} · 课中/课后异常 ${exceptionCount}`,
     },
   ];
-  const pageCount = Math.max(1, Math.ceil(filtered.length / 25));
+  const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pageCount);
-  const visible = filtered.slice((currentPage - 1) * 25, currentPage * 25);
+  const visible = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  const canBatchCancel = can("student.reschedule");
+  const selectedSet = new Set(selectedIds);
+  const visibleSelectedCount = visible.filter((item) => selectedSet.has(item.id)).length;
+  const allVisibleSelected = visible.length > 0 && visibleSelectedCount === visible.length;
+  const hasPersonScope = Boolean(
+    filteredStudentId || query.trim() || affectedLessonSet,
+  );
   useEffect(() => {
     setPage(1);
+    setSelectedIds([]);
   }, [params.toString()]);
+  useEffect(() => {
+    const allowed = new Set(filtered.map((item) => item.id));
+    setSelectedIds((prev) => {
+      const next = prev.filter((id) => allowed.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [filtered.length]);
   const creditConfirmation = (l: Lesson) =>
     isLessonCreditConfirmation(l, now, allData.reports);
   const reviewLabel = (l: Lesson) =>
@@ -248,7 +365,7 @@ export default function Lessons() {
               size="sm"
               onClick={() =>
                 exportCsv("上课记录", [
-                  ["日期", "时间", "课程类型", "学员", "老师", "一级状态", "二级状态", "网络情况", "扣课", "自动补偿"],
+                  ["日期", "时间", "课程类型", "学员", "老师", "一级状态", "二级状态", "业务分类", "网络情况", "扣课", "自动补偿"],
                   ...filtered.map((l) => {
                     const out = outcomeOf(l);
                     return [
@@ -258,7 +375,8 @@ export default function Lessons() {
                       student(l.studentId)?.name || "",
                       teacher(l.teacherId)?.name || "",
                       out.primary,
-                      out.uiLabel,
+                      out.subLabel || "",
+                      out.categoryLabel || "",
                       networkStatusOf(l),
                       l.deducted ? `已扣 ${l.confirmedUnits ?? 0}` : out.waived ? "免扣（已豁免）" : "未扣",
                       out.compensatedUnits ? `+${out.compensatedUnits}` : "",
@@ -300,9 +418,12 @@ export default function Lessons() {
         params.has("from") ||
         params.has("status") ||
         params.has("subStatus") ||
+        params.has("category") ||
         params.has("bookingStatus") ||
         params.has("attendance") ||
         params.has("student") ||
+        params.has("weekday") ||
+        params.has("timeSlot") ||
         params.has("lessons")) && (
         <Panel>
           <div className="row between">
@@ -312,11 +433,22 @@ export default function Lessons() {
                 : params.get("student")
                   ? `学生：${student(filteredStudentId || "")?.name || "未知学生"}`
                   : `看板筛选：${params.get("from") || ""} 至 ${params.get("to") || ""}`}{" "}
-              · {params.get("project") || "全部项目"} ·{" "}
+              · {params.get("project") || "全部项目"}
+              {weekdayFilter ? ` · ${WEEKDAY_SHORT[Number(weekdayFilter)]}` : ""}
+              {timeSlotFilter ? ` · ${timeSlotLabel(timeSlotFilter)}` : ""} ·{" "}
               {affectedLessonSet
                 ? `受影响课程（${affectedLessonSet.size} 节）`
-                : (subFilter ? LESSON_OUTCOME_META[subFilter].uiLabel : "") ||
-                  primaryFilter ||
+                : [
+                    primaryFilter,
+                    subCodeFilter
+                      ? LESSON_OUTCOME_META[subCodeFilter].subLabel
+                      : pendingSubFilter,
+                    categoryFilter
+                      ? LESSON_CANCEL_CATEGORY_META[categoryFilter].label
+                      : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" / ") ||
                   params.get("attendance") ||
                   params.get("bookingStatus") ||
                   (view === "attendance" ? "有效出勤记录" : "全部课程")}
@@ -350,6 +482,12 @@ export default function Lessons() {
             const next = new URLSearchParams(params);
             next.set("tab", v);
             next.delete("status");
+            if (v === "confirm" && subCodeFilter) {
+              next.delete("subStatus");
+            }
+            if (v === "confirm") {
+              next.delete("category");
+            }
             setParams(next);
           }}
           items={[
@@ -383,6 +521,34 @@ export default function Lessons() {
             />
           </>
           <Select
+            aria-label="上课星期"
+            value={weekdayFilter}
+            onValueChange={(v) => update("weekday", v)}
+          >
+            <option value="">全部星期</option>
+            {WEEKDAY_OPTIONS.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </Select>
+          <Select
+            aria-label="上课时间段"
+            searchable
+            value={timeSlotFilter}
+            onValueChange={(v) => update("timeSlot", v)}
+          >
+            <option value="">全部时间段</option>
+            <option value="morning">上午（06:00–12:00）</option>
+            <option value="afternoon">下午（12:00–18:00）</option>
+            <option value="evening">晚上（18:00–24:00）</option>
+            {distinctTimeSlots.map((slot) => (
+              <option key={slot} value={slot}>
+                {slot}
+              </option>
+            ))}
+          </Select>
+          <Select
             aria-label="课程类型"
             value={params.get("kind") || ""}
             onValueChange={(v) => update("kind", v)}
@@ -392,24 +558,28 @@ export default function Lessons() {
             <option value="临时课">临时课</option>
           </Select>
           <Select
-            aria-label="处理状态"
-            value={tab === "confirm" ? "待确认" : primaryFilter}
+            aria-label="一级状态"
+            value={effectivePrimary}
             onValueChange={(v) => {
               const next = new URLSearchParams(params);
               if (v) next.set("status", v);
               else next.delete("status");
               if (
-                subFilter &&
-                v &&
-                LESSON_OUTCOME_META[subFilter].primary !== v
+                (subCodeFilter &&
+                  v &&
+                  LESSON_OUTCOME_META[subCodeFilter].primary !== v) ||
+                (pendingSubFilter && v && v !== "待确认")
               ) {
                 next.delete("subStatus");
+              }
+              if (v && v !== "课前取消") {
+                next.delete("category");
               }
               next.set("tab", "all");
               setParams(next);
             }}
           >
-            <option value="">全部状态</option>
+            <option value="">全部一级状态</option>
             {LESSON_PRIMARY_STATUSES.map((v) => (
               <option key={v} value={v}>
                 {v}
@@ -417,50 +587,88 @@ export default function Lessons() {
             ))}
           </Select>
           <Select
-            aria-label="细分状态"
-            value={subFilter}
+            aria-label="二级状态"
+            value={subFilterValue}
             onValueChange={(v) => {
               const next = new URLSearchParams(params);
               if (v) {
                 next.set("subStatus", v);
                 if (v in LESSON_OUTCOME_META) {
-                  next.set(
-                    "status",
-                    LESSON_OUTCOME_META[v as LessonOutcomeCode].primary,
-                  );
+                  const nextMeta = LESSON_OUTCOME_META[v as LessonOutcomeCode];
+                  next.set("status", nextMeta.primary);
+                  if (
+                    categoryFilter &&
+                    !validCancelCategoriesForCode(v as LessonOutcomeCode).includes(
+                      categoryFilter,
+                    )
+                  ) {
+                    next.delete("category");
+                  }
+                  next.set("tab", "all");
+                } else if (isPendingSubStatus(v)) {
+                  if (tab !== "confirm") {
+                    next.set("status", "待确认");
+                  }
+                  next.delete("category");
                 }
-                next.set("tab", "all");
               } else {
                 next.delete("subStatus");
               }
               setParams(next);
             }}
           >
-            <option value="">全部细分状态</option>
-            {(primaryFilter &&
-            (LESSON_FINALIZED_PRIMARIES as readonly string[]).includes(primaryFilter)
-              ? [primaryFilter as (typeof LESSON_FINALIZED_PRIMARIES)[number]]
-              : LESSON_FINALIZED_PRIMARIES
+            <option value="">全部二级状态</option>
+            {(!effectivePrimary || effectivePrimary === "待确认") &&
+              PENDING_SUB_STATUSES.map((item) => (
+                <option key={item} value={item}>
+                  {effectivePrimary === "待确认" ? item : `待确认-${item}`}
+                </option>
+              ))}
+            {(!effectivePrimary ||
+            (LESSON_FINALIZED_PRIMARIES as readonly string[]).includes(
+              effectivePrimary,
+            )
+              ? effectivePrimary
+                ? [effectivePrimary as (typeof LESSON_FINALIZED_PRIMARIES)[number]]
+                : LESSON_FINALIZED_PRIMARIES
+              : []
             )
               .flatMap((group) => LESSON_OUTCOME_CODES_BY_PRIMARY[group])
               .map((code) => (
                 <option key={code} value={code}>
-                  {LESSON_OUTCOME_META[code].uiLabel}
+                  {effectivePrimary
+                    ? LESSON_OUTCOME_META[code].subLabel
+                    : LESSON_OUTCOME_META[code].uiLabel}
                 </option>
               ))}
           </Select>
-          <Select
-            aria-label="考勤情况"
-            value={params.get("attendance") || ""}
-            onValueChange={(v) => update("attendance", v)}
-          >
-            <option value="">全部考勤</option>
-            {[...attendanceOptions, "数据缺失", "等待回传"].map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </Select>
+          {(!effectivePrimary || effectivePrimary === "课前取消") && (
+            <Select
+              aria-label="业务分类"
+              value={categoryFilter}
+              onValueChange={(v) => {
+                const next = new URLSearchParams(params);
+                if (v) {
+                  next.set("category", v);
+                  next.set("status", "课前取消");
+                  next.set("tab", "all");
+                } else {
+                  next.delete("category");
+                }
+                setParams(next);
+              }}
+            >
+              <option value="">全部业务分类</option>
+              {(subCodeFilter && LESSON_OUTCOME_META[subCodeFilter].isPreCancel
+                ? validCancelCategoriesForCode(subCodeFilter)
+                : LESSON_CANCEL_CATEGORIES
+              ).map((cat) => (
+                <option key={cat} value={cat}>
+                  {LESSON_CANCEL_CATEGORY_META[cat].label}
+                </option>
+              ))}
+            </Select>
+          )}
           <Select
             aria-label="网络情况"
             value={params.get("network") || ""}
@@ -506,19 +714,101 @@ export default function Lessons() {
             共 {filtered.length} 节课
           </small>
         </div>
+        {batchResult && (
+          <div
+            role="status"
+            className="lesson-batch-result row between wrap"
+          >
+            <span>{batchResult.message}</span>
+            <div className="row wrap">
+              {batchResult.singleStudentId && can("schedule.create") && (
+                <Link
+                  className="text-link"
+                  to={`/schedule?student=${encodeURIComponent(batchResult.singleStudentId)}`}
+                >
+                  前往排课管理继续安排剩余课时
+                </Link>
+              )}
+              <Button
+                size="xs"
+                variant="ghost"
+                onClick={() => setBatchResult(null)}
+              >
+                关闭提示
+              </Button>
+            </div>
+          </div>
+        )}
+        {canBatchCancel && selectedIds.length > 0 && (
+          <div
+            role="region"
+            aria-label="批量取消操作栏"
+            className="lesson-batch-bar row between wrap"
+          >
+            <div className="row wrap">
+              <strong>已选 {selectedIds.length} 节课程</strong>
+              {allVisibleSelected &&
+                filtered.length > visible.length &&
+                selectedIds.length < filtered.length &&
+                (hasPersonScope ? (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() => setSelectedIds(filtered.map((item) => item.id))}
+                  >
+                    全选当前筛选的全部 {filtered.length} 节
+                  </Button>
+                ) : (
+                  <small className="muted">
+                    如需跨页全选全部 {filtered.length} 节，请先限定学员或搜索姓名
+                  </small>
+                ))}
+            </div>
+            <div className="row">
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={preview}
+                onClick={() => setBatchCancelOpen(true)}
+              >
+                批量取消（{selectedIds.length} 节）
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="table-wrap lesson-records-table">
           <table>
             <thead>
               <tr>
+                {canBatchCancel && (
+                  <th className="lesson-select-col">
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前页"
+                      checked={allVisibleSelected}
+                      disabled={preview || !visible.length}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedIds((prev) => [
+                            ...new Set([...prev, ...visible.map((item) => item.id)]),
+                          ]);
+                        } else {
+                          setSelectedIds([]);
+                        }
+                      }}
+                    />
+                  </th>
+                )}
                 <th>上课时间</th>
                 <th>时长</th>
                 {delivery && <th>已交付课时</th>}
                 <th>课程类型</th>
                 <th>学员</th>
                 <th>老师</th>
-                <th>状态</th>
+                <th>一级状态</th>
+                <th>二级状态</th>
+                <th>业务分类</th>
                 <th>异常提示</th>
-                <th>考勤</th>
                 <th>网络情况</th>
                 <th>课时</th>
                 <th>操作</th>
@@ -530,10 +820,9 @@ export default function Lessons() {
                 const noShowHint = teacherNoShowHint(l);
                 const labels = recordAttendance(l);
                 const overdueReview = isOverdueLesson(l, now) && labels.includes("待核实");
-                const showAttendance =
-                  resolved.primary !== "课前取消" && resolved.primary !== "待上课";
                 const exceptionMinutes =
-                  resolved.code === "in_teacher_late" ||
+                  resolved.code === "completed_teacher_late" ||
+                  resolved.code === "completed_teacher_early" ||
                   resolved.code === "in_teacher_early"
                     ? (l.outcome?.minutes ??
                       l.incident?.minutes ??
@@ -541,13 +830,37 @@ export default function Lessons() {
                     : undefined;
                 return (
                   <tr key={l.id} aria-label={`课程 ${l.id}`}>
+                    {canBatchCancel && (
+                      <td className="lesson-select-col">
+                        <input
+                          type="checkbox"
+                          aria-label={`选择课程 ${l.date} ${l.time}`}
+                          checked={selectedSet.has(l.id)}
+                          disabled={preview}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setSelectedIds((prev) =>
+                                prev.includes(l.id) ? prev : [...prev, l.id],
+                              );
+                            } else {
+                              setSelectedIds((prev) =>
+                                prev.filter((id) => id !== l.id),
+                              );
+                            }
+                          }}
+                        />
+                      </td>
+                    )}
                     <td>
                       <button
                         className="text-link"
                         onClick={() => setDetailId(l.id)}
                       >
                         {formatDate(l.date)} {l.time}
-                      </button>
+                      </button>{" "}
+                      <small className="muted">
+                        {WEEKDAY_SHORT[lessonWeekday(l.date)]}
+                      </small>
                     </td>
                     <td>{l.duration} 分钟</td>
                     {delivery && <td>{l.duration / 25}</td>}
@@ -567,57 +880,69 @@ export default function Lessons() {
                       </Link>
                     </td>
                     <td>
+                      <Badge tone={resolved.tone}>{resolved.primary}</Badge>
+                    </td>
+                    <td>
                       <div className="row wrap" style={{ gap: 4 }}>
-                        <Badge tone={resolved.tone}>
-                          {resolved.uiLabel}
-                          {exceptionMinutes !== undefined && exceptionMinutes > 0
-                            ? `（${exceptionMinutes}分）`
-                            : ""}
-                        </Badge>
+                        {resolved.subLabel ? (
+                          <Badge tone={resolved.tone}>
+                            {resolved.subLabel}
+                            {exceptionMinutes !== undefined && exceptionMinutes > 0
+                              ? `（${exceptionMinutes}分）`
+                              : ""}
+                          </Badge>
+                        ) : (
+                          <span className="muted">—</span>
+                        )}
                         {resolved.waived && (
                           <Badge tone="info">已豁免</Badge>
                         )}
                       </div>
-                      {resolved.pendingSubLabel &&
-                        resolved.pendingSubLabel !== "等待回传" &&
-                        resolved.pendingSubLabel !== "待核实" && (
-                          <small className="muted" style={{ display: "block", marginTop: 2 }}>
-                            {resolved.pendingSubLabel}
-                          </small>
-                        )}
                     </td>
                     <td>
-                      {noShowHint && <small>{noShowHint}</small>}
-                      {!noShowHint &&
-                        !overdueReview &&
-                        !l.leaveFlag &&
-                        !attendanceIssue(l) &&
-                        !l.conflict &&
-                        "—"}
-                      {overdueReview && (
-                        <small className="lesson-overdue">
-                          已过计划结束时间，待核实
-                        </small>
-                      )}
-                      {l.leaveFlag && <Badge tone="warning">老师请假</Badge>}
-                      {attendanceIssue(l) && (
-                        <small>数据提示：{attendanceIssue(l)}</small>
-                      )}
-                      {l.conflict && <small>{lessonConflictLabel(data, l)}</small>}
-                    </td>
-                    <td>
-                      {!showAttendance || !labels.length ? (
-                        <span className="muted">—</span>
+                      {resolved.categoryLabel ? (
+                        <Badge tone="neutral">{resolved.categoryLabel}</Badge>
                       ) : (
-                        labels.map((label) => (
-                          <Badge
-                            key={label}
-                            tone={label === "正常" ? "success" : "warning"}
-                          >
-                            {label}
-                          </Badge>
-                        ))
+                        <span className="muted">—</span>
                       )}
+                    </td>
+                    <td>
+                      {(() => {
+                        const showLeaveHint = l.leaveFlag && l.status === "未开始";
+                        const issueText = attendanceIssue(l);
+                        const conflictLabel =
+                          l.conflict && l.status !== "已取消"
+                            ? lessonConflictLabel(data, l)
+                            : "";
+                        const hints: { text: string; className?: string }[] = [];
+                        if (noShowHint) hints.push({ text: noShowHint });
+                        if (overdueReview) {
+                          hints.push({
+                            text: "已过计划结束时间，待核实",
+                            className: "lesson-overdue",
+                          });
+                        }
+                        if (showLeaveHint) hints.push({ text: "老师请假" });
+                        if (issueText) {
+                          hints.push({ text: `数据提示：${issueText}` });
+                        }
+                        if (
+                          conflictLabel &&
+                          !(showLeaveHint && conflictLabel === "老师请假")
+                        ) {
+                          hints.push({ text: conflictLabel });
+                        }
+                        if (!hints.length) return "—";
+                        return (
+                          <div className="stack" style={{ gap: 2 }}>
+                            {hints.map((item) => (
+                              <small key={item.text} className={item.className}>
+                                {item.text}
+                              </small>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td>
                       {(() => {
@@ -696,11 +1021,27 @@ export default function Lessons() {
         <ListPagination
           total={filtered.length}
           page={currentPage}
+          pageSize={pageSize}
+          pageSizeOptions={[25, 50, 100]}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
           onChange={(p) => {
             setPage(p);
           }}
         />
       </Panel>
+      <BatchCancelLessonsModal
+        open={batchCancelOpen}
+        lessonIds={selectedIds}
+        onClose={() => setBatchCancelOpen(false)}
+        onCompleted={(result) => {
+          setBatchCancelOpen(false);
+          setSelectedIds([]);
+          setBatchResult(result);
+        }}
+      />
       <StudentLessonDrawer
         lessonId={detail ? detail.id : null}
         initialTab={detailTab}

@@ -14,6 +14,7 @@ import {
 import { canAutoSettleLesson } from "./autoLessonSettlement";
 import { assertCommandAccess, scopeState } from "./access";
 import { applyHalfMonthCommand } from "./halfMonthPayroll";
+import { buildCutoffOptions, isFutureFeedbackPeriod } from "./studentFeedback";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -329,6 +330,37 @@ describe("老师端 V2 核心业务闭环", () => {
         },
       }),
     ).toThrow(/80/);
+
+    // 1b. Future period (> current half-month period) -> hard reject
+    expect(buildCutoffOptions("2026-12-24").map((o) => o.period)).toEqual([
+      "2026-10-1",
+      "2026-10-2",
+      "2026-11-1",
+      "2026-11-2",
+      "2026-12-1",
+      "2026-12-2",
+    ]);
+    expect(buildCutoffOptions("2027-01-10").map((o) => o.period)).toEqual([
+      "2026-10-2",
+      "2026-11-1",
+      "2026-11-2",
+      "2026-12-1",
+      "2026-12-2",
+      "2027-01-1",
+    ]);
+    expect(isFutureFeedbackPeriod("2026-12-2", "2026-12-10")).toBe(true);
+    expect(isFutureFeedbackPeriod("2026-12-1", "2026-12-10")).toBe(false);
+    expect(() =>
+      transition(base, {
+        type: "studentFeedback.save",
+        feedback: {
+          studentId: student.id,
+          teacherId: t1.id,
+          period: "2026-11-1",
+          content: Array.from({ length: 82 }, (_, i) => `word${i + 1}`).join(" "),
+        },
+      }),
+    ).toThrow(/未来周期/);
 
     // 2. >= 80 words -> succeeds and populates read-only tutorName / office / cutoffLabel
     const eightyTwo = Array.from({ length: 82 }, (_, i) => `word${i + 1}`).join(" ");

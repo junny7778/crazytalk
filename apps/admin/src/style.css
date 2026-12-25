@@ -697,6 +697,10 @@
   }
 }
 
+.students-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
 .students-table :is(th, td) {
   padding: 10px 12px;
 }
@@ -705,9 +709,14 @@
   position: sticky;
   right: 0;
   background: var(--ct-white);
+  background-clip: padding-box;
   border-left: 1px solid var(--ct-gray-200);
   box-shadow: -6px 0 10px -6px var(--ct-feedback-shadow);
-  z-index: 2;
+  z-index: 3;
+}
+.students-table tbody tr:hover td:last-child,
+.students-table tbody tr:hover td:nth-child(2) {
+  background: var(--ct-gray-50);
 }
 .students-table th:last-child {
   background: var(--ct-gray-100);

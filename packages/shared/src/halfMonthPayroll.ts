@@ -9,12 +9,18 @@ import {
 import { halfMonthLastDay, hasFinalPayrollAttendance, lessonAttendanceBlocker, personAttendance } from "./lessonAttendance";
 export { hasFinalPayrollAttendance } from "./lessonAttendance";
 import {
+  computeLeadMinutes,
+  deriveAttendanceOutcomeCode,
+  deriveTeacherCancelOutcomeCode,
+  isCompletedOutcomeCode,
   isTeacherCancelOutcomeCode,
   resolveLessonOutcome,
   type LessonOutcomeCode,
 } from "./lessonOutcome";
 import {
+  deriveLeaveWindowFromLessons,
   effectiveScheduleOn,
+  halfMonthPeriodsInRange,
   isBlockingTimeRangeLeave,
   isEffectiveLeave,
   overlapsLeave,
@@ -30,16 +36,29 @@ const stamp = (lesson: Lesson) =>
 const completedAt = (lesson: Lesson) => stamp(lesson) + lesson.duration * 60000;
 const periodOf = (date: string) =>
   date.slice(0, 7) + (Number(date.slice(8, 10)) <= 15 ? "-1" : "-2");
-function lessonAttendanceForPay(l: Lesson, lateLimit: number, now = operationsNow()) {
+function lessonAttendanceForPay(
+  l: Lesson,
+  lateLimit: number,
+  earlyLeaveLimit: number,
+  now = operationsNow(),
+) {
   const resolved = resolveLessonOutcome(l, now);
   let effectiveCode: LessonOutcomeCode | undefined = resolved.code;
   if (!effectiveCode && l.status === "待确认" && hasFinalPayrollAttendance(l)) {
-    effectiveCode = resolved.suggestedCode ?? "completed";
+    effectiveCode = deriveAttendanceOutcomeCode(l, lateLimit, earlyLeaveLimit);
   }
 
-  const summary = l.classInAttendanceReceived && !l.incident && !l.outcome && l.status !== "已取消";
-  const teacher = summary ? l.teacherAttendance ?? ["待核实"] : personAttendance(l, "老师");
-  const student = summary ? l.studentAttendance ?? ["待核实"] : personAttendance(l, "学员");
+  const summary =
+    l.classInAttendanceReceived &&
+    !l.incident &&
+    !l.outcome &&
+    l.status !== "已取消";
+  const teacher = summary
+    ? (l.teacherAttendance ?? ["待核实"])
+    : personAttendance(l, "老师");
+  const student = summary
+    ? (l.studentAttendance ?? ["待核实"])
+    : personAttendance(l, "学员");
 
   const lateFromSec =
     l.classInTeacherLateSeconds !== undefined
@@ -54,56 +73,124 @@ function lessonAttendanceForPay(l: Lesson, lateLimit: number, now = operationsNo
         : Math.ceil(l.classInTeacherEarlySeconds / 60)
       : undefined;
   const manualOverride = Boolean(l.incident || l.outcome?.source === "manual");
-  const lateMin = !manualOverride ? (lateFromSec ?? l.classInTeacherLateMinutes) : undefined;
-  const earlyMin = !manualOverride ? (earlyFromSec ?? l.classInTeacherEarlyMinutes) : undefined;
+  const lateMin = !manualOverride
+    ? (lateFromSec ??
+      l.classInTeacherLateMinutes ??
+      (teacher.includes("迟到") && !teacher.includes("早退")
+        ? l.classInTeacherExceptionMinutes
+        : undefined))
+    : undefined;
+  const earlyMin = !manualOverride
+    ? (earlyFromSec ??
+      l.classInTeacherEarlyMinutes ??
+      (teacher.includes("早退") && !teacher.includes("迟到")
+        ? l.classInTeacherExceptionMinutes
+        : undefined))
+    : undefined;
   const fallbackMin =
     l.outcome?.minutes ??
     l.incident?.minutes ??
     l.classInTeacherExceptionMinutes;
-  const hasSeparated = lateMin !== undefined || earlyMin !== undefined;
-  const minutes = hasSeparated ? (lateMin ?? 0) + (earlyMin ?? 0) : fallbackMin;
 
-  const isLateOrEarlyCode =
-    effectiveCode === "in_teacher_late" || effectiveCode === "in_teacher_early";
-  const exceedsLimit = hasSeparated
-    ? (lateMin ?? 0) > lateLimit ||
-      (earlyMin ?? 0) > lateLimit ||
-      (l.classInTeacherLateSeconds !== undefined && l.classInTeacherLateSeconds > lateLimit * 60) ||
-      (l.classInTeacherEarlySeconds !== undefined && l.classInTeacherEarlySeconds > lateLimit * 60)
-    : (minutes ?? 0) > lateLimit;
+  const studentIsAbsent =
+    student.includes("缺席") ||
+    l.attendance === "学员缺席" ||
+    effectiveCode === "in_student_absent" ||
+    effectiveCode === "in_both_absent";
 
-  if (isLateOrEarlyCode) {
-    if (exceedsLimit) {
-      effectiveCode = "in_teacher_absent";
-    } else if (hasSeparated && (minutes ?? 0) === 0) {
-      effectiveCode = "completed";
+  if (!manualOverride && l.classInAttendanceReceived && l.status !== "已取消") {
+    const teacherLateAbsent =
+      (l.classInTeacherLateSeconds !== undefined &&
+        l.classInTeacherLateSeconds >= lateLimit * 60) ||
+      (l.classInTeacherLateSeconds === undefined &&
+        (lateMin ?? 0) >= lateLimit);
+    const teacherSevereEarly =
+      (l.classInTeacherEarlySeconds !== undefined &&
+        l.classInTeacherEarlySeconds >= earlyLeaveLimit * 60) ||
+      (l.classInTeacherEarlySeconds === undefined &&
+        (earlyMin ?? 0) >= earlyLeaveLimit);
+
+    if (teacherLateAbsent) {
+      effectiveCode = studentIsAbsent ? "in_both_absent" : "in_teacher_absent";
+    } else if (
+      effectiveCode !== "in_teacher_absent" &&
+      effectiveCode !== "in_both_absent" &&
+      effectiveCode !== "in_student_absent"
+    ) {
+      if (teacherSevereEarly) {
+        effectiveCode = "in_teacher_early";
+      } else if ((lateMin ?? 0) > 0) {
+        // 迟到判定 > 轻微早退：同时迟到与轻微早退时，仅按迟到处理，不管早退
+        effectiveCode = "completed_teacher_late";
+      } else if ((earlyMin ?? 0) > 0) {
+        effectiveCode = "completed_teacher_early";
+      } else if (
+        effectiveCode === "completed_teacher_late" ||
+        effectiveCode === "completed_teacher_early" ||
+        effectiveCode === "in_teacher_early"
+      ) {
+        effectiveCode = "completed";
+      }
+    }
+  } else if (manualOverride) {
+    if (
+      effectiveCode === "completed_teacher_late" &&
+      fallbackMin !== undefined &&
+      fallbackMin >= lateLimit
+    ) {
+      effectiveCode = studentIsAbsent ? "in_both_absent" : "in_teacher_absent";
+    } else if (
+      effectiveCode === "completed_teacher_early" &&
+      ((l.classInTeacherEarlySeconds !== undefined &&
+        l.classInTeacherEarlySeconds >= earlyLeaveLimit * 60) ||
+        (fallbackMin !== undefined && fallbackMin >= earlyLeaveLimit))
+    ) {
+      effectiveCode = "in_teacher_early";
     }
   }
 
-  const reviewed = l.status === "已完成" && (l.outcome !== undefined || l.incident !== undefined);
+  // 迟到 > 早退：按各自有效分钟数单独提取，不再叠加迟到+早退分钟
+  const minutes =
+    effectiveCode === "completed_teacher_late"
+      ? !manualOverride
+        ? (lateMin ?? fallbackMin)
+        : fallbackMin
+      : effectiveCode === "completed_teacher_early" ||
+          effectiveCode === "in_teacher_early"
+        ? !manualOverride
+          ? (earlyMin ?? fallbackMin)
+          : fallbackMin
+        : undefined;
+
+  const reviewed =
+    l.status === "已完成" &&
+    (l.outcome !== undefined || l.incident !== undefined);
   const pendingAttendance =
     !effectiveCode ||
     (!reviewed &&
       l.status !== "已取消" &&
       (teacher.includes("待核实") || student.includes("待核实")));
 
-  const absent = effectiveCode === "in_teacher_absent";
+  const bothAbsent = effectiveCode === "in_both_absent";
+  const absent = effectiveCode === "in_teacher_absent" || bothAbsent;
   const studentAbsent = effectiveCode === "in_student_absent";
-  const late = effectiveCode === "in_teacher_late" || effectiveCode === "in_teacher_early";
+  const teacherLate = effectiveCode === "completed_teacher_late";
+  const teacherMildEarly = effectiveCode === "completed_teacher_early";
+  const teacherSevereEarly = effectiveCode === "in_teacher_early";
   const completed =
     !pendingAttendance &&
-    (effectiveCode === "completed" ||
-      effectiveCode === "in_teacher_late" ||
-      effectiveCode === "in_teacher_early" ||
-      effectiveCode === "in_student_network");
+    Boolean(effectiveCode && isCompletedOutcomeCode(effectiveCode));
 
   return {
     code: effectiveCode,
-    late,
+    teacherLate,
+    teacherMildEarly,
+    teacherSevereEarly,
     lateMin,
     earlyMin,
     minutes,
     absent,
+    bothAbsent,
     studentAbsent,
     pendingAttendance,
     completed,
@@ -128,6 +215,55 @@ export function changeTeacherRate(teacher: Teacher, rate: number, at: string) {
     history.push({ until: date, rate: teacher.rate });
   teacher.rate = rate;
 }
+export function effectiveTeacherOfficeRate(
+  data: Pick<DemoState, "officePayRates">,
+  teacher: Pick<Teacher, "so" | "officeRate">,
+): number | undefined {
+  return teacher.officeRate !== undefined
+    ? teacher.officeRate
+    : data.officePayRates?.[teacher.so];
+}
+export function officeRateOn(
+  data: Pick<DemoState, "officePayRates" | "officeRateHistory">,
+  teacher: Pick<Teacher, "so" | "officeRate" | "officeRateHistory">,
+  date: string,
+): number | undefined {
+  if (teacher.officeRate !== undefined) {
+    return (
+      teacher.officeRateHistory?.find((entry) => date < entry.until)?.rate ??
+      teacher.officeRate
+    );
+  }
+  return (
+    data.officeRateHistory?.[teacher.so]?.find((entry) => date < entry.until)
+      ?.rate ?? data.officePayRates?.[teacher.so]
+  );
+}
+export function changeTeacherOfficeRate(
+  data: Pick<DemoState, "officePayRates" | "officeRateHistory">,
+  teacher: Teacher,
+  rate: number,
+  at: string,
+) {
+  const previous = effectiveTeacherOfficeRate(data, teacher);
+  if (previous === rate) return;
+  if (previous !== undefined) {
+    const date = new Date(Date.parse(at) + 8 * 3600000)
+      .toISOString()
+      .slice(0, 10);
+    if (!teacher.officeRateHistory && teacher.officeRate === undefined) {
+      const inherited =
+        data.officeRateHistory?.[teacher.so]
+          ?.filter((entry) => entry.until <= date)
+          .map((entry) => ({ ...entry })) ?? [];
+      if (inherited.length) teacher.officeRateHistory = inherited;
+    }
+    const history = (teacher.officeRateHistory ??= []);
+    if (history.at(-1)?.until !== date)
+      history.push({ until: date, rate: previous });
+  }
+  teacher.officeRate = rate;
+}
 function rateOn(teacher: Teacher, date: string) {
   return (
     teacher.payRateHistory?.find((entry) => date < entry.until)?.rate ??
@@ -147,20 +283,203 @@ export function payDates(period: string) {
 }
 
 export function rulesForPeriod(data: DemoState, _period?: string) {
-  return data.payRuleChanges?.at(-1)?.values ?? defaultPayRules;
+  return {
+    ...defaultPayRules,
+    ...(data.payRuleChanges?.at(-1)?.values ?? {}),
+  };
+}
+
+export type TeacherLeaveImpactTier = {
+  code: "pre_teacher_cancel_24h" | "pre_teacher_cancel_1_5d" | "pre_teacher_leave_gt_5d";
+  lessonCount: number;
+  units: number;
+  unitFine: number;
+  fine: number;
+};
+
+export type TeacherLeaveImpactEstimate = {
+  ready: boolean;
+  lessonCount: number;
+  totalUnits: number;
+  totalFine: number;
+  tiers: TeacherLeaveImpactTier[];
+  affectedPeriods: string[];
+  pabAmountPerPeriod: number;
+  totalPabAtRisk: number;
+  isOpTeacher: boolean;
+  rules: {
+    teacherCancel24hFine: number;
+    teacherCancel1To5dFine: number;
+    attendanceAward: number;
+  };
+};
+
+function parseLeaveBoundMs(value: string, endOfDay = false): number {
+  const trimmed = value.trim().replace(" ", "T");
+  if (!trimmed) return Number.NaN;
+  if (trimmed.length === 10) {
+    return Date.parse(`${trimmed}T${endOfDay ? "23:59:59" : "00:00:00"}+08:00`);
+  }
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+    return Date.parse(`${trimmed}+08:00`);
+  }
+  return Date.parse(`${trimmed.slice(0, 16)}:00+08:00`);
+}
+
+export function estimateTeacherLeaveImpact(
+  data: Pick<DemoState, "lessons" | "payRuleChanges" | "teacherLeavePenaltyPolicy">,
+  teacher: Pick<Teacher, "id" | "payMode" | "payModeHistory"> | undefined,
+  params:
+    | { mode: "time_range"; start: string; end: string }
+    | { mode: "lessons"; lessonIds: string[] },
+  now = operationsNow(),
+): TeacherLeaveImpactEstimate {
+  const baseRules = data.teacherLeavePenaltyPolicy
+    ? { ...defaultPayRules, ...data.teacherLeavePenaltyPolicy }
+    : rulesForPeriod(data as DemoState);
+  const rules = {
+    teacherCancel24hFine: baseRules.teacherCancel24hFine,
+    teacherCancel1To5dFine: baseRules.teacherCancel1To5dFine,
+    attendanceAward: baseRules.attendanceAward,
+  };
+  const empty: TeacherLeaveImpactEstimate = {
+    ready: false,
+    lessonCount: 0,
+    totalUnits: 0,
+    totalFine: 0,
+    tiers: [],
+    affectedPeriods: [],
+    pabAmountPerPeriod: rules.attendanceAward,
+    totalPabAtRisk: 0,
+    isOpTeacher: teacher?.payMode === "OP",
+    rules,
+  };
+  if (!teacher) return empty;
+
+  let impacted: Lesson[] = [];
+  let affectedPeriods: string[] = [];
+
+  if (params.mode === "lessons") {
+    const idSet = new Set(params.lessonIds.filter(Boolean));
+    if (!idSet.size) return empty;
+    impacted = data.lessons.filter(
+      (l) => l.teacherId === teacher.id && l.status === "未开始" && idSet.has(l.id),
+    );
+    if (!impacted.length) return empty;
+    const window = deriveLeaveWindowFromLessons(impacted);
+    affectedPeriods =
+      window.start && window.end
+        ? halfMonthPeriodsInRange(window.start, window.end)
+        : [];
+  } else {
+    const startMs = parseLeaveBoundMs(params.start, false);
+    const endMs = parseLeaveBoundMs(params.end, true);
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs < startMs) {
+      return empty;
+    }
+    impacted = data.lessons.filter(
+      (l) =>
+        l.teacherId === teacher.id &&
+        l.status === "未开始" &&
+        overlapsLeave(l.date, l.time, l.duration, params.start, params.end),
+    );
+    affectedPeriods = halfMonthPeriodsInRange(params.start, params.end);
+  }
+
+  const nowIso = new Date(now).toISOString();
+  const tierMap: Record<TeacherLeaveImpactTier["code"], TeacherLeaveImpactTier> = {
+    pre_teacher_cancel_24h: {
+      code: "pre_teacher_cancel_24h",
+      lessonCount: 0,
+      units: 0,
+      unitFine: rules.teacherCancel24hFine,
+      fine: 0,
+    },
+    pre_teacher_cancel_1_5d: {
+      code: "pre_teacher_cancel_1_5d",
+      lessonCount: 0,
+      units: 0,
+      unitFine: rules.teacherCancel1To5dFine,
+      fine: 0,
+    },
+    pre_teacher_leave_gt_5d: {
+      code: "pre_teacher_leave_gt_5d",
+      lessonCount: 0,
+      units: 0,
+      unitFine: 0,
+      fine: 0,
+    },
+  };
+
+  let totalUnits = 0;
+  let totalFine = 0;
+  for (const lesson of impacted) {
+    const units =
+      scheduleUnits(lesson.duration, lesson.plannedUnits ?? lesson.confirmedUnits) ??
+      Math.max(1, Math.round(lesson.duration / 25));
+    const lead = computeLeadMinutes(lesson, nowIso);
+    const code =
+      lead !== null
+        ? deriveTeacherCancelOutcomeCode(lead)
+        : "pre_teacher_cancel_24h";
+    const bucket = tierMap[code];
+    const fine = roundPay(units * bucket.unitFine);
+    bucket.lessonCount += 1;
+    bucket.units = roundPay(bucket.units + units);
+    bucket.fine = roundPay(bucket.fine + fine);
+    totalUnits = roundPay(totalUnits + units);
+    totalFine = roundPay(totalFine + fine);
+  }
+
+  const tiers = (
+    [
+      "pre_teacher_cancel_24h",
+      "pre_teacher_cancel_1_5d",
+      "pre_teacher_leave_gt_5d",
+    ] as const
+  )
+    .map((code) => tierMap[code])
+    .filter((tier) => tier.lessonCount > 0);
+
+  const dayMode = (date: string) =>
+    teacher.payModeHistory?.find((entry) => date < entry.until)?.mode ??
+    teacher.payMode;
+  const isOpTeacher =
+    teacher.payMode === "OP" ||
+    impacted.some((l) => dayMode(l.date) === "OP") ||
+    (params.mode === "time_range" &&
+      (dayMode(params.start.slice(0, 10)) === "OP" ||
+        dayMode(params.end.slice(0, 10)) === "OP"));
+
+  return {
+    ready: true,
+    lessonCount: impacted.length,
+    totalUnits,
+    totalFine,
+    tiers,
+    affectedPeriods,
+    pabAmountPerPeriod: rules.attendanceAward,
+    totalPabAtRisk: roundPay(affectedPeriods.length * rules.attendanceAward),
+    isOpTeacher,
+    rules,
+  };
 }
 
 function rulesAt(data: DemoState, time: number) {
   const changes = data.payRuleChanges ?? [];
   for (let index = changes.length - 1; index >= 0; index--) {
-    if (Date.parse(changes[index].at) <= time) return changes[index].values;
+    if (Date.parse(changes[index].at) <= time) {
+      return { ...defaultPayRules, ...changes[index].values };
+    }
   }
   return defaultPayRules;
 }
 
 function eventRules(data: DemoState, version: number | undefined, time: number) {
   if (version === undefined) return rulesAt(data, time);
-  return version === 0 ? defaultPayRules : data.payRuleChanges![version - 1].values;
+  return version === 0
+    ? defaultPayRules
+    : { ...defaultPayRules, ...data.payRuleChanges![version - 1].values };
 }
 
 function endOfPayDay(date: string) {
@@ -174,7 +493,7 @@ export function rememberLessonPay(data: DemoState, lesson: Lesson, at: string) {
     so: teacher.so,
     teacherRate: teacher.rate,
     mode: teacher.payMode,
-    officeRate: data.officePayRates?.[teacher.so],
+    officeRate: effectiveTeacherOfficeRate(data, teacher),
     rules: rulesForPeriod(data),
   };
 }
@@ -206,7 +525,7 @@ function calculateStatement(
     date.slice(0, 10) >= first && date.slice(0, 10) <= last;
   const rules = rulesForPeriod(data);
   const teacherRate = teacher.rate;
-  const officeRate = data.officePayRates?.[teacher.so];
+  const officeRate = effectiveTeacherOfficeRate(data, teacher);
   const rows: PayEntry[] = [];
   function add(
     category: PayEntry["category"],
@@ -278,11 +597,7 @@ function calculateStatement(
     basis?: NonNullable<DemoState["lessonPayBasis"]>[string],
   ) {
     const rate = courseRate(date, basis?.teacherRate);
-    const office =
-      basis?.officeRate ??
-      data.officeRateHistory?.[teacher.so]?.find((entry) => date < entry.until)
-        ?.rate ??
-      officeRate;
+    const office = basis?.officeRate ?? officeRateOn(data, teacher, date);
     const teacherPrice = rate > 0 ? "₱" + rate : "单价待核";
     const officePrice = office !== undefined ? "₱" + office : "单价待设置";
     const row = add(
@@ -314,8 +629,8 @@ function calculateStatement(
       "office",
       first,
       "未设置 SO 单价",
-      "请在薪资单价页设置所属 SO 的课时单价",
-      teacher.so,
+      "请在薪资单价页设置该老师的 SO 单价",
+      teacher.id,
     );
   if (teacherRate <= 0)
     add(
@@ -414,9 +729,17 @@ function calculateStatement(
   );
   for (const l of lessons) {
     const basis = data.lessonPayBasis?.[l.id];
-    const rules = basis?.rules ?? rulesAt(data, completedAt(l));
-    const outcome = lessonAttendanceForPay(l, rules.lateLimit, now);
-    const blocker = lessonAttendanceBlocker(l, now, data.reports, rules.studentCancelMinutes);
+    const rules = {
+      ...defaultPayRules,
+      ...(basis?.rules ?? rulesAt(data, completedAt(l))),
+    };
+    const outcome = lessonAttendanceForPay(
+      l,
+      rules.lateLimit,
+      rules.earlyLeaveLimit,
+      now,
+    );
+    const blocker = lessonAttendanceBlocker(l, now, data.reports, rules.studentCancelMinutes ?? 0);
     if (blocker) {
       const row = add(blocker.category, "lesson-review:" + l.id, l.date, blocker.title, blocker.detail, l.id);
       row.lessonId = l.id;
@@ -426,21 +749,27 @@ function calculateStatement(
       continue;
     }
     const code = outcome.code;
-    if (code === "pre_teacher_offboard" || (l.status === "已取消" && l.cancellation?.kind === "老师离职")) {
-      continue;
-    }
     const cancellation = l.cancellation;
     const cancelAtStr = l.outcome?.cancelledAt ?? cancellation?.at;
     const leadMinutes = cancelAtStr
       ? (stamp(l) - Date.parse(cancelAtStr)) / 60000
       : null;
-    const { late, absent, studentAbsent, pendingAttendance, completed } = outcome;
+    const {
+      teacherLate,
+      teacherMildEarly,
+      teacherSevereEarly,
+      absent,
+      bothAbsent,
+      studentAbsent,
+      pendingAttendance,
+      completed,
+    } = outcome;
     const minutes = outcome.minutes;
     const teacherCancel = Boolean(code && isTeacherCancelOutcomeCode(code));
     const material = code === "in_teacher_material";
     const teacherNetwork = code === "in_teacher_network";
-    const csStudentNotified = code === "post_cs_error_student_notified";
-    const csTeacherNotified = code === "post_cs_error_teacher_notified";
+    const csStudentNotified = code === "post_error_student_notified";
+    const csTeacherNotified = code === "post_error_teacher_notified";
 
     let agreedUnits = l.plannedUnits ?? l.confirmedUnits;
     if (l.deducted && l.confirmedUnits && l.confirmedUnits !== agreedUnits) {
@@ -455,48 +784,63 @@ function calculateStatement(
       continue;
     }
     const mode = basis?.mode ?? dayMode(l.date);
-    const rate = courseRate(l.date, basis?.teacherRate);
-    const fee = units * rate;
     let fine = 0;
-    let multiple = 0;
+    let unitFine = 0;
     let fineTitle = "";
+    let fineKind: "unit" | "minute" | "" = "";
     if (
       attendanceIssue ||
-      late ||
+      teacherLate ||
+      teacherMildEarly ||
+      teacherSevereEarly ||
       absent ||
       teacherCancel ||
       material ||
-      teacherNetwork
-    )
+      teacherNetwork ||
+      csTeacherNotified
+    ) {
       attendanceIssue = true;
+    }
 
     const teacherCancelWaived = Boolean(
       l.outcome?.waived ?? cancellation?.waived,
     );
 
     if (absent) {
-      multiple = rules.absenceMultiple;
-      fineTitle = "老师缺席";
+      unitFine = rules.teacherAbsentFine;
+      fine = units * unitFine;
+      fineTitle = bothAbsent ? "老师学员缺席" : "老师缺席";
+      fineKind = "unit";
     } else if (teacherNetwork) {
-      multiple = rules.teacherNetworkMultiple ?? 2;
+      unitFine = rules.teacherNetworkFine;
+      fine = units * unitFine;
       fineTitle = "老师网络设备问题";
+      fineKind = "unit";
     } else if (teacherCancel && !teacherCancelWaived) {
       if (l.outcome?.code) {
-        multiple =
-          code === "pre_teacher_cancel_24h"
-            ? rules.shortCancelMultiple
-            : code === "pre_teacher_cancel_1_5d"
-              ? rules.earlyCancelMultiple
-              : 0;
-        fineTitle = "老师取消";
+        if (code === "pre_teacher_cancel_24h") {
+          unitFine = rules.teacherCancel24hFine;
+          fine = units * unitFine;
+          fineTitle = "老师取消24h内";
+          fineKind = "unit";
+        } else if (code === "pre_teacher_cancel_1_5d") {
+          unitFine = rules.teacherCancel1To5dFine;
+          fine = units * unitFine;
+          fineTitle = "老师取消1-5天";
+          fineKind = "unit";
+        }
       } else if (leadMinutes !== null && Number.isFinite(leadMinutes)) {
-        multiple =
-          leadMinutes <= 1440
-            ? rules.shortCancelMultiple
-            : leadMinutes <= 7200
-              ? rules.earlyCancelMultiple
-              : 0;
-        fineTitle = "老师取消";
+        if (leadMinutes <= 1440) {
+          unitFine = rules.teacherCancel24hFine;
+          fine = units * unitFine;
+          fineTitle = "老师取消24h内";
+          fineKind = "unit";
+        } else if (leadMinutes <= 7200) {
+          unitFine = rules.teacherCancel1To5dFine;
+          fine = units * unitFine;
+          fineTitle = "老师取消1-5天";
+          fineKind = "unit";
+        }
       } else {
         pending(
           "cancel:" + l.id,
@@ -506,50 +850,73 @@ function calculateStatement(
           l.id,
         );
       }
-    } else if (late) {
-      if (minutes === undefined)
+    } else if (teacherLate) {
+      if (minutes === undefined) {
         pending(
           "late:" + l.id,
           l.date,
-          "迟到或早退待核",
-          "缺少已核实分钟数",
+          "迟到分钟数待核",
+          "缺少已核实迟到分钟数",
           l.id,
         );
-      else {
+      } else {
         fine = Math.min(rules.lateCap, minutes * rules.latePerMinute);
-        fineTitle = "迟到或早退";
+        fineTitle = "老师迟到";
+        fineKind = "minute";
+      }
+    } else if (teacherMildEarly) {
+      if (minutes === undefined) {
+        pending(
+          "late:" + l.id,
+          l.date,
+          "早退分钟数待核",
+          "缺少已核实早退分钟数",
+          l.id,
+        );
+      } else {
+        const earlyRate = rules.earlyLeavePerMinute ?? rules.latePerMinute;
+        fine = Math.min(rules.earlyLeaveCap, minutes * earlyRate);
+        fineTitle = "老师早退";
+        fineKind = "minute";
       }
     }
 
-    const ratePending = multiple > 0 && fee <= 0;
-    if (multiple > 0 && !ratePending) fine = fee * multiple;
-    if (fine || ratePending) {
-      const feeLabel = ratePending ? "课时费待核" : "课时费 ₱" + fee;
+    if (fine > 0) {
+      const cap =
+        fineTitle === "老师早退" ? rules.earlyLeaveCap : rules.lateCap;
+      const perMinRate =
+        fineTitle === "老师早退"
+          ? (rules.earlyLeavePerMinute ?? rules.latePerMinute)
+          : rules.latePerMinute;
       const fineDetail =
-        fineTitle === "迟到或早退"
-          ? `${outcome.lateMin && outcome.earlyMin ? `迟到 ${outcome.lateMin} 分钟 + 早退 ${outcome.earlyMin} 分钟，共 ` : ""}${minutes} 分钟 × ₱${rules.latePerMinute} / 分钟${fine === rules.lateCap ? `，单节上限 ₱${rules.lateCap}` : ""}`
-          : `${feeLabel} × ${multiple}`;
-      const row = add(
+        fineKind === "minute"
+          ? `${minutes} 分钟 × ₱${perMinRate} / 分钟${fine === cap ? `，单节上限 ₱${cap}` : ""}`
+          : `${units} 课时 × ₱${unitFine} / 课时`;
+      add(
         "扣款",
         "attendance:" + l.id,
         l.date,
         fineTitle,
         fineDetail,
         l.id,
-        fine ? -fine : 0,
+        -fine,
         0,
-        multiple > 0
-          ? { quantity: units, quantityUnit: "课时", teacherUnitPrice: ratePending ? undefined : rate, payRatio: multiple }
-          : { quantity: minutes, quantityUnit: "分钟", teacherUnitPrice: rules.latePerMinute },
+        fineKind === "unit"
+          ? { quantity: units, quantityUnit: "课时", teacherUnitPrice: unitFine, payRatio: 1 }
+          : { quantity: minutes, quantityUnit: "分钟", teacherUnitPrice: perMinRate },
       );
-      if (ratePending) row.pendingRates = ["teacher"];
     }
 
     const paidStarts = paidSlots.get(l.date);
     if (
       mode === "OP" &&
       paidStarts &&
-      (material || absent || teacherCancel || teacherNetwork || csTeacherNotified)
+      (material ||
+        absent ||
+        teacherCancel ||
+        teacherNetwork ||
+        teacherSevereEarly ||
+        csTeacherNotified)
     ) {
       const start = minute(l.time);
       const end = start + l.duration;
@@ -582,30 +949,38 @@ function calculateStatement(
           1,
           basis,
         );
-      } else if (studentAbsent) {
-        base(
+      } else if (studentAbsent || csStudentNotified) {
+        const fixedTeacherPay = units * rules.studentAbsentNpPay;
+        add(
+          "底薪",
           "lesson:" + l.id,
           l.date,
-          "NP 学员缺席",
+          studentAbsent ? "NP 学员缺席" : "NP 操作失误（学员已通知）",
+          `${units} 课时 × 老师 ₱${rules.studentAbsentNpPay} / SO 不计薪`,
           l.id,
-          units,
-          rules.absentRatio,
-          basis,
-        );
-      } else if (csStudentNotified) {
-        base(
-          "lesson:" + l.id,
-          l.date,
-          "NP CS失误（学员已通知）",
-          l.id,
-          units,
-          1,
-          basis,
+          fixedTeacherPay,
+          0,
+          {
+            quantity: units,
+            quantityUnit: "课时",
+            teacherUnitPrice: rules.studentAbsentNpPay,
+            officeUnitPrice: 0,
+            payRatio: 1,
+          },
         );
       }
     }
 
-    if (pendingAttendance && !material && !absent && !teacherNetwork && !teacherCancel && !csStudentNotified && !csTeacherNotified) {
+    if (
+      pendingAttendance &&
+      !material &&
+      !absent &&
+      !teacherSevereEarly &&
+      !teacherNetwork &&
+      !teacherCancel &&
+      !csStudentNotified &&
+      !csTeacherNotified
+    ) {
       pending(
         "lesson-review:" + l.id,
         l.date,
@@ -880,19 +1255,22 @@ function calculateStatement(
       for (const lesson of candidates.filter(
         (l) => l.studentId === studentId,
       )) {
-        const candidateRules =
-          data.lessonPayBasis?.[lesson.id]?.rules ??
-          rulesAt(data, completedAt(lesson));
+        const candidateRules = {
+          ...defaultPayRules,
+          ...(data.lessonPayBasis?.[lesson.id]?.rules ??
+            rulesAt(data, completedAt(lesson))),
+        };
         const result = lessonAttendanceForPay(
           lesson,
           candidateRules.lateLimit,
+          candidateRules.earlyLeaveLimit,
           now,
         );
         const blocker = lessonAttendanceBlocker(
           lesson,
           now,
           data.reports,
-          candidateRules.studentCancelMinutes,
+          candidateRules.studentCancelMinutes ?? 0,
         );
         if (!blocker && result.completed) {
           lastCompleted = lesson;
@@ -1054,9 +1432,18 @@ export function applyHalfMonthCommand(
   const teacher = data.teachers.find((t) => t.id === command.teacherId);
   if (!teacher) throw new Error("找不到该老师");
   if (command.type === "halfPay.teacherRate") {
-    if (!Number.isFinite(command.rate) || command.rate <= 0)
-      throw new Error("课时单价必须大于零");
-    changeTeacherRate(teacher, command.rate, recordedAt);
+    if (command.rate === undefined && command.officeRate === undefined)
+      throw new Error("请至少填写一项课时单价");
+    if (command.rate !== undefined) {
+      if (!Number.isFinite(command.rate) || command.rate <= 0)
+        throw new Error("老师单价必须大于零");
+      changeTeacherRate(teacher, command.rate, recordedAt);
+    }
+    if (command.officeRate !== undefined) {
+      if (!Number.isFinite(command.officeRate) || command.officeRate < 0)
+        throw new Error("SO 单价不能小于零");
+      changeTeacherOfficeRate(data, teacher, command.officeRate, recordedAt);
+    }
     return;
   }
   const records = (data.halfMonthPayroll ??= []);

@@ -4,6 +4,7 @@ import {
   assignSampleTeams,
   migrateProjectChannels,
   migrateRolesAndScopesV1,
+  migrateStudentLifecyclePermission,
   migrateStudentOwners,
   migrateTeamCatalog,
 } from "./organization";
@@ -701,8 +702,11 @@ export function createSeed(): DemoState {
         id: "msg-seed-1",
         teacherId: "t1",
         category: "academic",
-        title: "今日课程提醒 · Upcoming Lessons",
+        topic: "schedule",
+        title: "今日课程提醒",
+        titleEn: "Upcoming Lessons",
         body: "请提前 1 小时内完成今日首节课前上班打卡，课后记得上传教材进度图片。",
+        bodyEn: "Please clock in within 1 hour before your first lesson today, and remember to upload textbook progress photos after class.",
         createdAt: `${DEMO_TODAY}T08:30:00+08:00`,
         targetPath: "/",
         createdBy: "教务系统",
@@ -711,8 +715,11 @@ export function createSeed(): DemoState {
         id: "msg-seed-2",
         teacherId: "t1",
         category: "payroll",
+        topic: "payroll_training",
         title: "半月薪资确认通知",
+        titleEn: "Bi-monthly Payroll Notice",
         body: "前期已确认半月薪资可在「我的薪资」页面查看明细与核算状态。",
+        bodyEn: "Your confirmed bi-monthly payroll breakdown and settlement status are ready in My Pay.",
         createdAt: `${addDays(DEMO_TODAY, -1)}T14:20:00+08:00`,
         targetPath: "/me/pay",
         createdBy: "财务结算",
@@ -721,8 +728,11 @@ export function createSeed(): DemoState {
         id: "msg-seed-3",
         teacherId: "t1",
         category: "feedback",
+        topic: "feedback",
         title: "学员反馈与教学鼓励",
+        titleEn: "Student Feedback & Praise",
         body: "学员对课堂互动表现给出五星好评，请前往教学反馈查看详情。",
+        bodyEn: "A student gave your class interaction a 5-star review. View details in Feedback.",
         createdAt: `${addDays(DEMO_TODAY, -2)}T16:00:00+08:00`,
         readAt: `${addDays(DEMO_TODAY, -2)}T19:00:00+08:00`,
         targetPath: "/me/feedback",
@@ -732,8 +742,11 @@ export function createSeed(): DemoState {
         id: "msg-seed-4",
         teacherId: "t1",
         category: "training",
+        topic: "payroll_training",
         title: "Training Kit 必修课程更新",
+        titleEn: "Required Training Kit Update",
         body: "《少儿自然拼读课堂互动技巧》已上线，请完成学习并通过在线测验。",
+        bodyEn: "A new required Training Kit course is now available. Please review the materials and pass the quiz.",
         createdAt: `${addDays(DEMO_TODAY, -3)}T11:00:00+08:00`,
         targetPath: "/me/training/tk-2",
         createdBy: "TM团队",
@@ -908,6 +921,8 @@ export function createSeed(): DemoState {
       },
     ],
     renewals: [],
+    teacherSlotLocks: [],
+    teacherSlotLockLogs: [],
     rules: {
       lowBalance: 10,
       trainingRequired: true,
@@ -983,6 +998,7 @@ export function createSeed(): DemoState {
   initializeTeacherTags(seed);
   assignSampleTeams(seed);
   migrateRolesAndScopesV1(seed);
+  migrateStudentLifecyclePermission(seed);
   migrateTeamCatalog(seed);
   migrateProjectChannels(seed);
   migrateStudentOwners(seed);

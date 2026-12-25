@@ -592,7 +592,31 @@ async function main() {
       "cancel_verify personal + ops group delivery",
     );
 
-    // (d) 9-B 退费停用
+    // (d) 9-B 退费停用（需先取消学员名下未开始课程）
+    const beforeRefundRaw = (await (
+      await fetch(`${baseUrl}/api/state`, { headers: adminHeaders })
+    ).json()) as { data?: DemoState } & Partial<DemoState>;
+    const beforeRefundState = (beforeRefundRaw.data ?? beforeRefundRaw) as DemoState;
+    const unstartedForRefund = beforeRefundState.lessons
+      .filter((l) => l.studentId === targetStudent.id && l.status === "未开始")
+      .map((l) => l.id);
+    if (unstartedForRefund.length > 0) {
+      const preCancelRes = await fetch(`${baseUrl}/api/commands`, {
+        method: "POST",
+        headers: adminHeaders,
+        body: JSON.stringify({
+          requestId: randomUUID(),
+          command: {
+            type: "lesson.cancelBatch",
+            ids: unstartedForRefund,
+            responsibility: "老师",
+            kind: "老师请假/取消",
+            reason: "退费前取消未开始课程",
+          },
+        }),
+      });
+      assert.equal(preCancelRes.status, 201, await preCancelRes.text());
+    }
     const refundRes = await fetch(`${baseUrl}/api/commands`, {
       method: "POST",
       headers: adminHeaders,

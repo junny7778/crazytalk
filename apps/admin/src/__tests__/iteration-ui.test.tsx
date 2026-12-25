@@ -186,7 +186,7 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
       fireEvent.click(screen.getByRole("button", { name: "更正结果" }));
     });
     await choose("一级状态", "课中异常");
-    await choose("二级状态", "课中-老师网络设备问题");
+    await choose("二级状态", "老师网络设备问题");
     await testAct(async () => {
       fireEvent.change(screen.getByLabelText("更正原因"), {
         target: { value: "网络卡顿超过10分钟" },
@@ -207,7 +207,7 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
     const studentName = bookedLesson ? state.students.find((s) => s.id === bookedLesson.studentId)?.name : "";
     mount(<TeacherSchedule teacherId={tutor.id} />);
 
-    const toggle = screen.getByLabelText("仅看可固定空闲时间（截图模式）");
+    const toggle = screen.getByLabelText("查看老师空闲时间");
     await testAct(async () => {
       fireEvent.click(toggle);
     });
@@ -324,7 +324,7 @@ describe("2026-11-26 迭代需求专项 UI 测试（admin）", () => {
     localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
     demoRepository.refresh();
 
-    mount(<StudentCourses student={student} onReschedule={() => {}} />, `/students/${student.id}?tab=courses`);
+    mount(<StudentCourses student={student} />, `/students/${student.id}?tab=courses`);
     expect(screen.getByRole("columnheader", { name: "操作" })).toBeTruthy();
     const timeCell = screen.getByText("2026-11-09 19:00");
     expect(timeCell.tagName).toBe("TD");

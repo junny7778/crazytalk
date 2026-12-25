@@ -179,12 +179,16 @@ it("整批选人按命中数排序，排除余额不足或任一节冲突的学�
   await click(/2026-11-23 18:00 可排课/);expect(screen.getByText("已选 1 个时段")).toBeTruthy();
   await click("取消选择");expect(screen.queryByRole("button",{name:"确认时段"})).toBeNull();
 });
-it("已有未来课程可从概况调整时间，成功后仍保留课节和课时余额",async()=>{
+it("已有未来课程可在概况查看详情，提供取消课程入口且不再提供单节调课",async()=>{
  const d=demoRepository.read(),s=d.students[0],t=d.teachers[0];demoRepository.execute({type:"lesson.schedule",studentId:s.id,teacherId:t.id,slots:[{date:"2026-11-23",time:"18:00"}],duration:25,kind:"临时课",material:s.material});
  const balance=getScheduleCredits(demoRepository.read(),s.id,0,1).balance;mount(`/schedule?student=${s.id}`);
  expect(within(screen.getByRole("complementary")).getByText("已排课").classList.contains("badge-info")).toBe(true);
- await click(/^查看课程 /);await click("调课");fireEvent.click(screen.getByLabelText("上课时间"));await click("30 分");await click("确认调整");
- await waitFor(()=>expect(demoRepository.read().lessons[0].time).toBe("18:30"));expect(demoRepository.read().lessons).toHaveLength(1);expect(getScheduleCredits(demoRepository.read(),s.id,0,1).balance).toBe(balance);
+ await click(/^查看课程 /);
+ const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
+ expect(dialog.queryByRole("button", { name: "调课" })).toBeNull();
+ expect(dialog.getByRole("button", { name: "取消课程" })).toBeTruthy();
+ expect(demoRepository.read().lessons).toHaveLength(1);
+ expect(getScheduleCredits(demoRepository.read(),s.id,0,1).balance).toBe(balance);
 });
 
 function ReadOnlyControl(){const {setRole}=useDemo();return <button onClick={()=>setRole("schedule-reader",false,"schedule-reader-account")}>切换只读验证</button>;}
@@ -417,4 +421,29 @@ it("可用课时为零时两个排课入口都禁用；停课优先显示服务�
   expect(hint.previousElementSibling?.contains(screen.getByRole("button",{name:"自定义排课"}))).toBe(true);
   expect(hint.classList.contains("notice")).toBe(false);
   expect(screen.queryByRole("button", {name:"绑定账号"})).toBeNull();
+});
+
+it("带 student 参数进入排课页时，超出默认前 50 名的学员也会自动展开并选中", () => {
+  const data = demoRepository.read();
+  const base = data.students[0];
+  data.students = Array.from({ length: 65 }, (_, index) => {
+    const id = String(10000100 + index);
+    return {
+      ...base,
+      id,
+      name: `测试学员${String(index + 1).padStart(3, "0")}`,
+      chineseName: `测试学员${String(index + 1).padStart(3, "0")}`,
+      status: "在读" as const,
+      balance: 20,
+      scheduleIntent: null,
+    };
+  });
+  const target = data.students[61];
+  mount(`/schedule?student=${target.id}`);
+  const selected = document.querySelector(
+    '.roster-person.selected[aria-pressed="true"]',
+  );
+  expect(selected?.textContent).toContain(target.name);
+  expect(selected?.textContent).toContain(target.id);
+  expect(screen.getByLabelText("排课概况").textContent).toContain(target.name);
 });

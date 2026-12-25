@@ -98,6 +98,9 @@ describe("按老师排课 - 固定课按剩余课时约完", () => {
     mount();
     await clickSchedule("为该老师排课");
     await clickSchedule(/2026-11-23 18:00 可排课/);
+    const selectedCell = screen.getByRole("button", { name: /2026-11-23 18:00 可排课/ });
+    expect(selectedCell.textContent).toContain("周一");
+    expect(selectedCell.textContent).toContain("18:00–18:25");
     await clickSchedule("确认时段");
     await selectStudentCard(student.name);
 
@@ -154,11 +157,54 @@ describe("按老师排课 - 固定课按剩余课时约完", () => {
     mount();
     await clickSchedule("为该老师排课");
     await clickSchedule(/2026-11-23 18:00 可排课/);
+    const selectedCell = screen.getByRole("button", { name: /2026-11-23 18:00 可排课/ });
+    expect(selectedCell.textContent).toContain("周一");
+    expect(selectedCell.textContent).toContain("18:00–18:25");
     await clickSchedule("确认时段");
     await selectStudentCard(student.name);
 
     const btn = screen.getByRole("button", { name: "按剩余课时约完" });
     expect(btn.hasAttribute("disabled")).toBe(true);
     expect(screen.getByText("当前已选时段已用完剩余可用课时")).toBeTruthy();
+  });
+
+  it("课次清单支持一键移除本节及后续同一时段课程", async () => {
+    const { teacher, student } = setupTeacherAndStudent();
+    teacher.availability = [
+      { day: 1, start: "18:00", end: "21:00" },
+      { day: 3, start: "18:00", end: "21:00" },
+    ];
+    student.balance = 4;
+
+    mount();
+    await clickSchedule("为该老师排课");
+    await clickSchedule(/2026-11-23 18:00 可排课/);
+    await clickSchedule(/2026-11-25 18:00 可排课/);
+    await clickSchedule("确认时段");
+    await selectStudentCard(student.name);
+    await clickSchedule("按剩余课时约完");
+
+    expect(screen.getByText(/共 4 节课待确认/)).toBeTruthy();
+    const listTab = screen.getByRole("tab", { name: /课次清单\s*4/ });
+    await testAct(async () => {
+      fireEvent.click(listTab);
+    });
+
+    // 移除第 1 周周三 18:00 及其后续同周时段（2026-11-25、2026-12-02）
+    const batchRemoveButtons = screen.getAllByRole("button", { name: "移除本节及后续" });
+    expect(batchRemoveButtons).toHaveLength(2);
+    await testAct(async () => {
+      fireEvent.click(batchRemoveButtons[1]);
+    });
+
+    expect(screen.getByText(/共 2 节课待确认/)).toBeTruthy();
+    await clickSchedule("确定排课");
+    await waitFor(() => {
+      expect(demoRepository.read().lessons).toHaveLength(2);
+    });
+    expect(demoRepository.read().lessons.map((l) => l.date)).toEqual([
+      "2026-11-23",
+      "2026-11-30",
+    ]);
   });
 });

@@ -10,8 +10,13 @@ import {
   migrateTmTeacherAccountPermission,
   migratePayrollExportPermissions,
   migrateRolesAndScopesV1,
+  migrateStudentLifecyclePermission,
+  syncSuperAdminRolePermissions,
 } from "../../../packages/shared/src/organization";
-import { markValidatedImmutableRecords } from "../../../packages/shared/src/domain";
+import {
+  cleanupStaleLessonConflicts,
+  markValidatedImmutableRecords,
+} from "../../../packages/shared/src/domain";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { enqueueFeishuNotificationsForTransition } from "./integrations/feishu-events";
@@ -44,6 +49,8 @@ export const collections = {
   tasks: "Task",
   classInAccounts: "ClassInAccount",
   slotLocks: "SlotLock",
+  teacherSlotLocks: "TeacherSlotLock",
+  teacherSlotLockLogs: "TeacherSlotLockLog",
   payTerms: "PayTerms",
   settlements: "Settlement",
   teacherCheckIns: "TeacherCheckIn",
@@ -451,9 +458,12 @@ export async function readAuthoritativeSnapshot(): Promise<SnapshotView> {
             migrateTmTeacherAccountPermission(state) ||
             migratePayrollExportPermissions(state) ||
             migrateRolesAndScopesV1(state) ||
+            migrateStudentLifecyclePermission(state) ||
+            syncSuperAdminRolePermissions(state) ||
             migrateStudentLevels(state) ||
             migrateStudentVisitSummaries(state) ||
             migrateRenewalPool(state) ||
+            cleanupStaleLessonConflicts(state) ||
             syncTeacherDbAccountsInMemory(state, teacherDbAccounts)
           ) {
             needsMigration = true;
@@ -523,9 +533,12 @@ export async function readState(
   const tmPermChanged = migrateTmTeacherAccountPermission(state);
   const payrollExportPermChanged = migratePayrollExportPermissions(state);
   const rolesScopesChanged = migrateRolesAndScopesV1(state);
+  const studentLifecyclePermChanged = migrateStudentLifecyclePermission(state);
+  const superAdminPermChanged = syncSuperAdminRolePermissions(state);
   const levelsChanged = migrateStudentLevels(state);
   const visitSummariesChanged = migrateStudentVisitSummaries(state);
   const renewalsChanged = migrateRenewalPool(state);
+  const staleConflictsCleaned = cleanupStaleLessonConflicts(state);
   const teacherDbAccounts = await tx.account.findMany({
     where: { teacherId: { not: null } },
   });
@@ -542,9 +555,12 @@ export async function readState(
     tmPermChanged ||
     payrollExportPermChanged ||
     rolesScopesChanged ||
+    studentLifecyclePermChanged ||
+    superAdminPermChanged ||
     levelsChanged ||
     visitSummariesChanged ||
     renewalsChanged ||
+    staleConflictsCleaned ||
     teacherAccountsSynced
   ) {
     await writeState(tx, state, before, positions);

@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { type DemoState, emptyStudentProfile } from "../../packages/shared/src/model";
 test.setTimeout(60000);
 test.skip(process.env.CT_ISOLATED_BROWSER !== "1", "Use node tests/e2e/run-isolated.mjs for isolated fixtures");
-const origin = "http://127.0.0.1:5177";
+const origin = `http://127.0.0.1:${process.env.CT_ISOLATED_PORT || "5177"}`;
 test("隔离双入口排课提交落库", async ({ page, request }) => {
   const c = JSON.parse(readFileSync("/tmp/ct-browser-isolated.json", "utf8"));
   await request.post(origin + "/api/session", {
@@ -32,8 +32,9 @@ test("隔离双入口排课提交落库", async ({ page, request }) => {
   await send({ type: "account.save", account: owner, initialPassword: "Test1!" + randomUUID().slice(0, 8) });
   const teacher = {
     ...seed.teachers[0], id: randomUUID(), name: "排课验收老师", classInUid: "882002",
+    team: owner.team,
     status: "在职", materialIds: ["m1"], availabilityFrom: "",
-    availability: [{ day: 1, start: "10:00", end: "10:50" }],
+    availability: [{ day: 1, start: "10:00", end: "11:00" }],
   };
   await send({ type: "teacher.save", teacher });
   const name = "双入口" + Date.now();
@@ -68,8 +69,8 @@ test("隔离双入口排课提交落库", async ({ page, request }) => {
   await expect(page.getByRole("tab", { name: "按学员排课" })).toBeVisible();
   await page.getByPlaceholder("搜索姓名或 ID").fill(name);
   await page.getByRole("button", { name: new RegExp(name) }).click();
-  for (const time of ["10:00", "10:25"]) {
-    if (time === "10:25") {
+  for (const time of ["10:00", "10:30"]) {
+    if (time === "10:30") {
       await page.goto(origin + "/students/" + student.id + "?tab=courses");
       await page.getByRole("button", { name: "安排课程", exact: true }).click();
     }
@@ -83,6 +84,6 @@ test("隔离双入口排课提交落库", async ({ page, request }) => {
     await page.getByRole("button", { name: "确认排课", exact: true }).click();
     await expect.poll(async () => (await readState()).lessons
       .filter(l => l.studentId === student.id && l.teacherId === teacher.id)
-      .map(l => l.time).sort()).toEqual(time === "10:00" ? ["10:00"] : ["10:00", "10:25"]);
+      .map(l => l.time).sort()).toEqual(time === "10:00" ? ["10:00"] : ["10:00", "10:30"]);
   }
 });

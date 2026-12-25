@@ -9,6 +9,7 @@ import {
 import { buildAdminTodos } from "../../../packages/shared/src/adminWork";
 import { resolveAccountVisibility } from "../../../packages/shared/src/organization";
 import { isExternalScope, type DemoState } from "../../../packages/shared/src/model";
+import { TEACHER_SLOT_LOCK_PERMISSION } from "../../../packages/shared/src/teacherSlotLocks";
 import {
   mergeCollectionDeltas,
   type CollectionDelta,
@@ -426,6 +427,28 @@ export function tryBuildScopedDelta(
             ? (row.studentIds as string[])
             : [String(row.studentId ?? "")];
           return rStudentIds.some((id) => studentIds.has(id)) ? raw : null;
+        }
+        case "teacherSlotLocks": {
+          if (teacherId || vis.isChannel || vis.isSoa) {
+            return null;
+          }
+          return teacherIds.has(String(row.teacherId)) ? raw : null;
+        }
+        case "teacherSlotLockLogs": {
+          if (
+            teacherId ||
+            vis.isChannel ||
+            vis.isSoa ||
+            !(
+              canBusiness(state, identity, "teacher.view") ||
+              canBusiness(state, identity, "schedule.view") ||
+              canBusiness(state, identity, "schedule.teacher.view") ||
+              canBusiness(state, identity, TEACHER_SLOT_LOCK_PERMISSION)
+            )
+          ) {
+            return null;
+          }
+          return teacherIds.has(String(row.teacherId)) ? raw : null;
         }
         default:
           return raw;

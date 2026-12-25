@@ -6,6 +6,8 @@ import {
   countFeedbackWords,
   DEMO_TODAY,
   feedbackPeriodForDate,
+  formatCutoffOption,
+  isFutureFeedbackPeriod,
   STUDENT_FEEDBACK_MIN_WORDS,
 } from "@crazytalk/shared";
 import { useToast } from "@crazytalk/ui";
@@ -22,17 +24,40 @@ export function StudentFeedbackPage() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const student = students.find((item) => item.id === id);
-  const cutoffOptions = useMemo(() => buildCutoffOptions(DEMO_TODAY), []);
+  const currentPeriod = feedbackPeriodForDate(DEMO_TODAY);
+  const recentCutoffOptions = useMemo(() => buildCutoffOptions(DEMO_TODAY), []);
   const defaultPeriod = useMemo(() => {
     const param = searchParams.get("period");
-    if (param && /^\d{4}-(0[1-9]|1[0-2])-[12]$/.test(param)) return param;
-    return feedbackPeriodForDate(DEMO_TODAY);
-  }, [searchParams]);
+    if (
+      param &&
+      /^\d{4}-(0[1-9]|1[0-2])-[12]$/.test(param) &&
+      !isFutureFeedbackPeriod(param, DEMO_TODAY)
+    ) {
+      return param;
+    }
+    return currentPeriod;
+  }, [searchParams, currentPeriod]);
 
   const [period, setPeriod] = useState(defaultPeriod);
   const existingRecord = studentFeedbacks.find(
     (item) => item.studentId === id && item.period === period,
   );
+  const cutoffOptions = useMemo(() => {
+    if (
+      existingRecord &&
+      !recentCutoffOptions.some((opt) => opt.period === existingRecord.period)
+    ) {
+      return [
+        {
+          period: existingRecord.period,
+          zhLabel: formatCutoffOption(existingRecord.period, "zh"),
+          enLabel: formatCutoffOption(existingRecord.period, "en"),
+        },
+        ...recentCutoffOptions,
+      ];
+    }
+    return recentCutoffOptions;
+  }, [recentCutoffOptions, existingRecord]);
 
   const draftKey =
     teacher && id ? `ct-teacher-sf-draft:${teacher.id}:${id}:${period}` : "";

@@ -12,6 +12,11 @@ import {
 
 function fixture() {
   let data = createSeed();
+  data.lessons = data.lessons.map((l) =>
+    l.studentId === "s1" && l.status === "未开始"
+      ? { ...l, status: "已取消" as const }
+      : l,
+  );
   data = transition(data, {
     type: "student.lifecycle",
     studentId: "s1",

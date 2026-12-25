@@ -303,11 +303,15 @@ describe("业务接口权限边界", () => {
     state.payRuleChanges = [{ at: "2026-11-10", values: defaultPayRules }];
     state.lessonPayBasis = { [state.lessons[0].id]: { teacherRate: 180, officeRate: 60, rules: defaultPayRules } };
     state.officeRateHistory = { [state.teachers[0].so]: [{ until: "2026-11-10", rate: 60 }] };
+    teacher.officeRate = 75;
+    teacher.officeRateHistory = [{ until: "2026-11-10", rate: 60 }];
     const visible = scopeState(state, identity);
     expect(visible.payRuleChanges).toBeUndefined();
     expect(visible.lessonPayBasis).toBeUndefined();
     expect(visible.officeRateHistory).toBeUndefined();
     expect(visible.teachers.map((item) => item.id)).toEqual([teacher.id]);
+    expect(visible.teachers[0].officeRate).toBeUndefined();
+    expect(visible.teachers[0].officeRateHistory).toBeUndefined();
     expect(visible.lessons.every((item) => item.teacherId === teacher.id)).toBe(
       true,
     );
@@ -387,6 +391,8 @@ describe("业务接口权限边界", () => {
     state.payRuleChanges = [{ at: "2026-11-10", values: defaultPayRules }];
     state.lessonPayBasis = { [state.lessons[0].id]: { teacherRate: 180, officeRate: 60, rules: defaultPayRules } };
     state.officeRateHistory = { [state.teachers[0].so]: [{ until: "2026-11-10", rate: 60 }] };
+    state.teachers[0].officeRate = 75;
+    state.teachers[0].officeRateHistory = [{ until: "2026-11-10", rate: 60 }];
     const visible = scopeState(state, identity);
     expect(visible.payRuleChanges).toBeUndefined();
     expect(visible.lessonPayBasis).toBeUndefined();
@@ -397,10 +403,18 @@ describe("业务接口权限边界", () => {
     expect(visible.students[0].roster?.fields).not.toHaveProperty("投诉记录");
     expect(visible.feedback).toEqual([]);
     expect(visible.teachers.every((teacher) => teacher.rate === 0)).toBe(true);
+    expect(
+      visible.teachers.every(
+        (teacher) =>
+          teacher.officeRate === undefined &&
+          teacher.officeRateHistory === undefined,
+      ),
+    ).toBe(true);
     expect(visible.actions.every((action) => action.amount === 0)).toBe(true);
     expect(visible.payTerms).toEqual([]);
     expect(student.phone).toBe("13812345678");
     expect(state.teachers[0].rate).toBeGreaterThan(0);
+    expect(state.teachers[0].officeRate).toBe(75);
     expect(() =>
       assertCommandAccess(state, identity, {
         type: "student.details.update",
@@ -415,6 +429,12 @@ describe("业务接口权限边界", () => {
         teacher: { ...visible.teachers[0], rate: 999 },
       }),
     ).toThrow("单价");
+    expect(() =>
+      assertCommandAccess(state, identity, {
+        type: "teacher.save",
+        teacher: { ...visible.teachers[0], officeRate: 88 },
+      }),
+    ).toThrow("SO 单价");
     expect(() =>
       assertCommandAccess(state, identity, {
         type: "teacher.save",

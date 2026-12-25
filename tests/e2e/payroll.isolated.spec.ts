@@ -7,7 +7,7 @@ test.skip(
   process.env.CT_ISOLATED_BROWSER !== "1",
   "Run using tests/e2e/run-isolated.mjs",
 );
-const origin = "http://127.0.0.1:5177";
+const origin = `http://127.0.0.1:${process.env.CT_ISOLATED_PORT || "5177"}`;
 
 async function loginAdmin(page: Page) {
   const { login, password, teacherId } = JSON.parse(
@@ -98,13 +98,8 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
   await statement.getByRole("button", { name: "确认薪资" }).click();
   const confirmDialog = page.getByRole("dialog", { name: "确认半月工资单" });
   await confirmDialog.getByRole("button", { name: "确认锁定" }).click();
-  await expect(
-    statement.getByRole("button", { name: "标记已发放" }),
-  ).toBeVisible();
-  await statement.getByRole("button", { name: "标记已发放" }).click();
-  const paidDialog = page.getByRole("dialog", { name: "确认标记已发放" });
-  await paidDialog.getByRole("button", { name: "确认已发放" }).click();
-  await expect(statement.getByRole("button", { name: "标记已发放" })).toBeHidden();
+  await expect(statement.getByRole("button", { name: "确认薪资" })).toBeHidden();
+  await expect(statement.getByText("已确认", { exact: true })).toBeVisible();
   await statement.getByRole("link", { name: "返回薪资列表" }).click();
   await expect(page.getByLabel("搜索老师")).toHaveValue(teacher.name);
   await expect(page.getByLabel("结算周期")).toHaveText("2025/01/01 – 2025/01/15");
@@ -115,13 +110,13 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
     page.getByRole("row").filter({ hasText: teacher.name }),
   ).toHaveCount(0);
   await statusFilter.click();
-  await page.getByRole("option", { name: "已发放" }).click();
+  await page.getByRole("option", { name: "已确认" }).click();
   await page.getByRole("tab", { name: "SO 汇总" }).click();
   const group = page.getByRole("row").filter({ hasText: teacher.so });
-  await expect(group).toContainText("₱300");
+  await expect(group).toContainText("300");
   await group.getByRole("button", { name: "查看老师明细" }).click();
-  const paidRow = page.getByRole("row").filter({ hasText: teacher.name });
-  await expect(paidRow).toContainText("已发放");
+  const confirmedRow = page.getByRole("row").filter({ hasText: teacher.name });
+  await expect(confirmedRow).toContainText("已确认");
   const downloadReady = page.waitForEvent("download");
   await page.getByRole("button", { name: "导出数据" }).click();
   await page.getByRole("menuitem", { name: /导出全部薪资明细/ }).click();
@@ -135,11 +130,11 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
     expect(record).toContain(',"' + amount + '","0"');
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await paidRow.getByRole("link", { name: "查看工资单" }).click();
+  await confirmedRow.getByRole("link", { name: "查看工资单" }).click();
   await expect(statement.getByLabel("老师应结", { exact: true })).toContainText(
     "300",
   );
-  await expect(statement.getByText("已发放", { exact: true })).toBeVisible();
+  await expect(statement.getByText("已确认", { exact: true })).toBeVisible();
   expect((await statement.boundingBox())!.width).toBeLessThanOrEqual(390);
   const directPage = await page.context().newPage();
   await directPage.goto(origin + "/payroll/2025-01-1/" + teacherId);
@@ -147,21 +142,19 @@ test("后台半月工资单调整、确认及 SO 对账共用结果", async ({ p
   await expect(directPage.getByLabel("老师应结", { exact: true })).toHaveText("300");
   await directPage.close();
   await statement.getByRole("link", { name: "返回薪资列表" }).click();
-  await expect(page.getByLabel("确认状态")).toHaveText("已发放");
+  await expect(page.getByLabel("确认状态")).toHaveText("已确认");
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole("tab", { name: "课时单价" }).click();
-  for (const [tab, name, price] of [
-    ["老师单价", teacher.name, "210"],
-    ["SO 单价", teacher.so, "70"],
-  ]) {
-    await page.getByRole("tab", { name: tab }).click();
-    const row = page.getByRole("row").filter({ hasText: name });
-    await row.getByRole("button", { name: "编辑" }).click();
-    const editor = page.getByRole("dialog", { name: "编辑课时单价" });
-    await editor.getByRole("spinbutton").fill(price);
-    await editor.getByRole("button", { name: "保存" }).click();
-    await expect(row).toContainText("₱" + price);
-  }
+  const rateRow = page.getByRole("row").filter({ hasText: teacher.name });
+  await rateRow.getByRole("button", { name: "编辑" }).click();
+  const editor = page.getByRole("dialog", { name: "编辑课时单价" });
+  await editor.getByLabel("老师单价（₱ / 课时）").fill("210");
+  await editor.getByLabel("SO 单价（₱ / 课时）").fill("70");
+  await expect(editor).toContainText("280 / 课时");
+  await editor.getByRole("button", { name: "保存" }).click();
+  await expect(rateRow).toContainText("210 / 课时");
+  await expect(rateRow).toContainText("70 / 课时");
+  await expect(rateRow).toContainText("280 / 课时");
   await page.getByRole("tab", { name: "薪资规则" }).click();
   await page.getByRole("button", { name: "编辑", exact: true }).click();
   await page.getByLabel("复购奖金（₱）").fill("1234");
@@ -274,8 +267,9 @@ test("工资单按字段分列，可切换附加列并在窄屏横向查看", as
   const typeCell = config.getByRole("cell", { name: "基础配置" });
   expect(
     await typeCell.evaluate((cell) => {
+      const target = cell.querySelector("*")?.firstChild ?? cell.firstChild!;
       const text = document.createRange();
-      text.selectNodeContents(cell);
+      text.selectNode(target);
       return text.getClientRects().length;
     }),
   ).toBe(1);
@@ -310,7 +304,7 @@ test("工资单按字段分列，可切换附加列并在窄屏横向查看", as
   await officeRate.getByRole("button", { name: "核实", exact: true }).click();
   await review.getByRole("link", { name: "设置 SO 单价" }).click();
   const rateEditor = page.getByRole("dialog", { name: "编辑课时单价" });
-  await expect(rateEditor.getByRole("spinbutton")).toBeVisible();
+  await expect(rateEditor.getByLabel("SO 单价（₱ / 课时）")).toBeFocused();
 });
 
 test("未结束的固定时段仅在顶部汇总提示并拦截确认，不进流水明细表", async ({ page }) => {
@@ -416,7 +410,7 @@ test("离职日历按可用空间展开，可选未来计薪日期并立即离�
   await expect(statement.getByRole("heading", { name: name + " · 工资单", level: 1 })).toBeVisible();
   await expect(
     statement.getByLabel("老师已计算小计", { exact: true }),
-  ).toHaveText(/₱[1-9]/);
+  ).toHaveText(/^[1-9][\d,]*(?:\.\d+)?$/);
   await expect(
     statement.getByRole("row").filter({ hasText: initial }).first(),
   ).toBeVisible();

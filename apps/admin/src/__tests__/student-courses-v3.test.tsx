@@ -15,14 +15,14 @@ import { DemoProvider, useDemo } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
 import { demoRepository } from "../../../../packages/shared/src/repository";
 import StudentCourses from "../components/StudentCourses";
+import TeacherSchedule from "../components/TeacherSchedule";
 
-const reschedule = vi.fn();
 function Subject() {
   const { data, setRole } = useDemo();
   return (
     <>
       <button onClick={() => setRole("course-reader",false,"course-reader-account")}>切换只读</button>
-      <StudentCourses student={data.students[0]} onReschedule={reschedule} />
+      <StudentCourses student={data.students[0]} />
     </>
   );
 }
@@ -56,7 +56,6 @@ function course(date: string) {
 beforeEach(() => {
   localStorage.clear();
   demoRepository.reset();
-  reschedule.mockReset();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -168,16 +167,20 @@ afterEach(() => {
 });
 
 describe("学员课程列表、日历与详情", () => {
-  it("各时长日历卡统一只显示时间和老师状态，教材保留在详情并保留时长高度", async () => {
+  it("各时长日历卡展示一二三级细分状态且不展示固临与教材，教材保留在详情并保留时长高度", async () => {
     mount();
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "日历" })); });
     const shortCourse = course("2026-10-28");
-    expect(shortCourse.style.height).toBe("46px");
-    expect(within(shortCourse).getByText("19:00–19:25")).toBeTruthy();
-    expect(within(shortCourse).getByText(/T\. Carol · 已完课/)).toBeTruthy();
+    expect(shortCourse.style.height).toBe("63px");
+    expect(shortCourse.textContent).toContain("19:00–19:25");
+    expect(within(shortCourse).getByText("T. Carol")).toBeTruthy();
+    expect(within(shortCourse).getByText("完课")).toBeTruthy();
+    expect(within(shortCourse).queryByText("固定课")).toBeNull();
+    expect(within(shortCourse).queryByText("临时课")).toBeNull();
     expect(within(shortCourse).queryByText("短课教材")).toBeNull();
     const longCourse = course("2026-10-30");
-    expect(longCourse.style.height).toBe("236px");
+    expect(longCourse.style.height).toBe("316px");
+    expect(within(longCourse).getByText("课前取消-学员3h前取消-学员请假")).toBeTruthy();
     expect(within(longCourse).queryByText("长课教材")).toBeNull();
     await testAct(async () => { fireEvent.click(shortCourse); });
     const detail = screen.getByRole("dialog", { name: "课程详情" });
@@ -185,7 +188,9 @@ describe("学员课程列表、日历与详情", () => {
     await testAct(async () => { fireEvent.click(within(detail).getAllByRole("button", { name: "关闭" })[0]); });
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "下一周" })); });
     const mediumCourse = course("2026-11-02");
-    expect(mediumCourse.style.height).toBe("106px");
+    expect(mediumCourse.style.height).toBe("143px");
+    expect(within(mediumCourse).getByText("待确认-数据缺失")).toBeTruthy();
+    expect(within(mediumCourse).queryByText("临时课")).toBeNull();
     expect(within(mediumCourse).queryByText("未来课教材")).toBeNull();
   });
   it("列表及周历复用当前学生的课程，切周关闭详情后保留所在位置，55/120分钟不转换课时", async () => {
@@ -270,9 +275,9 @@ describe("学员课程列表、日历与详情", () => {
       ),
     ).toHaveLength(3);
   });
-  it("当前进度及逐节记录打开正确课程，未来课仅把选中课次传给原调课流程", async () => {
+  it("逐节记录打开正确课程详情，未来课提供取消课程且不再提供单节调课", async () => {
     mount();
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: /查看对应课程/ })); });
+    await testAct(async () => { fireEvent.click(course("2026-10-28")); });
     expect(
       screen.getByRole("dialog", { name: "课程详情" }).textContent,
     ).toContain("本节教材");
@@ -283,11 +288,9 @@ describe("学员课程列表、日历与详情", () => {
       })[0],
     ); });
     await testAct(async () => { fireEvent.click(course("2026-11-02")); });
-    await testAct(async () => { fireEvent.click(
-      within(screen.getByRole("dialog")).getByRole("button", { name: "调课" }),
-    ); });
-    expect(reschedule).toHaveBeenCalledWith("sc-future");
-    expect(screen.queryByRole("dialog")).toBeNull();
+    const futureDialog = within(screen.getByRole("dialog"));
+    expect(futureDialog.getByRole("button", { name: "取消课程" })).toBeTruthy();
+    expect(futureDialog.queryByRole("button", { name: /调课/ })).toBeNull();
   });
   it("在详情内更正已扣数量并准确退回，必须填写原因且不按分钟数折算", async () => {
     const balance = demoRepository.read().students[0].balance;
@@ -330,7 +333,7 @@ describe("学员课程列表、日历与详情", () => {
     await testAct(async () => { fireEvent.click(course("2026-10-28")); });
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "更正结果" })); });
     await choose("一级状态", "课中异常");
-    await choose("二级状态", "课中-学员缺席");
+    await choose("二级状态", "学员缺席");
     await testAct(async () => { fireEvent.change(screen.getByLabelText("更正原因"), {
       target: { value: "核实实际为学员缺席，原扣课数量不变" },
     }); });
@@ -349,8 +352,8 @@ describe("学员课程列表、日历与详情", () => {
     expect(demoRepository.read().students[0].balance).toBe(balance);
     expect(demoRepository.read().payroll).toEqual(payroll);
     expect(
-      within(screen.getByRole("dialog")).getByText("课中-学员缺席"),
-    ).toBeTruthy();
+      within(screen.getByRole("dialog")).getAllByText("学员缺席").length,
+    ).toBeGreaterThanOrEqual(1);
   });
   it("取消未来课程要确认原因，取消后余额不变，记录可继续查询", async () => {
     const balance = demoRepository.read().students[0].balance;
@@ -359,7 +362,7 @@ describe("学员课程列表、日历与详情", () => {
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "取消课程" })); });
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "确认取消课程" })); });
     expect(screen.getByRole("alert").textContent).toBe("请填写取消原因");
-    await choose("取消原因方", "老师");
+    await choose("取消发起方", "TM / 老师发起");
     await testAct(async () => { fireEvent.change(screen.getByLabelText("取消原因"), {
       target: { value: "老师临时请假" },
     }); });
@@ -456,21 +459,25 @@ describe("学员课程列表、日历与详情", () => {
     ];
     mount();
     const overRow = course("2026-11-03").closest("tr")!;
-    expect(within(overRow).getByText("课前-学员3h前取消")).toBeTruthy();
+    expect(within(overRow).getByText("课前取消")).toBeTruthy();
+    expect(within(overRow).getByText("学员3h前取消")).toBeTruthy();
+    expect(within(overRow).getByText("学员请假")).toBeTruthy();
     expect(within(overRow).queryByText("学员缺席")).toBeNull();
     expect(within(overRow).queryByText("已豁免")).toBeNull();
 
     const absentRow = course("2026-11-04").closest("tr")!;
-    expect(within(absentRow).getByText("课前-学员3h内取消")).toBeTruthy();
+    expect(within(absentRow).getByText("课前取消")).toBeTruthy();
+    expect(within(absentRow).getByText("学员3h内取消")).toBeTruthy();
     expect(within(absentRow).queryByText("学员缺席")).toBeNull();
 
     const waivedRow = course("2026-11-05").closest("tr")!;
-    expect(within(waivedRow).getByText("课前-学员3h内取消")).toBeTruthy();
+    expect(within(waivedRow).getByText("课前取消")).toBeTruthy();
+    expect(within(waivedRow).getByText("学员3h内取消")).toBeTruthy();
     expect(within(waivedRow).getByText("已豁免")).toBeTruthy();
 
     await testAct(async () => { fireEvent.click(course("2026-11-05")); });
     const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
-    expect(dialog.getAllByText(/课前-学员3h内取消/).length).toBeGreaterThanOrEqual(1);
+    expect(dialog.getAllByText("学员3h内取消").length).toBeGreaterThanOrEqual(1);
     expect(dialog.getAllByText("已豁免").length).toBeGreaterThanOrEqual(1);
     expect(dialog.getByText(/课前 15 分钟取消 · 已豁免学员扣课/)).toBeTruthy();
   });
@@ -517,7 +524,8 @@ describe("学员课程列表、日历与详情", () => {
     for (const label of ["学员", "老师", "类型", "上课时间", "课程教材", "考勤情况"]) {
       expect(card.getByText(label)).toBeTruthy();
     }
-    expect(card.getByText(/2026-10-30 周五 18:00–18:25/)).toBeTruthy();
+    expect(cardEl.textContent).toContain("2026-10-30 周五");
+    expect(cardEl.textContent).toContain("18:00–18:25");
     const badgeWrap = cardEl.querySelector(".sc-detail-badges")!;
     expect(badgeWrap.textContent).toContain("待确认");
     expect(badgeWrap.textContent).not.toContain("临时课");
@@ -533,6 +541,9 @@ describe("学员课程列表、日历与详情", () => {
     expect(dialog.getByText("暂无备注").className).toContain("muted");
   });
   it("待确认课程展示明确待确认原因，异常登记一步定论扣课并结束待确认状态", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse("2026-10-31T18:00:00+08:00"),
+    );
     const state = demoRepository.read();
     const seed = state.lessons[0];
     const studentId = state.students[0].id;
@@ -542,8 +553,8 @@ describe("学员课程列表、日历与详情", () => {
         id: "sc-pending-reason-test",
         studentId,
         teacherId: "t1",
-        date: "2026-10-30",
-        time: "19:30",
+        date: "2026-10-31",
+        time: "17:20",
         duration: 25,
         kind: "固定课",
         material: "Power Up 3",
@@ -552,10 +563,18 @@ describe("学员课程列表、日历与详情", () => {
         deducted: false,
         classInAttendanceReceived: false,
         requiresScreenshot: false,
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        teacherAttendance: undefined,
+        studentAttendance: undefined,
+        outcome: undefined,
+        incident: undefined,
       },
     ];
     mount();
-    await testAct(async () => { fireEvent.click(course("2026-10-30")); });
+    await testAct(async () => { fireEvent.click(course("2026-10-31")); });
     const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
     expect(dialog.getByText("待确认原因")).toBeTruthy();
     expect(
@@ -565,7 +584,6 @@ describe("学员课程列表、日历与详情", () => {
     await testAct(async () => {
       fireEvent.click(dialog.getByRole("button", { name: "异常登记" }));
     });
-    await choose("课时处理", "扣课");
     await testAct(async () => {
       fireEvent.change(dialog.getByLabelText("异常核实说明"), {
         target: { value: "家长确认孩子临时未上课，按规则扣课" },
@@ -584,6 +602,9 @@ describe("学员课程列表、日历与详情", () => {
     expect(dialog.queryByText("待确认原因")).toBeNull();
   });
   it("刚下课尚未回传 ClassIn 考勤时列表与详情出勤统一显示待回传，不误报待核实异常", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse("2026-10-30T19:00:00+08:00"),
+    );
     const state = demoRepository.read();
     const seed = state.lessons[0];
     const studentId = state.students[0].id;
@@ -611,8 +632,9 @@ describe("学员课程列表、日历与详情", () => {
       },
     ];
     mount();
+    expect(screen.queryByRole("columnheader", { name: "出勤" })).toBeNull();
     const row = course("2026-10-30").closest("tr")!;
-    expect(within(row).getByText("待回传")).toBeTruthy();
+    expect(within(row).getByText("等待回传")).toBeTruthy();
 
     await testAct(async () => { fireEvent.click(course("2026-10-30")); });
     const dialog = within(screen.getByRole("dialog", { name: "课程详情" }));
@@ -723,7 +745,185 @@ describe("学员课程列表、日历与详情", () => {
     ];
     mount();
     const row = course("2026-10-29").closest("tr")!;
-    expect(within(row).getByText("老师迟到")).toBeTruthy();
+    expect(within(row).getAllByText("老师迟到").length).toBeGreaterThanOrEqual(1);
     expect(within(row).queryByText("正常")).toBeNull();
+  });
+
+  it("周历卡完整展示 1/2/3 级状态（不含固/临）且悬停展示完整摘要卡（学员周历与老师周历统一）", async () => {
+    const state = demoRepository.read();
+    const student = state.students[0];
+    const base = state.lessons[0];
+    state.lessons = [
+      {
+        ...base,
+        id: "cal-cancel-3lvl",
+        studentId: student.id,
+        teacherId: "t1",
+        date: "2026-10-26",
+        time: "18:00",
+        duration: 25,
+        material: "Power Up 1",
+        kind: "固定课",
+        status: "已取消",
+        attendance: "无数据",
+        deducted: false,
+        note: "换老师取消原排课",
+        outcome: {
+          code: "pre_student_cancel_gt_3h",
+          category: "change_teacher",
+          source: "manual",
+        },
+      },
+      {
+        ...base,
+        id: "cal-in-absent",
+        studentId: student.id,
+        teacherId: "t1",
+        date: "2026-10-27",
+        time: "18:30",
+        duration: 25,
+        material: "Power Up 1",
+        kind: "临时课",
+        status: "已完成",
+        attendance: "老师缺席",
+        deducted: false,
+        note: "",
+        outcome: {
+          code: "in_teacher_absent",
+          source: "manual",
+          compensatedUnits: 1,
+        },
+      },
+      {
+        ...base,
+        id: "cal-post-error",
+        studentId: student.id,
+        teacherId: "t1",
+        date: "2026-10-28",
+        time: "19:00",
+        duration: 25,
+        material: "Wonders G1",
+        kind: "固定课",
+        status: "已完成",
+        attendance: "正常",
+        deducted: false,
+        note: "",
+        outcome: {
+          code: "post_error_student_notified",
+          source: "manual",
+        },
+      },
+      {
+        ...base,
+        id: "cal-teacher-late",
+        studentId: student.id,
+        teacherId: "t1",
+        date: "2026-10-29",
+        time: "19:30",
+        duration: 50,
+        material: "Wonders G2",
+        kind: "固定课",
+        status: "已完成",
+        attendance: "老师迟到",
+        deducted: true,
+        confirmedUnits: 2,
+        note: "",
+        outcome: {
+          code: "completed_teacher_late",
+          source: "system",
+          minutes: 6,
+        },
+      },
+      {
+        ...base,
+        id: "cal-upcoming-leave",
+        studentId: student.id,
+        teacherId: "t1",
+        date: "2026-10-31",
+        time: "20:00",
+        duration: 25,
+        material: "Wonders G2",
+        kind: "固定课",
+        status: "未开始",
+        attendance: "无数据",
+        leaveFlag: true,
+        deducted: false,
+        note: "",
+      },
+    ];
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-10-31T18:00:00+08:00"));
+
+    const studentView = mount();
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "日历" }));
+    });
+
+    const cancelCard = course("2026-10-26");
+    expect(within(cancelCard).getByText("课前取消-学员3h前取消-换老师")).toBeTruthy();
+    expect(cancelCard.textContent).not.toMatch(/固定课|临时课|固|临/);
+
+    const absentCard = course("2026-10-27");
+    expect(within(absentCard).getByText("课中异常-老师缺席")).toBeTruthy();
+    expect(within(absentCard).getByText("补偿 +1")).toBeTruthy();
+    expect(absentCard.textContent).not.toMatch(/固定课|临时课|固|临/);
+
+    const postErrorCard = course("2026-10-28");
+    expect(postErrorCard.getAttribute("data-status")).toBe("课后异常");
+    expect(within(postErrorCard).getByText("课后异常-操作失误-学员已通知")).toBeTruthy();
+
+    const lateCard = course("2026-10-29");
+    expect(lateCard.style.height).toBe("129px");
+    expect(within(lateCard).getByText("完课-老师迟到(6分)")).toBeTruthy();
+
+    const upcomingCard = course("2026-10-31");
+    expect(upcomingCard.getAttribute("data-status")).toBe("待上课");
+    expect(within(upcomingCard).getByText("待上课")).toBeTruthy();
+    expect(within(upcomingCard).getByText("老师请假")).toBeTruthy();
+    expect(upcomingCard.textContent).not.toMatch(/固定课|临时课|固|临/);
+
+    // Hover card shows full 1/2/3-level tooltip summary including material & credit result
+    const cancelAnchor = cancelCard.closest(".ct-tooltip-anchor")!;
+    await testAct(async () => {
+      fireEvent.mouseEnter(cancelAnchor);
+    });
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("课前取消");
+    expect(tooltip.textContent).toContain("学员3h前取消");
+    expect(tooltip.textContent).toContain("换老师");
+    expect(tooltip.textContent).toContain("Power Up 1");
+    expect(tooltip.textContent).toContain("固定课");
+
+    // Clicking the card closes tooltip and opens lesson detail drawer
+    await testAct(async () => {
+      fireEvent.click(cancelCard);
+    });
+    expect(screen.getByRole("dialog", { name: "课程详情" })).toBeTruthy();
+    studentView.unmount();
+
+    // TeacherSchedule weekly calendar renders the exact same 1/2/3-level cards without 固/临
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <DemoProvider>
+          <ToastProvider>
+            <MemoryRouter>
+              <TeacherSchedule teacherId="t1" />
+            </MemoryRouter>
+          </ToastProvider>
+        </DemoProvider>
+      </QueryClientProvider>,
+    );
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "日历" }));
+    });
+    const teacherWeek = screen.getByRole("region", { name: "课程周历" });
+    const teacherCancelBtn = within(teacherWeek)
+      .getAllByRole("button")
+      .find((btn) => btn.textContent?.includes("换老师"))!;
+    expect(teacherCancelBtn).toBeTruthy();
+    expect(within(teacherCancelBtn).getByText(student.name)).toBeTruthy();
+    expect(within(teacherCancelBtn).getByText("课前取消-学员3h前取消-换老师")).toBeTruthy();
+    expect(teacherCancelBtn.textContent).not.toMatch(/固定课|临时课|固|临/);
   });
 });

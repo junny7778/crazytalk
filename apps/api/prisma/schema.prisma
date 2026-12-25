@@ -515,3 +515,19 @@ model RenewalRecord {
 
   @@index([position])
 }
+
+model TeacherSlotLock {
+  id       String @id
+  position Int
+  data     Json
+
+  @@index([position])
+}
+
+model TeacherSlotLockLog {
+  id       String @id
+  position Int
+  data     Json
+
+  @@index([position])
+}

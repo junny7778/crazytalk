@@ -1,4 +1,4 @@
-import { normalizeStudentLevel, type Student } from "@crazytalk/shared";
+import { normalizeStudentLevel, studentSurveyDetails, type Student } from "@crazytalk/shared";
 
 export type StudentField = {
   key: keyof Student;
@@ -96,7 +96,8 @@ export function studentFieldValue(
   }
   if (key === "age")
     return (
-      student.age === null ? (student.ageGroup || student.ageText) || null : `${student.age} 岁`
+      studentSurveyDetails(student).ageGroup ||
+      (student.age === null ? student.ageText || null : `${student.age} 岁`)
     );
   if (key === "level")
     return normalizeStudentLevel(student.level) || null;

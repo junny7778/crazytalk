@@ -182,7 +182,7 @@ describe("Teacher H5 Portal V2", () => {
     expect(startTimeInput.value).toBe("00:00:00");
     expect(endTimeInput.value).toBe("23:59:59");
     expect(
-      within(modal1).getByText("共有 0 节课程受影响，审批通过后相关课程将取消"),
+      within(modal1).getByText(/选择请假时间或课程后，将自动估算预计扣款与全勤奖（PAB）影响/),
     ).toBeTruthy();
 
     fireEvent.click(within(modal1).getByRole("button", { name: "开始时刻 选择时间" }));
@@ -201,14 +201,26 @@ describe("Teacher H5 Portal V2", () => {
     fireEvent.change(startDateInput, { target: { value: upcomingLesson!.date } });
     expect(endDateInput.value).toBe(upcomingLesson!.date);
     expect(
-      within(modal1).getByText(/共有 [1-9]\d* 节课程受影响，审批通过后相关课程将取消/),
+      within(modal1).getByText(/请假课时 [1-9]\d*(?:\.\d+)? 课时（[1-9]\d* 节课），预计扣款/),
     ).toBeTruthy();
+    expect(within(modal1).getByText(/PAB ₱500/)).toBeTruthy();
 
     fireEvent.change(within(modal1).getByPlaceholderText(/请填写具体原因/), {
       target: { value: "医院复查半天" },
     });
+    fireEvent.click(within(modal1).getByRole("button", { name: "提交申请" }));
+    const confirm1 = await screen.findByRole("dialog", { name: "确认提交请假申请？" });
+    expect(confirm1.textContent).toContain("PHP");
+    expect(confirm1.textContent).toContain("PAB ₱500");
+    // 点击返回修改不提交
+    fireEvent.click(within(confirm1).getByRole("button", { name: "返回修改" }));
+    expect(screen.queryByRole("dialog", { name: "确认提交请假申请？" })).toBeNull();
+    expect(demoRepository.read().leaves.some((lv) => lv.reason === "医院复查半天")).toBe(false);
+    // 再次提交并确认
+    fireEvent.click(within(modal1).getByRole("button", { name: "提交申请" }));
+    const confirm1Again = await screen.findByRole("dialog", { name: "确认提交请假申请？" });
     await testAct(async () => {
-      fireEvent.click(within(modal1).getByRole("button", { name: "提交申请" }));
+      fireEvent.click(within(confirm1Again).getByRole("button", { name: "确认提交" }));
     });
     await waitFor(() => {
       expect(screen.queryByRole("dialog", { name: "申请请假 / 取消课" })).toBeNull();
@@ -234,11 +246,17 @@ describe("Teacher H5 Portal V2", () => {
       name: new RegExp(upcomingStudent.name),
     })[0];
     fireEvent.click(lessonCheckbox);
+    expect(
+      within(modal2).getByText(/请假课时 [1-9]\d*(?:\.\d+)? 课时（1 节课），预计扣款/),
+    ).toBeTruthy();
     fireEvent.change(within(modal2).getByPlaceholderText(/请填写具体原因/), {
       target: { value: "突发停电取消该节" },
     });
+    fireEvent.click(within(modal2).getByRole("button", { name: "提交申请" }));
+    const confirm2 = await screen.findByRole("dialog", { name: "确认提交请假申请？" });
+    expect(confirm2.textContent).toContain("PAB ₱500");
     await testAct(async () => {
-      fireEvent.click(within(modal2).getByRole("button", { name: "提交申请" }));
+      fireEvent.click(within(confirm2).getByRole("button", { name: "确认提交" }));
     });
     await waitFor(() => {
       expect(screen.getByText("突发停电取消该节")).toBeTruthy();
@@ -289,7 +307,7 @@ describe("Teacher H5 Portal V2", () => {
   it("消息中心移除置顶公告并支持筛选与全部已读", async () => {
     mountTeacher("/messages");
     expect(screen.queryByText(/置顶公告/)).toBeNull();
-    expect(screen.getByText("今日课程提醒 · Upcoming Lessons")).toBeTruthy();
+    expect(screen.getByText("今日课程提醒")).toBeTruthy();
 
     const markAll = screen.getByRole("button", { name: /全部已读/ });
     await testAct(async () => {
@@ -439,6 +457,12 @@ describe("Teacher H5 Portal V2", () => {
     expect(formCard!.textContent).toContain("请勿在建议中布置课后作业");
     expect(formCard!.textContent).not.toContain("学员反馈正文");
     expect(formCard!.querySelectorAll(".th5-fb-input-wrap .th5-formhint")).toHaveLength(0);
+    // Cutoff options only show the most recent 6 periods ending at current period (no future periods)
+    const cutoffRadios = within(
+      screen.getByRole("radiogroup", { name: "截止周期" }),
+    ).getAllByRole("radio");
+    expect(cutoffRadios).toHaveLength(6);
+    expect(cutoffRadios[cutoffRadios.length - 1]?.getAttribute("aria-checked")).toBe("true");
     // Read-only teacher name and office rendered, no native dropdown
     expect(screen.getByText(teacher.name)).toBeTruthy();
     expect(screen.getByText(teacher.so)).toBeTruthy();
@@ -1056,13 +1080,13 @@ describe("Teacher H5 Portal V2", () => {
     mountTeacher("/messages");
 
     const cancelCard = screen
-      .getByText("课程已取消 / Lesson Cancelled")
+      .getByText("课程已取消")
       .closest("button");
     expect(cancelCard?.querySelector(".lucide-calendar-days")).toBeTruthy();
     expect(cancelCard?.querySelector(".lucide-camera")).toBeNull();
 
     const photoCard = screen
-      .getByText("课后传图提醒 / Post-Class Photo Reminder")
+      .getByText("课后传图提醒")
       .closest("button");
     expect(photoCard?.querySelector(".lucide-camera")).toBeTruthy();
   });
@@ -1113,11 +1137,32 @@ describe("Teacher H5 Portal V2", () => {
     expect(statusRegion.textContent).toContain("0/1");
 
     const msgCard = screen
-      .getByText("离职申请已提交 / Offboarding Requested")
+      .getByText("离职申请已提交")
       .closest("button");
     expect(msgCard?.querySelector(".lucide-user-minus")).toBeTruthy();
 
-    // Verify English locale rendering for pinned card
+    // Verify English locale rendering for pinned card AND localized system messages
+    snapshot.teacherMessages.unshift(
+      {
+        id: "msg-legacy-checkin",
+        teacherId: "t1",
+        category: "system",
+        title: "上班打卡提醒 / Clock-in Reminder",
+        body: "今日首节课 17:00-17:25 即将开始，尚未检测到上班打卡，请尽快完成打卡。",
+        createdAt: "2026-10-31T10:05:00.000Z",
+        targetPath: "/",
+        createdBy: "系统提醒",
+      },
+      {
+        id: "msg-manual-en",
+        teacherId: "t1",
+        category: "academic",
+        title: "Team Notice",
+        body: "Please confirm next week's slots.",
+        createdAt: "2026-10-31T10:06:00.000Z",
+        createdBy: "TM",
+      },
+    );
     snapshot.language = "en";
     localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(snapshot));
     demoRepository.refresh();
@@ -1127,6 +1172,13 @@ describe("Teacher H5 Portal V2", () => {
     expect(enStatusRegion.textContent).toContain("Pending student notices");
     expect(enStatusRegion.textContent).toContain("2026-11-20");
     expect(enStatusRegion.textContent).toContain("Student notices 0/1");
+    expect(screen.getByText("Offboarding Requested")).toBeTruthy();
+    expect(screen.getByText("Clock-in Reminder")).toBeTruthy();
+    expect(
+      screen.getByText(/Today's first lesson \(17:00-17:25\) is starting soon/),
+    ).toBeTruthy();
+    expect(screen.getByText("Team Notice")).toBeTruthy();
+    expect(screen.getByText("Please confirm next week's slots.")).toBeTruthy();
   });
 
   it("UTC 打卡时间按北京时间展示，且 TM 终审完成后的差评可在教学评价页查看 (DEF-003 / DEF-004)", () => {
@@ -1379,5 +1431,364 @@ describe("Teacher H5 Portal V2", () => {
     fireEvent.click(screen.getByRole("button", { name: "月视图" }));
     expect(schedToday.container.textContent).toContain("0 节课 · 含 1 节已取消");
     cleanup();
+  });
+
+  it("老师端学员详情头部优先展示年龄段（支持中英文），无年龄段时兼容历史年龄", () => {
+    const state = structuredClone(demoRepository.read());
+    const tina = state.teachers.find((t) => t.id === "t1")!;
+    const student = state.students.find((s) => s.teacherId === tina.id) ?? state.students[0];
+    student.teacherId = tina.id;
+    student.age = 7;
+    student.ageGroup = "大童 (10-12岁+)";
+    student.ageText = "";
+    state.language = "zh";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    const zhView = mountTeacher(`/students/${student.id}`);
+    expect(zhView.container.textContent).toContain("大童 (10-12岁+)");
+    expect(zhView.container.textContent).not.toContain("7 岁");
+    cleanup();
+
+    state.language = "en";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+    const enView = mountTeacher(`/students/${student.id}`);
+    expect(enView.container.textContent).toContain("Older child (10-12 yrs+)");
+    cleanup();
+
+    student.ageGroup = "";
+    student.age = 8;
+    state.language = "zh";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+    const fallbackView = mountTeacher(`/students/${student.id}`);
+    expect(fallbackView.container.textContent).toContain("8 岁");
+    cleanup();
+  });
+
+  it("我的页面提供请假快捷入口直达请假记录 Tab，0 节课程请假仍照实提示失去 PAB 且英文模式正常", async () => {
+    const state = structuredClone(demoRepository.read());
+    state.leaves.push({
+      id: "pending-shortcut-lv",
+      teacherId: "t1",
+      mode: "time_range",
+      start: "2026-12-20T00:00:00",
+      end: "2026-12-20T23:59:59",
+      reason: "已有待审批请假",
+      status: "待审批",
+      source: "teacher",
+    });
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    // 1. 「我的」页面展示请假快捷入口及待审批角标，点击停留在「请假」Tab（不自动弹出表单）
+    mountTeacher("/me");
+    const shortcut = screen.getByRole("button", { name: /请假 \/ 取消课/ });
+    expect(shortcut.textContent).toContain("1 条待审批");
+    fireEvent.click(shortcut);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "请假" }).getAttribute("aria-selected")).toBe("true");
+    });
+    expect(screen.queryByRole("dialog", { name: "申请请假 / 取消课" })).toBeNull();
+    expect(screen.getByRole("button", { name: "申请请假 / 取消课" })).toBeTruthy();
+
+    // 2. 点击底部申请按钮，选择无排课日期（0 课时），表单和二次确认框均照实提示 0 PHP 与失去 PAB
+    fireEvent.click(screen.getByRole("button", { name: "申请请假 / 取消课" }));
+    const leaveModal = await screen.findByRole("dialog", { name: "申请请假 / 取消课" });
+    fireEvent.change(within(leaveModal).getByLabelText("开始日期"), {
+      target: { value: "2026-12-28" },
+    });
+    expect(within(leaveModal).getByText(/请假课时 0 课时（0 节课），预计扣款/)).toBeTruthy();
+    expect(within(leaveModal).getByText(/0 PHP/)).toBeTruthy();
+    expect(within(leaveModal).getByText(/2026-12 下半月/)).toBeTruthy();
+    expect(within(leaveModal).getByText(/PAB ₱500/)).toBeTruthy();
+
+    fireEvent.change(within(leaveModal).getByPlaceholderText(/请填写具体原因/), {
+      target: { value: "无排课日期个人休假" },
+    });
+    fireEvent.click(within(leaveModal).getByRole("button", { name: "提交申请" }));
+    const confirmModal = await screen.findByRole("dialog", { name: "确认提交请假申请？" });
+    expect(confirmModal.textContent).toContain("0 PHP");
+    expect(confirmModal.textContent).toContain("2026-12 下半月");
+    expect(confirmModal.textContent).toContain("PAB ₱500");
+    cleanup();
+
+    // 3. 英文模式下「我的」页快捷入口与请假弹窗文案完整
+    state.language = "en";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+    mountTeacher("/me");
+    const enShortcut = screen.getByRole("button", { name: /Request leave \/ cancel/ });
+    expect(enShortcut.textContent).toContain("1 pending");
+    fireEvent.click(enShortcut);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Leave" }).getAttribute("aria-selected")).toBe("true");
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Request leave / cancel lessons" }));
+    const enModal = await screen.findByRole("dialog", { name: "Request leave / cancel" });
+    fireEvent.change(within(enModal).getByLabelText("Start date"), {
+      target: { value: "2026-12-28" },
+    });
+    expect(enModal.textContent).toContain("0 PHP");
+    expect(enModal.textContent).toContain("PAB (₱500)");
+    cleanup();
+  });
+
+  it("未开始课次按当前时间区分「未开始 / 上课中 / 已结束」状态与进度图占位文案（含中英文），维持原上传放行规则", () => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse(`${DEMO_TODAY}T18:00:00+08:00`),
+    );
+    const state = structuredClone(demoRepository.read());
+    const tina = state.teachers.find((t) => t.id === "t1")!;
+    const student = state.students.find((s) => s.teacherId === tina.id) ?? state.students[0];
+    const base = state.lessons[0]!;
+    // DEMO_NOW = 2026-10-31T18:00:00+08:00
+    state.lessons = [
+      {
+        ...base,
+        id: "phase-not-started",
+        studentId: student.id,
+        teacherId: tina.id,
+        date: DEMO_TODAY,
+        time: "19:00",
+        duration: 25,
+        status: "未开始",
+        requiresScreenshot: false,
+        leaveFlag: false,
+      },
+      {
+        ...base,
+        id: "phase-in-progress",
+        studentId: student.id,
+        teacherId: tina.id,
+        date: DEMO_TODAY,
+        time: "17:50",
+        duration: 25,
+        status: "未开始",
+        requiresScreenshot: false,
+        leaveFlag: false,
+      },
+      {
+        ...base,
+        id: "phase-ended",
+        studentId: student.id,
+        teacherId: tina.id,
+        date: DEMO_TODAY,
+        time: "16:00",
+        duration: 25,
+        status: "未开始",
+        requiresScreenshot: false,
+        leaveFlag: false,
+      },
+    ];
+    state.language = "zh";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    // 1. 尚未开课 -> 未开始 + 课程尚未开始
+    const v1 = mountTeacher("/lessons/phase-not-started");
+    expect(v1.container.querySelector(".th5-lesson-hero .th5-tag")?.textContent).toBe("未开始");
+    expect(v1.container.textContent).toContain("课程尚未开始");
+    cleanup();
+
+    // 2. 正在上课中 (17:50–18:15, now 18:00) -> 上课中 + 正在上课中（仍不可提前上传）
+    const v2 = mountTeacher("/lessons/phase-in-progress");
+    expect(v2.container.querySelector(".th5-lesson-hero .th5-tag")?.textContent).toBe("上课中");
+    expect(v2.container.textContent).toContain("正在上课中");
+    expect(v2.container.textContent).not.toContain("课程尚未开始");
+    expect(screen.queryByRole("button", { name: /下课打卡/ })).toBeNull();
+    cleanup();
+
+    // 3. 课时已结束但尚未同步状态 (16:00–16:25, now 18:00) -> 已结束 + 课程已结束
+    const v3 = mountTeacher("/lessons/phase-ended");
+    expect(v3.container.querySelector(".th5-lesson-hero .th5-tag")?.textContent).toBe("已结束");
+    expect(v3.container.textContent).toContain("课程已结束");
+    expect(v3.container.textContent).toContain("考勤数据同步完成后可提交教材进度图");
+    cleanup();
+
+    // 4. 今日课表时间轴同步区分三种状态
+    const todayView = mountTeacher("/");
+    expect(todayView.container.textContent).toContain("未开始");
+    expect(todayView.container.textContent).toContain("上课中");
+    expect(todayView.container.textContent).toContain("已结束");
+    cleanup();
+
+    // 5. 英文模式：上课中显示 In progress + Lesson in progress
+    state.language = "en";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+    const enInProgress = mountTeacher("/lessons/phase-in-progress");
+    expect(enInProgress.container.querySelector(".th5-lesson-hero .th5-tag")?.textContent).toBe("In progress");
+    expect(enInProgress.container.textContent).toContain("Lesson in progress");
+    expect(enInProgress.container.textContent).not.toContain("Lesson has not started");
+    cleanup();
+
+    const enEnded = mountTeacher("/lessons/phase-ended");
+    expect(enEnded.container.querySelector(".th5-lesson-hero .th5-tag")?.textContent).toBe("Ended");
+    expect(enEnded.container.textContent).toContain("Lesson has ended");
+    cleanup();
+  });
+
+  it("消息收件箱右侧分类筛选支持单选即生效、与未读叠加以及与系统/教务互斥回退", async () => {
+    const snapshot = structuredClone(demoRepository.read());
+    snapshot.teacherMessages = [
+      {
+        id: "cat-schedule-unread",
+        teacherId: "t1",
+        category: "academic",
+        title: "新课程安排",
+        titleEn: "New Lesson Scheduled",
+        body: "小明 · 已安排 2 节新课",
+        bodyEn: "Xiao Ming · 2 new lessons scheduled.",
+        createdAt: "2026-12-23T10:00:00+08:00",
+        targetPath: "/schedule",
+        createdBy: "系统",
+      },
+      {
+        id: "cat-schedule-read",
+        teacherId: "t1",
+        category: "academic",
+        title: "课程已取消",
+        titleEn: "Lesson Cancelled",
+        body: "小红 · 课程已取消",
+        bodyEn: "Xiao Hong · Lesson cancelled.",
+        createdAt: "2026-12-23T09:00:00+08:00",
+        readAt: "2026-12-23T09:30:00+08:00",
+        targetPath: "/lessons/l1",
+        createdBy: "系统",
+      },
+      {
+        id: "cat-checkin",
+        teacherId: "t1",
+        category: "system",
+        title: "上班打卡提醒 / Clock-in Reminder",
+        body: "今日首节课 16:00-16:25 即将开始，尚未检测到上班打卡，请尽快完成打卡。",
+        createdAt: "2026-12-23T08:00:00+08:00",
+        relatedId: "checkin-alert:t1:2026-12-23:l1",
+        targetPath: "/",
+        createdBy: "系统提醒",
+      },
+      {
+        id: "cat-photo",
+        teacherId: "t1",
+        category: "academic",
+        title: "课后传图提醒",
+        titleEn: "Post-Class Photo Reminder",
+        body: "2026-12-22 19:00-19:25 小明 尚未上传教材进度图片，请尽快补传。",
+        createdAt: "2026-12-22T22:00:00+08:00",
+        relatedId: "missing-photo:l2",
+        targetPath: "/lessons/l2/close",
+        createdBy: "系统提醒",
+      },
+      {
+        id: "cat-leave",
+        teacherId: "t1",
+        category: "academic",
+        title: "请假审批通过",
+        titleEn: "Leave Approved",
+        body: "2026-12-24 18:00 至 2026-12-24 19:00 的请假申请已通过",
+        createdAt: "2026-12-22T18:00:00+08:00",
+        targetPath: "/me/attendance?tab=leave",
+        createdBy: "TM",
+      },
+      {
+        id: "cat-feedback",
+        teacherId: "t1",
+        category: "feedback",
+        title: "教学反馈判定通知",
+        titleEn: "Feedback Verdict",
+        body: "2026-12-22 · 非老师责任（网络波动）",
+        createdAt: "2026-12-22T15:00:00+08:00",
+        targetPath: "/me/feedback",
+        createdBy: "TM",
+      },
+      {
+        id: "cat-payroll",
+        teacherId: "t1",
+        category: "payroll",
+        title: "半月薪资确认通知",
+        titleEn: "Bi-monthly Payroll Notice",
+        body: "请核对本期薪资",
+        createdAt: "2026-12-22T12:00:00+08:00",
+        targetPath: "/me/pay",
+        createdBy: "财务",
+      },
+      {
+        id: "cat-other",
+        teacherId: "t1",
+        category: "system",
+        title: "元旦值班安排通知",
+        body: "请查看假期排班说明",
+        createdAt: "2026-12-22T10:00:00+08:00",
+        createdBy: "管理员",
+      },
+    ];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(snapshot));
+    demoRepository.refresh();
+
+    mountTeacher("/messages");
+
+    // 1. 点击右侧筛选按钮，打开单选抽屉并选择「打卡与提醒」立即生效
+    const filterBtn = screen.getByRole("button", { name: "按分类筛选" });
+    expect(filterBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(filterBtn);
+
+    const dialog = screen.getByRole("dialog", { name: "按分类筛选" });
+    expect(within(dialog).getAllByRole("radio")).toHaveLength(7);
+    fireEvent.click(within(dialog).getByRole("radio", { name: /打卡与提醒/ }));
+
+    // 抽屉自动关闭，仅展示打卡与课后传图两条通知，且图标区分时钟与相机
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(filterBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("分类：打卡与提醒")).toBeTruthy();
+    const checkinCard = screen.getByText("上班打卡提醒").closest("button");
+    const photoCard = screen.getByText("课后传图提醒").closest("button");
+    expect(checkinCard?.querySelector(".lucide-clock")).toBeTruthy();
+    expect(photoCard?.querySelector(".lucide-camera")).toBeTruthy();
+    expect(screen.queryByText("新课程安排")).toBeNull();
+    expect(screen.queryByText("请假审批通过")).toBeNull();
+
+    // 2. 方案 A：切到「系统」时自动清除分类筛选，再从「系统」下选「课程安排」时自动切回「全部」
+    fireEvent.click(screen.getByRole("button", { name: "系统" }));
+    expect(screen.queryByText("分类：打卡与提醒")).toBeNull();
+    expect(screen.getByText("元旦值班安排通知")).toBeTruthy();
+    expect(screen.queryByText("新课程安排")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "按分类筛选" }));
+    fireEvent.click(
+      within(screen.getByRole("dialog", { name: "按分类筛选" })).getByRole("radio", {
+        name: /课程安排/,
+      }),
+    );
+    expect(screen.getByText("分类：课程安排")).toBeTruthy();
+    expect(screen.getByText("新课程安排")).toBeTruthy();
+    expect(screen.getByText("课程已取消")).toBeTruthy();
+    expect(screen.queryByText("元旦值班安排通知")).toBeNull();
+
+    // 3. 与「未读」叠加筛选：仅展示未读课程安排
+    fireEvent.click(screen.getByRole("button", { name: "未读" }));
+    expect(screen.getByText("分类：课程安排")).toBeTruthy();
+    expect(screen.getByText("新课程安排")).toBeTruthy();
+    expect(screen.queryByText("课程已取消")).toBeNull();
+
+    // 4. 一键清除已选分类
+    fireEvent.click(screen.getByRole("button", { name: "清除分类筛选" }));
+    expect(screen.queryByText(/分类：/)).toBeNull();
+    expect(screen.getByText("请假审批通过")).toBeTruthy();
+
+    // 5. 英文语言下正常展示分类筛选按钮、抽屉选项与筛选条
+    snapshot.language = "en";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(snapshot));
+    demoRepository.refresh();
+    cleanup();
+    mountTeacher("/messages");
+
+    fireEvent.click(screen.getByRole("button", { name: "Filter by category" }));
+    const enDialog = screen.getByRole("dialog", { name: "Filter by category" });
+    fireEvent.click(within(enDialog).getByRole("radio", { name: /Leave & Approvals/ }));
+    expect(screen.getByText("Category: Leave & Approvals")).toBeTruthy();
+    expect(screen.getByText("Leave Approved")).toBeTruthy();
+    expect(screen.queryByText("New Lesson Scheduled")).toBeNull();
   });
 });

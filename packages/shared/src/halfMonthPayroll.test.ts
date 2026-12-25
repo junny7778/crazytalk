@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import { createSeed } from "./seed";
 import {
   applyHalfMonthCommand,
+  effectiveTeacherOfficeRate,
   halfMonthStatement,
+  officeRateOn,
   payDates,
   payrollReadiness,
+  rememberLessonPay,
 } from "./halfMonthPayroll";
+import { transition } from "./domain";
 import { canAutoSettleLesson } from "./autoLessonSettlement";
 import { defaultPayRules } from "./halfMonthPayrollSchema";
 import { stateSchema, type Lesson } from "./model";
@@ -95,7 +99,7 @@ describe("half-month payroll", () => {
         }),
         expect.objectContaining({
           key: "attendance:pay-test",
-          teacher: -540,
+          teacher: -200,
           office: 0,
         }),
       ]),
@@ -143,7 +147,7 @@ describe("half-month payroll", () => {
     const blocked = halfMonthStatement(data, teacher, period);
     expect(blocked.rows).toEqual([
       expect.objectContaining({ source: "pay-test", category: "待核", title: "待老师下课打卡传图" }),
-      expect.objectContaining({ source: "in-class-student-absent", teacher: 90, office: 30 }),
+      expect.objectContaining({ source: "in-class-student-absent", teacher: 50, office: 0 }),
     ]);
 
     const draft = {
@@ -175,7 +179,7 @@ describe("half-month payroll", () => {
     const statement = halfMonthStatement(data, teacher, period);
     expect(statement.rows).toEqual([
       expect.objectContaining({ source: "pay-test", teacher: 180, office: 60 }),
-      expect.objectContaining({ source: "in-class-student-absent", teacher: 90, office: 30 }),
+      expect.objectContaining({ source: "in-class-student-absent", teacher: 50, office: 0 }),
     ]);
     expect(canAutoSettleLesson(draft, Date.parse(afterPeriod), data.reports)).toBe(true);
     expect(
@@ -189,7 +193,7 @@ describe("half-month payroll", () => {
 
   it("pays a minor late NP lesson, excludes an absence and applies inclusive cancel boundaries", () => {
     const { data, teacher, lesson } = setup();
-    data.lessons = [3, 10, 11].map((minutes) => ({
+    data.lessons = [3, 9, 10].map((minutes) => ({
       ...lesson,
       id: "late-" + minutes,
       incident: {
@@ -202,7 +206,7 @@ describe("half-month payroll", () => {
     }));
     data.lessons[1].incident = undefined;
     data.lessons[1].teacherAttendance = ["迟到"];
-    data.lessons[1].classInTeacherExceptionMinutes = 10;
+    data.lessons[1].classInTeacherExceptionMinutes = 9;
     for (const [id, at] of [
       ["24h", "2026-11-01T19:00:00+08:00"],
       ["5d", "2026-10-28T19:00:00+08:00"],
@@ -222,16 +226,21 @@ describe("half-month payroll", () => {
     const rows = halfMonthStatement(data, teacher, period).rows;
     expect(
       rows.filter((r) => r.category === "扣款").map((r) => r.teacher),
-    ).toEqual([-6, -18, -540, -360, -90]);
-    expect(rows.find(r => r.key === "attendance:late-10")).toMatchObject({
-      quantity: 10, quantityUnit: "分钟", teacherUnitPrice: 2, teacher: -18,
+    ).toEqual([-6, -18, -200, -100, -50]);
+    expect(rows.find((r) => r.key === "attendance:late-9")).toMatchObject({
+      title: "老师迟到",
+      quantity: 9,
+      quantityUnit: "分钟",
+      teacherUnitPrice: 2,
+      teacher: -18,
     });
-    expect(rows.filter(r => r.title === "迟到或早退").map(r => r.detail)).toEqual([
-      "3 分钟 × ₱2 / 分钟", "10 分钟 × ₱2 / 分钟，单节上限 ₱18",
+    expect(rows.filter((r) => r.title === "老师迟到").map((r) => r.detail)).toEqual([
+      "3 分钟 × ₱2 / 分钟",
+      "9 分钟 × ₱2 / 分钟，单节上限 ₱18",
     ]);
     expect(
       rows.filter((r) => r.category === "底薪").map((r) => r.source),
-    ).toEqual(["late-3", "late-10"]);
+    ).toEqual(["late-3", "late-9"]);
   });
 
   it("uses global rules across periods and freezes both amounts on confirmation", () => {
@@ -492,7 +501,7 @@ it("只冲减已计入的 OP 课时，并将周历午夜算作日末", () => {
   const rows = halfMonthStatement(data, teacher, period).rows.filter(r => r.date === lesson.date);
   expect(rows.map(r => [r.key, r.teacher, r.office])).toEqual([
     ["op:2026-11-02:19:00", 180, 60], ["op:2026-11-02:23:30", 180, 60],
-    ["attendance:pay-test", -540, 0],
+    ["attendance:pay-test", -200, 0],
   ]);
 });
 
@@ -549,7 +558,7 @@ it("最后一天的 OP 保障时段未结束时保留应得金额，结束当刻
   expect(data.halfMonthPayroll?.[0].status).toBe("已确认");
 });
 
-it("缺单价时保留适用的倍数扣款并复用单价核定，免扣和零倍率课程无扣款", () => {
+it("缺单价时固定金额扣款仍可即时计算，免扣和零金额规则无扣款", () => {
   const { data, teacher, lesson } = setup();
   teacher.rate = 0;
   const cancel = {
@@ -585,28 +594,23 @@ it("缺单价时保留适用的倍数扣款并复用单价核定，免扣和零�
   const rows = () => halfMonthStatement(data, teacher, period).rows;
   expect(
     rows()
-      .filter((r) => r.category === "待核")
-      .map((r) => r.key),
-  ).toEqual(["teacher-rate"]);
-  expect(
-    rows()
       .filter((r) => r.category === "扣款")
-      .map((r) => [r.key, r.detail, r.pendingRates]),
+      .map((r) => [r.key, r.teacher, r.detail]),
   ).toEqual([
-    ["attendance:absent", "课时费待核 × 3", ["teacher"]],
-    ["attendance:late-cancel", "课时费待核 × 2", ["teacher"]],
+    ["attendance:absent", -200, "1 课时 × ₱200 / 课时"],
+    ["attendance:late-cancel", -100, "1 课时 × ₱100 / 课时"],
   ]);
   data.payRuleChanges = [
     {
       at: "2026-10-01T00:00:00+08:00",
-      values: { ...defaultPayRules, shortCancelMultiple: 0 },
+      values: { ...defaultPayRules, teacherCancel24hFine: 0 },
     },
   ];
   expect(rows().some((r) => r.key === "attendance:late-cancel")).toBe(false);
   teacher.rate = 180;
   expect(rows().find((r) => r.key === "attendance:absent")).toMatchObject({
-    teacher: -540,
-    detail: "课时费 ₱180 × 3",
+    teacher: -200,
+    detail: "1 课时 × ₱200 / 课时",
   });
 });
 
@@ -659,8 +663,8 @@ it("D01 & D04: OP 轻微迟到/早退保留底薪并分开按 10 分钟判定缺
       teacherAttendance: ["迟到", "早退"],
       studentAttendance: ["正常"],
       classInTeacherLateMinutes: 6,
-      classInTeacherEarlyMinutes: 6,
-      classInTeacherExceptionMinutes: 12,
+      classInTeacherEarlyMinutes: 4,
+      classInTeacherExceptionMinutes: 6,
     },
     {
       ...lesson,
@@ -683,8 +687,8 @@ it("D01 & D04: OP 轻微迟到/早退保留底薪并分开按 10 分钟判定缺
   expect(s1.rows.some((r) => r.key === "attendance:within-5s")).toBe(false);
   expect(s1.rows.find((r) => r.key === "attendance:minor-split")).toMatchObject({
     category: "扣款",
-    title: "迟到或早退",
-    teacher: -18,
+    title: "老师迟到",
+    teacher: -12,
   });
   data.lessons.push({
     ...lesson,
@@ -698,7 +702,7 @@ it("D01 & D04: OP 轻微迟到/早退保留底薪并分开按 10 分钟判定缺
     classInTeacherLateSeconds: 601,
   });
   const s2 = halfMonthStatement(data, teacher, "2026-11-2", Date.parse("2026-12-01T00:00:00+08:00"));
-  expect(s2.rows.some((r) => r.key === "attendance:over-10m-late" && r.title === "老师缺席" && r.teacher === -540)).toBe(true);
+  expect(s2.rows.some((r) => r.key === "attendance:over-10m-late" && r.title === "老师缺席" && r.teacher === -200)).toBe(true);
 });
 
 it("D05: 仅老师过错、教材/网络取消或 TM 核实差评影响全勤奖，学员取消与换课表不影响", () => {
@@ -812,5 +816,193 @@ it("D03: 双方均缺席优先按老师缺席处理，不发 NP 50% 学员缺席
   }];
   const statement = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
   expect(statement.rows.some((r) => r.key === "lesson:both-no-show")).toBe(false);
-  expect(statement.rows.find((r) => r.key === "attendance:both-no-show")).toMatchObject({ title: "老师缺席", teacher: -540 });
+  expect(statement.rows.find((r) => r.key === "attendance:both-no-show")).toMatchObject({ title: "老师学员缺席", teacher: -200 });
+});
+
+it("迟到与轻微早退每分钟扣款独立配置生效", () => {
+  const { data, teacher, lesson } = setup("NP");
+  applyHalfMonthCommand(
+    data,
+    {
+      type: "halfPay.rules",
+      values: { ...defaultPayRules, latePerMinute: 3, earlyLeavePerMinute: 4, earlyLeaveCap: 20 },
+    },
+    "2026-11-01T00:00:00+08:00",
+  );
+  data.lessons = [
+    {
+      ...lesson,
+      id: "sep-late",
+      date: "2026-11-02",
+      status: "已完成",
+      attendance: "老师迟到",
+      teacherAttendance: ["迟到"],
+      studentAttendance: ["正常"],
+      classInAttendanceReceived: true,
+      classInTeacherLateMinutes: 4,
+      outcome: { code: "completed_teacher_late", source: "system", minutes: 4 },
+    },
+    {
+      ...lesson,
+      id: "sep-early",
+      date: "2026-11-03",
+      status: "已完成",
+      attendance: "老师早退",
+      teacherAttendance: ["早退"],
+      studentAttendance: ["正常"],
+      classInAttendanceReceived: true,
+      classInTeacherEarlyMinutes: 3,
+      outcome: { code: "completed_teacher_early", source: "system", minutes: 3 },
+    },
+  ];
+  const statement = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
+  expect(statement.rows.find((r) => r.key === "attendance:sep-late")).toMatchObject({
+    title: "老师迟到",
+    teacher: -12,
+    teacherUnitPrice: 3,
+  });
+  expect(statement.rows.find((r) => r.key === "attendance:sep-early")).toMatchObject({
+    title: "老师早退",
+    teacher: -12,
+    teacherUnitPrice: 4,
+  });
+});
+
+describe("按老师独立设置 SO 单价与换 SO 继承规则", () => {
+  it("同一 SO 下不同老师可设置不同 SO 单价并独立核算与锁定", () => {
+    const { data, teacher: teacherA, lesson } = setup("NP");
+    const teacherB = data.teachers.find(
+      (t) => t.id !== teacherA.id && t.so === teacherA.so,
+    )!;
+    teacherB.payMode = "NP";
+    teacherB.rate = 200;
+    data.officePayRates = { [teacherA.so]: 60 };
+
+    // 仅调整 teacherA 的 SO 单价为 80，teacherB 保持继承 SO 默认价 60
+    applyHalfMonthCommand(
+      data,
+      { type: "halfPay.teacherRate", teacherId: teacherA.id, officeRate: 80 },
+      "2026-11-01T00:00:00+08:00",
+    );
+    // teacherB 独立设置为 0（合法）
+    applyHalfMonthCommand(
+      data,
+      { type: "halfPay.teacherRate", teacherId: teacherB.id, officeRate: 0 },
+      "2026-11-01T00:00:00+08:00",
+    );
+
+    const lessonA: Lesson = { ...lesson, id: "so-split-a", teacherId: teacherA.id, date: "2026-11-02" };
+    const lessonB: Lesson = { ...lesson, id: "so-split-b", teacherId: teacherB.id, date: "2026-11-02" };
+    data.lessons = [lessonA, lessonB];
+    rememberLessonPay(data, lessonA, "2026-11-02T20:00:00+08:00");
+    rememberLessonPay(data, lessonB, "2026-11-02T20:00:00+08:00");
+
+    expect(data.lessonPayBasis?.[lessonA.id]?.officeRate).toBe(80);
+    expect(data.lessonPayBasis?.[lessonB.id]?.officeRate).toBe(0);
+
+    const stA = halfMonthStatement(data, teacherA, period, Date.parse(afterPeriod));
+    const stB = halfMonthStatement(data, teacherB, period, Date.parse(afterPeriod));
+    expect(stA.officeRate).toBe(80);
+    expect(stA.rows.find((r) => r.key === "lesson:so-split-a")).toMatchObject({
+      teacher: 180,
+      office: 80,
+      officeUnitPrice: 80,
+    });
+    expect(stB.officeRate).toBe(0);
+    expect(stB.rows.find((r) => r.key === "lesson:so-split-b")).toMatchObject({
+      teacher: 200,
+      office: 0,
+      officeUnitPrice: 0,
+    });
+  });
+
+  it("按老师修改 SO 单价保留历史记录，不溯及修改生效前的日期", () => {
+    const { data, teacher, lesson } = setup("NP");
+    data.officePayRates = { [teacher.so]: 60 };
+    data.officeRateHistory = { [teacher.so]: [{ until: "2026-11-05", rate: 50 }] };
+
+    applyHalfMonthCommand(
+      data,
+      { type: "halfPay.teacherRate", teacherId: teacher.id, rate: 210, officeRate: 90 },
+      "2026-11-10T09:00:00+08:00",
+    );
+
+    expect(teacher.rate).toBe(210);
+    expect(teacher.officeRate).toBe(90);
+    expect(officeRateOn(data, teacher, "2026-11-03")).toBe(50);
+    expect(officeRateOn(data, teacher, "2026-11-07")).toBe(60);
+    expect(officeRateOn(data, teacher, "2026-11-10")).toBe(90);
+
+    data.lessons = [
+      { ...lesson, id: "hist-1", date: "2026-11-03" },
+      { ...lesson, id: "hist-2", date: "2026-11-07" },
+      { ...lesson, id: "hist-3", date: "2026-11-12" },
+    ];
+    const st = halfMonthStatement(data, teacher, period, Date.parse(afterPeriod));
+    expect(st.rows.find((r) => r.key === "lesson:hist-1")).toMatchObject({ teacher: 180, office: 50 });
+    expect(st.rows.find((r) => r.key === "lesson:hist-2")).toMatchObject({ teacher: 180, office: 60 });
+    expect(st.rows.find((r) => r.key === "lesson:hist-3")).toMatchObject({ teacher: 210, office: 90 });
+
+    expect(() =>
+      applyHalfMonthCommand(
+        data,
+        { type: "halfPay.teacherRate", teacherId: teacher.id },
+        "2026-11-10T10:00:00+08:00",
+      ),
+    ).toThrow("请至少填写一项课时单价");
+  });
+
+  it("老师更换 SO 时保留原来的 SO 单价，不切到新 SO 默认价", () => {
+    const { data, teacher } = setup("NP");
+    const otherSo = data.catalog.find((c) => c.type === "SO" && c.enabled && c.name !== teacher.so)!.name;
+    data.officePayRates = { [teacher.so]: 60, [otherSo]: 95 };
+    data.officeRateHistory = { [teacher.so]: [{ until: "2026-11-05", rate: 55 }] };
+    delete teacher.officeRate;
+    delete teacher.officeRateHistory;
+
+    // 1. 原先继承旧 SO 默认价（60）的老师换 SO，仍保留 60 及旧历史
+    const switched1 = transition(data, {
+      type: "teacher.save",
+      teacher: { ...teacher, so: otherSo },
+    }).data;
+    const saved1 = switched1.teachers.find((t) => t.id === teacher.id)!;
+    expect(saved1.so).toBe(otherSo);
+    expect(saved1.officeRate).toBe(60);
+    expect(effectiveTeacherOfficeRate(switched1, saved1)).toBe(60);
+    expect(officeRateOn(switched1, saved1, "2026-11-03")).toBe(55);
+
+    // 2. 已有自定义 SO 单价（75）的老师换回原 SO，仍保留 75
+    applyHalfMonthCommand(
+      switched1,
+      { type: "halfPay.teacherRate", teacherId: teacher.id, officeRate: 75 },
+      "2026-11-10T09:00:00+08:00",
+    );
+    const switched2 = transition(switched1, {
+      type: "teacher.save",
+      teacher: { ...saved1, so: teacher.so },
+    }).data;
+    const saved2 = switched2.teachers.find((t) => t.id === teacher.id)!;
+    expect(saved2.so).toBe(teacher.so);
+    expect(saved2.officeRate).toBe(75);
+    expect(effectiveTeacherOfficeRate(switched2, saved2)).toBe(75);
+  });
+
+  it("人工登记老师早退等于 5 分钟时按严重早退不计底薪，与自动考勤阈值一致", () => {
+    const { data, teacher, lesson } = setup("NP");
+    lesson.outcome = {
+      code: "completed_teacher_early",
+      source: "manual",
+      minutes: 5,
+      updatedAt: "2026-11-02T20:00:00+08:00",
+      updatedBy: "Admin",
+    };
+    const statement = halfMonthStatement(
+      data,
+      teacher,
+      period,
+      Date.parse(afterPeriod),
+    );
+    expect(statement.rows.some((row) => row.category === "底薪")).toBe(false);
+    expect(statement.rows.some((row) => row.category === "扣款")).toBe(false);
+  });
 });

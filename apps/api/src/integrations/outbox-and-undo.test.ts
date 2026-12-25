@@ -53,13 +53,14 @@ describe("API outbox 防误删 ClassIn 课节 & undo 自动补偿冲回", () => 
     };
     before.lessons = [lesson];
 
-    // 将历史已完课更正为 课后-CS操作失误-学员已通知（状态仍为已完成）以及更正为 课前-平台取消（状态变为已取消）
+    // 将历史已完课更正为课前-学员3h前取消（状态变为已取消）
     const afterCancel = transition(before, {
       type: "lesson.correct",
       id: lesson.id,
-      outcomeCode: "pre_platform_cancel",
+      outcomeCode: "pre_student_cancel_gt_3h",
+      outcomeCategory: "student_leave",
       deduct: false,
-      reason: "课后修正为平台取消",
+      reason: "课后修正为学员3h前取消",
     }).data;
 
     const { tx, jobs } = createMockTx();

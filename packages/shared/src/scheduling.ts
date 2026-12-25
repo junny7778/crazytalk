@@ -1,12 +1,15 @@
 import {
   addDays,
   DEMO_TODAY,
+  schedulingNow,
   scheduleIntentSchema,
   type DemoState,
   type ScheduleIntent,
 } from "./model";
 import { isAvailable, minutes } from "./domain";
 import { isScheduleDate } from "./availability";
+import { evaluateBookingTimeRule } from "./bookingRules";
+import { evaluateTeacherSlotLock } from "./teacherSlotLocks";
 
 type Slot = { date: string; time: string };
 const clock = (n: number) =>
@@ -91,6 +94,7 @@ export function getTeacherScheduleMatch(
   teacherId: string,
   studentId: string,
   intent: ScheduleIntent,
+  actorAccountId?: string,
 ) {
   const requiredCount = intent.weeks * intent.frequency;
   const plan: Slot[] = [];
@@ -138,18 +142,43 @@ export function getTeacherScheduleMatch(
   const weekCounts = Array.from({ length: intent.weeks }, (_, w) =>
     Math.min(intent.frequency, existing(data, studentId, intent, w).length),
   );
+  const matchNowMs = schedulingNow();
   const available = (s: Slot) => {
+    const ruleEval =
+      s.date < DEMO_TODAY
+        ? null
+        : evaluateBookingTimeRule(data, {
+            teacherId,
+            date: s.date,
+            time: s.time,
+            nowMs: matchNowMs,
+            canOverride: false,
+          });
+    const slotLockEval =
+      s.date < DEMO_TODAY
+        ? null
+        : evaluateTeacherSlotLock(data, {
+            teacherId,
+            date: s.date,
+            time: s.time,
+            duration: intent.duration,
+            actorAccountId,
+          });
     const errors =
       s.date < DEMO_TODAY
         ? ["上课日期已过期"]
-        : isAvailable(
-            data,
-            teacherId,
-            s.date,
-            s.time,
-            intent.duration,
-            studentId,
-          );
+        : [
+            ...(ruleEval?.blocked ? [ruleEval.blockReason] : []),
+            ...(slotLockEval?.blocked ? [slotLockEval.blockReason] : []),
+            ...isAvailable(
+              data,
+              teacherId,
+              s.date,
+              s.time,
+              intent.duration,
+              studentId,
+            ),
+          ];
     errors.forEach((e) => reasons.add(e));
     return (
       !errors.length &&

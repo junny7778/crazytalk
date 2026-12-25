@@ -105,7 +105,21 @@ describe("学生表单数字化业务", () => {
         },
       }),
     ).toThrow(/服务停用/);
-    const stopped = transition(before, {
+    // V3：停课前需先取消未开始课程
+    let prepared = before;
+    for (const l of before.lessons.filter(
+      (item) => item.studentId === student.id && item.status === "未开始",
+    )) {
+      prepared = transition(prepared, {
+        type: "lesson.cancel",
+        id: l.id,
+        responsibility: "学员",
+        kind: "停课",
+        outcomeCategory: "student_stop",
+        reason: "停课前取消",
+      }).data;
+    }
+    const stopped = transition(prepared, {
       type: "student.lifecycle",
       studentId: student.id,
       status: "停课",
@@ -179,6 +193,11 @@ describe("学生表单数字化业务", () => {
   it("续费记录业务日期金额，汇总是否续课", () => {
     const before = createSeed();
     const student = before.students[0];
+    before.lessons = before.lessons.map((l) =>
+      l.studentId === student.id && l.status === "未开始"
+        ? { ...l, status: "已取消" as const }
+        : l,
+    );
     const after = transition(before, {
       type: "credit.add",
       studentId: student.id,
@@ -218,6 +237,11 @@ describe("学生表单数字化业务", () => {
     const before = createSeed();
     const student = before.students[0];
     student.balance = 1.5;
+    before.lessons = before.lessons.map((l) =>
+      l.studentId === student.id && l.status === "未开始"
+        ? { ...l, status: "已取消" as const }
+        : l,
+    );
     const opened = before;
     const ended = transition(opened, {
       type: "student.lifecycle",
@@ -300,6 +324,11 @@ describe("学生表单数字化业务", () => {
   it("退款停用保留现有余额并记录只读停用进展，不生成退款停用待办", () => {
     const before = createSeed();
     const student = before.students[0];
+    before.lessons = before.lessons.map((l) =>
+      l.studentId === student.id && l.status === "未开始"
+        ? { ...l, status: "已取消" as const }
+        : l,
+    );
     const after = transition(before, {
       type: "student.lifecycle",
       studentId: student.id,

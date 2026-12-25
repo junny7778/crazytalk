@@ -10,21 +10,29 @@ import {
   requiresPostClassPhoto,
 } from "./lessonAttendance";
 import {
+  CS_BUSINESS_ADJUST_CATEGORIES,
+  LESSON_CANCEL_CATEGORY_META,
   LESSON_OUTCOME_META,
+  TEACHER_CANCEL_CATEGORIES,
   computeLeadMinutes,
-  deriveCancelOutcomeCode,
+  deriveAttendanceOutcomeCode,
+  deriveCancelOutcome,
   deriveStudentCancelOutcomeCode,
   deriveTeacherCancelOutcomeCode,
   isPreCancelOutcomeCode,
   isStudentCancelOutcomeCode,
   isTeacherCancelOutcomeCode,
+  mapCancelKindToCategory,
+  mapLegacyConclusionToOutcome,
   mapLegacyConclusionToOutcomeCode,
+  normalizeCancelCategoryForCode,
   resolveLessonOutcome,
+  type LessonCancelCategory,
   type LessonOutcomeCode,
 } from "./lessonOutcome";
 import { schedulingBookingIssue } from "./schedulingAccounts";
 import { matchingSurveyOptions, normalizeStudentLevel, studentSurveyPrefill } from "./studentSurvey";
-import { applyHalfMonthCommand, changeTeacherRate, rememberLessonPay, rulesForPeriod } from "./halfMonthPayroll";
+import { applyHalfMonthCommand, changeTeacherOfficeRate, changeTeacherRate, rememberLessonPay, rulesForPeriod } from "./halfMonthPayroll";
 import { beijingDateString, checkInWindowStatus, formatEndClock, resolveCheckInRecipients } from "./checkIn";
 import { autoSettleLessons } from "./autoLessonSettlement";
 import { syncStudentRiskTasks } from "./studentRisk";
@@ -38,7 +46,9 @@ import {
 import {
   STUDENT_FEEDBACK_MIN_WORDS,
   countFeedbackWords,
+  feedbackPeriodForDate,
   formatCutoffOption,
+  isFutureFeedbackPeriod,
 } from "./studentFeedback";
 import { initializeTeacherNumbers, newTeacherNumber } from "./teacherNumbers";
 import { materialMatchIssue, studentMaterials } from "./materials";
@@ -50,6 +60,11 @@ import {
   refreshOffboardRebooking,
   teacherOffboardImpactDetails,
 } from "./teacherOffboard";
+import {
+  resolveTeacherMessageTopic,
+  translateFeedbackVerdictToEn,
+  translateSystemReasonToEn,
+} from "./teacherMessageLocale";
 import { getStudentScheduleProgress } from "./scheduling";
 import { isUnstartedBooking, cancelForRebooking } from "./classInChanges";
 import { migrateStudentOwners, teacherTeamMatchIssue } from "./organization";
@@ -64,6 +79,7 @@ import {
   migratePackageBalances,
   refreshPackageBalances,
   getStudentCancelEntitlement,
+  refundMemberIds,
 } from "./packageBalances";
 import {accountAvatarSchema, studentSurveyAnswers} from "./model";
 import { getScheduleCredits, scheduleUnits } from "./scheduleCredits";
@@ -133,6 +149,25 @@ import {
   isValidVisitMonth,
   normalizeVisitTags,
 } from "./studentVisits";
+import {
+  bookingSlotStartMs,
+  canAccountOverrideBookingRules,
+  evaluateBookingTimeRulesForSlots,
+} from "./bookingRules";
+import {
+  applyLockSlots,
+  applyReleaseSlots,
+  applyRelockSlots,
+  applyUnlockAssignSlots,
+  buildSlotLockMetaFromEvaluation,
+  dedupeSlotCoords,
+  evaluateTeacherSlotLocksForSlots,
+  halfHourSlotsForLesson,
+  hasActiveLessonAtSlot,
+  isHalfHourClock,
+  pruneSlotLocksAfterAvailabilityChange,
+  validateSlotLockAssignee,
+} from "./teacherSlotLocks";
 const id = () => globalThis.crypto.randomUUID();
 const teacherIdentity = (name: string) =>
   name
@@ -148,6 +183,8 @@ function parseStudentLevelInput(value: string): "" | "L1" | "L2" | "L3" {
 }
 export const CLASSIN_CHANGE_LOCK_MINUTES = 20;
 export const CLASSIN_CHANGE_LOCK_MS = CLASSIN_CHANGE_LOCK_MINUTES * 60_000;
+export const LESSON_CANCEL_CUTOFF_MINUTES = 180;
+export const LESSON_CANCEL_CUTOFF_MS = LESSON_CANCEL_CUTOFF_MINUTES * 60_000;
 
 function lessonChangeStartMs(lesson: Pick<Lesson, "date" | "time">) {
   return Date.parse(`${lesson.date}T${lesson.time}:00+08:00`);
@@ -161,10 +198,56 @@ export function isLessonInClassInChangeLockWindow(
   return Number.isFinite(startMs) && startMs - nowMs <= CLASSIN_CHANGE_LOCK_MS;
 }
 
+export function isLessonWithin3hCutoff(
+  lesson: Pick<Lesson, "date" | "time">,
+  nowMs = schedulingNow(),
+) {
+  const startMs = lessonChangeStartMs(lesson);
+  return Number.isFinite(startMs) && startMs - nowMs < LESSON_CANCEL_CUTOFF_MS;
+}
+
 export function lessonChangeLockMessage(action: "cancel" | "reschedule") {
   return action === "cancel"
     ? `距离开课不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（或已开课），ClassIn 已锁定课节无法取消；请改用「异常登记」处理，如需补课请手动补课时`
     : `距离开课不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（或已开课），ClassIn 已锁定课节无法调课；请改用「异常登记」处理`;
+}
+
+export function findBlockingUnstartedLessons(
+  data: Pick<DemoState, "lessons">,
+  studentIds: Iterable<string>,
+  teacherId?: string,
+  nowMs = schedulingNow(),
+): Lesson[] {
+  const idSet = new Set(studentIds);
+  return data.lessons
+    .filter(
+      (l) =>
+        idSet.has(l.studentId) &&
+        (!teacherId || l.teacherId === teacherId) &&
+        isUnstartedBooking(l, nowMs),
+    )
+    .sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+}
+
+export function findChangeTeacherBlockingLessons(
+  data: Pick<DemoState, "lessons">,
+  studentId: string,
+  teacherId: string,
+  nowMs = schedulingNow(),
+): Lesson[] {
+  return findBlockingUnstartedLessons(data, [studentId], teacherId, nowMs);
+}
+
+export function findStudentLifecycleBlockingLessons(
+  data: DemoState,
+  studentId: string,
+  status: Student["status"],
+  nowMs = schedulingNow(),
+): Lesson[] {
+  if (!["停课", "结课", "退费"].includes(status)) return [];
+  const members =
+    status === "退费" ? [...refundMemberIds(data, studentId)] : [studentId];
+  return findBlockingUnstartedLessons(data, members, undefined, nowMs);
 }
 
 export function canChangeStudentLesson(
@@ -181,15 +264,153 @@ export function canChangeStudentLesson(
   );
 }
 
+export type BatchCancelSlotGroup = {
+  studentId: string;
+  teacherId: string;
+  weekday: number;
+  time: string;
+  count: number;
+  firstDate: string;
+  lastDate: string;
+  releasedUnits: number;
+  lessonIds: string[];
+};
+
+export type BatchCancelBlockedItem = {
+  lessonId: string;
+  lesson?: Lesson;
+  reason: string;
+};
+
+export type BatchCancelEvaluation = {
+  eligible: Lesson[];
+  blocked: BatchCancelBlockedItem[];
+  totalReleasedUnits: number;
+  slotGroups: BatchCancelSlotGroup[];
+  studentIds: string[];
+  teacherIds: string[];
+};
+
+export function evaluateBatchCancelLessons(
+  data: Pick<DemoState, "lessons" | "students">,
+  lessonIds: Iterable<string>,
+  nowMs = schedulingNow(),
+): BatchCancelEvaluation {
+  const uniqueIds = [...new Set(lessonIds)].filter(Boolean);
+  const lessonsById = new Map(data.lessons.map((item) => [item.id, item]));
+  const studentsById = new Map(data.students.map((item) => [item.id, item]));
+  const eligible: Lesson[] = [];
+  const blocked: BatchCancelBlockedItem[] = [];
+  for (const lessonId of uniqueIds) {
+    const item = lessonsById.get(lessonId);
+    if (!item) {
+      blocked.push({ lessonId, reason: "找不到该课程" });
+      continue;
+    }
+    if (item.status === "已取消") {
+      blocked.push({ lessonId, lesson: item, reason: "课程已取消" });
+      continue;
+    }
+    if (item.status !== "未开始") {
+      blocked.push({ lessonId, lesson: item, reason: "课程已开始或已结束，不可取消" });
+      continue;
+    }
+    const targetStudent = studentsById.get(item.studentId);
+    if (!targetStudent) {
+      blocked.push({ lessonId, lesson: item, reason: "找不到对应学员" });
+      continue;
+    }
+    if (["停课", "结课", "退费"].includes(targetStudent.status)) {
+      blocked.push({
+        lessonId,
+        lesson: item,
+        reason: `学员当前为${targetStudent.status}状态，不可取消`,
+      });
+      continue;
+    }
+    const startMs = lessonChangeStartMs(item);
+    if (Number.isFinite(startMs) && startMs <= nowMs) {
+      blocked.push({ lessonId, lesson: item, reason: "已到或已过上课时间，不可取消" });
+      continue;
+    }
+    if (isLessonInClassInChangeLockWindow(item, nowMs)) {
+      blocked.push({
+        lessonId,
+        lesson: item,
+        reason: `距开课不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（ClassIn 锁定期），不可取消`,
+      });
+      continue;
+    }
+    if (isLessonWithin3hCutoff(item, nowMs)) {
+      blocked.push({
+        lessonId,
+        lesson: item,
+        reason: "距开课不足 3 小时，不支持批量取消（如需特批免扣请单节处理）",
+      });
+      continue;
+    }
+    eligible.push(item);
+  }
+  eligible.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+  blocked.sort((a, b) =>
+    `${a.lesson?.date || ""} ${a.lesson?.time || ""}`.localeCompare(
+      `${b.lesson?.date || ""} ${b.lesson?.time || ""}`,
+    ),
+  );
+  const groupMap = new Map<string, BatchCancelSlotGroup>();
+  let totalReleasedUnits = 0;
+  for (const item of eligible) {
+    const units = item.plannedUnits ?? scheduleUnits(item.duration) ?? 1;
+    totalReleasedUnits += units;
+    const weekday = new Date(`${item.date}T12:00:00+08:00`).getUTCDay();
+    const key = `${item.studentId}|${item.teacherId}|${weekday}|${item.time}`;
+    const existing = groupMap.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.lastDate = item.date > existing.lastDate ? item.date : existing.lastDate;
+      existing.firstDate = item.date < existing.firstDate ? item.date : existing.firstDate;
+      existing.releasedUnits = Math.round((existing.releasedUnits + units) * 100) / 100;
+      existing.lessonIds.push(item.id);
+    } else {
+      groupMap.set(key, {
+        studentId: item.studentId,
+        teacherId: item.teacherId,
+        weekday,
+        time: item.time,
+        count: 1,
+        firstDate: item.date,
+        lastDate: item.date,
+        releasedUnits: Math.round(units * 100) / 100,
+        lessonIds: [item.id],
+      });
+    }
+  }
+  const slotGroups = [...groupMap.values()].sort(
+    (a, b) =>
+      a.studentId.localeCompare(b.studentId) ||
+      a.teacherId.localeCompare(b.teacherId) ||
+      ((a.weekday + 6) % 7) - ((b.weekday + 6) % 7) ||
+      a.time.localeCompare(b.time),
+  );
+  return {
+    eligible,
+    blocked,
+    totalReleasedUnits: Math.round(totalReleasedUnits * 100) / 100,
+    slotGroups,
+    studentIds: [...new Set(eligible.map((item) => item.studentId))],
+    teacherIds: [...new Set(eligible.map((item) => item.teacherId))],
+  };
+}
+
 export function cancellationCharge(lesson: Lesson, responsibility: string, kind: string, waived: boolean, at: string) {
   const leadMinutes = (Date.parse(lesson.date + "T" + lesson.time + ":00+08:00") - Date.parse(at)) / 60000;
   if (!Number.isFinite(leadMinutes)) throw new Error("取消时间无效");
-  if (responsibility === "学员" && kind === "学员请假")
+  if (responsibility === "学员" && (kind === "学员请假" || kind === "学员取消"))
     return leadMinutes < 180 && !waived ? lesson.plannedUnits ?? scheduleUnits(lesson.duration) : 0;
   if (
     responsibility === "老师" ||
     responsibility === "平台" ||
-    ["教材错误或重复", "老师缺席", "已核实网络故障", "换老师", "换时间", "停课"].includes(kind)
+    ["教材错误或重复", "老师缺席", "已核实网络故障", "换老师", "换时间", "停课", "退费", "结课", "老师离职", "老师课表调整", "老师请假/取消"].includes(kind)
   ) return 0;
   return undefined;
 }
@@ -274,9 +495,7 @@ export function lessonConflictLabel(data: DemoState, lesson: Lesson): string {
   if (reasons.some((r) => r.includes("可上课时间"))) return "超出老师可授时间";
   return reasons[0] || "时间冲突";
 }
-export function migrateDemoLessonConflicts(data: DemoState): boolean {
-  const batch = "demo-conflict-cleanup-v1";
-  if (data.importedBatches?.includes(batch)) return false;
+export function cleanupStaleLessonConflicts(data: DemoState): boolean {
   let changed = false;
   const carol = data.teachers.find((t) => t.id === "t1" && t.name === "T. Carol");
   if (
@@ -292,7 +511,13 @@ export function migrateDemoLessonConflicts(data: DemoState): boolean {
     changed = true;
   }
   for (const lesson of data.lessons) {
-    if (lesson.date >= DEMO_TODAY && lesson.status === "未开始" && lesson.conflict) {
+    if (!lesson.conflict) continue;
+    if (lesson.status === "已取消") {
+      lesson.conflict = false;
+      changed = true;
+      continue;
+    }
+    if (lesson.status === "未开始") {
       const stillConflicted =
         isAvailable(
           data,
@@ -311,6 +536,12 @@ export function migrateDemoLessonConflicts(data: DemoState): boolean {
       }
     }
   }
+  return changed;
+}
+export function migrateDemoLessonConflicts(data: DemoState): boolean {
+  const batch = "demo-conflict-cleanup-v1";
+  if (data.importedBatches?.includes(batch)) return false;
+  const changed = cleanupStaleLessonConflicts(data);
   (data.importedBatches ??= []).push(batch);
   return changed || true;
 }
@@ -428,6 +659,14 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       base.slotLocks = structuredClone(current.slotLocks ?? []);
       return base;
 
+    case "teacherSlotLock.lock":
+    case "teacherSlotLock.unlockAssign":
+    case "teacherSlotLock.relock":
+    case "teacherSlotLock.release":
+      base.teacherSlotLocks = structuredClone(current.teacherSlotLocks ?? []);
+      base.teacherSlotLockLogs = [...(current.teacherSlotLockLogs ?? [])];
+      return base;
+
     case "lesson.resolve":
     case "lesson.correct":
     case "lesson.incident":
@@ -475,6 +714,36 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       if (current.tasks?.some((t) => t.rebooking)) {
         base.tasks = structuredClone(current.tasks);
       }
+      return base;
+    }
+
+    case "lesson.cancelBatch": {
+      const idSet = new Set(command.ids);
+      const studentIdSet = new Set(
+        current.lessons
+          .filter((l) => idSet.has(l.id))
+          .map((l) => l.studentId),
+      );
+      base.lessons = cloneMatching(
+        current.lessons,
+        (l) => idSet.has(l.id) || studentIdSet.has(l.studentId),
+      );
+      base.students = studentIdSet.size
+        ? cloneMatching(current.students, (s) => studentIdSet.has(s.id))
+        : structuredClone(current.students);
+      base.orders = current.orders
+        ? studentIdSet.size
+          ? cloneMatching(current.orders, (o) =>
+              o.studentIds.some((sid) => studentIdSet.has(sid)),
+            )
+          : structuredClone(current.orders)
+        : undefined;
+      base.slotLocks = structuredClone(current.slotLocks ?? []);
+      base.credits = [...current.credits];
+      base.lessonPayBasis = current.lessonPayBasis
+        ? { ...current.lessonPayBasis }
+        : undefined;
+      base.tasks = structuredClone(current.tasks ?? []);
       return base;
     }
 
@@ -654,6 +923,8 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
     case "teacher.save":
       base.teachers = cloneMatching(current.teachers, (t) => t.id === command.teacher.id);
       base.accounts = cloneMatching(current.accounts, (a) => a.teacherId === command.teacher.id);
+      base.teacherSlotLocks = structuredClone(current.teacherSlotLocks ?? []);
+      base.teacherSlotLockLogs = [...(current.teacherSlotLockLogs ?? [])];
       return base;
 
     case "teacher.account.create":
@@ -862,6 +1133,7 @@ export function transition(
     body: string,
     targetPath?: string,
     relatedId?: string,
+    i18n?: { titleEn?: string; bodyEn?: string; topic?: TeacherMessage["topic"] },
   ) {
     if (relatedId && data.teacherMessages.some((m) => m.relatedId === relatedId)) {
       return;
@@ -869,12 +1141,24 @@ export function transition(
     if (data.teacherMessages === current.teacherMessages) {
       data.teacherMessages = [...data.teacherMessages];
     }
+    const topic =
+      i18n?.topic ??
+      resolveTeacherMessageTopic({
+        category,
+        title,
+        titleEn: i18n?.titleEn,
+        targetPath,
+        relatedId,
+      });
     data.teacherMessages.unshift({
       id: id(),
       teacherId,
       category,
+      topic,
       title,
+      ...(i18n?.titleEn ? { titleEn: i18n.titleEn } : {}),
       body,
+      ...(i18n?.bodyEn ? { bodyEn: i18n.bodyEn } : {}),
       createdAt: recordedAt,
       targetPath,
       relatedId,
@@ -903,7 +1187,7 @@ export function transition(
               relatedType: "referral" as const,
               relatedId: data.referrals[0]?.id || "",
             }
-          : command.type === "lesson.resolve"
+          : command.type === "lesson.resolve" || command.type === "lesson.cancelBatch"
             ? undefined
             : command.type.startsWith("lesson.") && "id" in command
               ? { relatedType: "lesson" as const, relatedId: command.id }
@@ -1296,27 +1580,38 @@ export function transition(
       waiverSummary,
     };
   }
-  function settleCancellation(l: Lesson, cancellation: NonNullable<Lesson["cancellation"]>, explicitCode?: LessonOutcomeCode, note?: string) {
+  function settleCancellation(
+    l: Lesson,
+    cancellation: NonNullable<Lesson["cancellation"]>,
+    explicitCode?: LessonOutcomeCode,
+    note?: string,
+    explicitCategory?: LessonCancelCategory,
+  ) {
     const { kind, responsibility, at, waived } = cancellation;
     const charge = cancellationCharge(l, responsibility, kind, waived, at);
     if (charge !== undefined && (charge > 0 || l.deducted)) deduct(l, charge > 0, charge || undefined);
     rememberLessonPay(data, l, recordedAt);
     const prevCompId = l.outcome?.compensatedCreditId;
     const prevCompUnits = l.outcome?.compensatedUnits;
-    const code =
-      explicitCode ??
-      deriveCancelOutcomeCode(l, {
-        responsibility:
-          responsibility === "老师" || responsibility === "学员"
-            ? responsibility
-            : "平台",
-        kind,
-        at,
-      });
+    const derived = deriveCancelOutcome(l, {
+      responsibility:
+        responsibility === "老师" || responsibility === "学员"
+          ? responsibility
+          : "平台",
+      kind,
+      category: explicitCategory,
+      at,
+    });
+    const code = explicitCode ?? derived.code;
+    const category = normalizeCancelCategoryForCode(
+      code,
+      explicitCategory ?? derived.category,
+    );
     l.cancellation = cancellation;
     l.status = "已取消";
     l.outcome = {
       code,
+      ...(category ? { category } : {}),
       source:
         isTeacherCancelOutcomeCode(code) || isStudentCancelOutcomeCode(code)
           ? "system"
@@ -1339,10 +1634,12 @@ export function transition(
     params: {
       responsibility: "学员" | "老师" | "平台";
       kind?: string;
+      outcomeCategory?: LessonCancelCategory;
       cancelledAt?: string;
       waived?: boolean;
       waiverMode?: "none" | "entitlement" | "leader_override";
       note?: string;
+      strictWithin3h?: boolean;
     },
   ) {
     const matchingLeave =
@@ -1350,57 +1647,115 @@ export function transition(
         ? findMatchingEffectiveLeaveForLesson(data.leaves, l)
         : undefined;
     const cancelAt =
-      params.cancelledAt || matchingLeave?.submittedAt || recordedAt;
+      params.cancelledAt ||
+      matchingLeave?.submittedAt ||
+      new Date(schedulingNow()).toISOString();
     const leadMinutes =
       (Date.parse(l.date + "T" + l.time + ":00+08:00") - Date.parse(cancelAt)) /
       60000;
     if (!Number.isFinite(leadMinutes)) throw new Error("取消时间无效");
-    const wantsWaiver =
-      params.waiverMode === "entitlement" ||
-      params.waiverMode === "leader_override" ||
-      (params.waiverMode === undefined && Boolean(params.waived));
+
+    const resolvedCategory =
+      params.outcomeCategory ??
+      mapCancelKindToCategory(params.kind, params.responsibility, leadMinutes);
+    const effectiveResponsibility: "学员" | "老师" | "平台" =
+      TEACHER_CANCEL_CATEGORIES.includes(resolvedCategory)
+        ? "老师"
+        : params.responsibility;
+    const isCsBusinessAdjust = CS_BUSINESS_ADJUST_CATEGORIES.includes(resolvedCategory);
+    const effectiveKind =
+      params.kind ||
+      LESSON_CANCEL_CATEGORY_META[resolvedCategory]?.legacyKind ||
+      (effectiveResponsibility === "老师" ? "老师请假" : "学员请假");
+
+    if (params.strictWithin3h && leadMinutes < LESSON_CANCEL_CUTOFF_MINUTES) {
+      if (effectiveResponsibility === "老师") {
+        throw new Error("距离开课不足 3 小时，老师侧不允许取消课程");
+      }
+      if (effectiveResponsibility === "平台") {
+        throw new Error("距离开课不足 3 小时，不允许取消课程");
+      }
+      if (isCsBusinessAdjust) {
+        throw new Error("距离开课不足 3 小时，不支持因换老师/换时间/停课/退费取消课程");
+      }
+      if (params.waiverMode === "none") {
+        throw new Error(
+          "距离开课不足 3 小时，学员取消仅支持使用新购免扣权益或教务组长/管理员特批免扣，不可扣课取消",
+        );
+      }
+      const entitlement = getStudentCancelEntitlement(data, l.studentId, l.id);
+      if (
+        params.waiverMode === undefined &&
+        !params.waived &&
+        entitlement.remaining <= 0
+      ) {
+        throw new Error(
+          "距离开课不足 3 小时且学员无可用免扣权益，不可取消（如需特批请联系教务组长或管理员）",
+        );
+      }
+    }
+
     const isWithin3hStudentLeave =
-      params.responsibility === "学员" &&
-      params.kind === "学员请假" &&
-      leadMinutes < 180;
+      effectiveResponsibility === "学员" &&
+      !isCsBusinessAdjust &&
+      (effectiveKind === "学员请假" || effectiveKind === "学员取消") &&
+      leadMinutes < LESSON_CANCEL_CUTOFF_MINUTES;
+
+    const effectiveWaiverMode =
+      params.strictWithin3h &&
+      isWithin3hStudentLeave &&
+      params.waiverMode === undefined &&
+      !params.waived
+        ? ("entitlement" as const)
+        : params.waiverMode;
+
+    const wantsWaiver =
+      effectiveWaiverMode === "entitlement" ||
+      effectiveWaiverMode === "leader_override" ||
+      (effectiveWaiverMode === undefined && Boolean(params.waived));
+
     let waived = false;
     let waiverType: "entitlement" | "leader_override" | undefined;
     let waivedBy: string | undefined;
     let waiverSummary = "";
     if (isWithin3hStudentLeave && wantsWaiver) {
-      const resolvedWaiver = resolveStudentWaiver(l, params);
+      const resolvedWaiver = resolveStudentWaiver(l, {
+        waived: params.waived,
+        waiverMode: effectiveWaiverMode,
+      });
       waived = resolvedWaiver.waived;
       waiverType = resolvedWaiver.waiverType;
       waivedBy = resolvedWaiver.waivedBy;
       waiverSummary = resolvedWaiver.waiverSummary;
     } else if (
       !isWithin3hStudentLeave &&
-      params.kind !== "学员请假" &&
+      effectiveKind !== "学员请假" &&
+      effectiveKind !== "学员取消" &&
       wantsWaiver
     ) {
       waived = Boolean(params.waived);
       if (waived) waivedBy = command.operator || "TM";
     } else if (
-      params.responsibility === "老师" &&
-      params.kind !== "学员请假" &&
+      effectiveResponsibility === "老师" &&
       matchingLeave?.waiveCancelPenalty
     ) {
       waived = true;
       waivedBy = matchingLeave.reviewedBy || matchingLeave.submittedBy || "TM";
     }
-    const charge = params.kind
+    const charge = params.kind || params.outcomeCategory
       ? settleCancellation(
           l,
           {
-            kind: params.kind,
+            kind: effectiveKind,
             at: cancelAt,
-            responsibility: params.responsibility,
+            responsibility: effectiveResponsibility,
             waived,
             ...(waiverType ? { waiverType } : {}),
             ...(waived && waivedBy ? { waivedBy } : {}),
           },
           undefined,
           params.note,
+          resolvedCategory,
         )
       : undefined;
     return {
@@ -1413,6 +1768,7 @@ export function transition(
     l: Lesson,
     opts: {
       code: LessonOutcomeCode;
+      category?: LessonCancelCategory;
       deduct?: boolean;
       units?: number;
       minutes?: number;
@@ -1441,11 +1797,37 @@ export function transition(
     if (code === "in_teacher_absent" && opts.deduct === true) {
       throw new Error("老师缺席不能扣课");
     }
+    const lateBelow10MinBySeconds =
+      l.classInTeacherLateSeconds !== undefined &&
+      l.classInTeacherLateSeconds < 600;
+    if (
+      code === "completed_teacher_late" &&
+      opts.minutes !== undefined &&
+      (opts.minutes > 10 || (opts.minutes >= 10 && !lateBelow10MinBySeconds))
+    ) {
+      throw new Error("老师迟到满 10 分钟应归类为「课中异常 - 老师缺席」");
+    }
+    if (
+      code === "completed_teacher_early" &&
+      ((opts.minutes !== undefined && opts.minutes > 5) ||
+        (l.classInTeacherEarlySeconds !== undefined &&
+          l.classInTeacherEarlySeconds >= 300))
+    ) {
+      throw new Error("老师早退满 5 分钟应归类为「课中异常 - 老师早退」");
+    }
+    if (
+      code === "in_teacher_early" &&
+      opts.minutes !== undefined &&
+      opts.minutes < 5
+    ) {
+      throw new Error("老师早退不足 5 分钟应归类为「完课 - 老师早退」");
+    }
 
     // Re-derive tier if explicit cancellation timestamp is provided for teacher/student pre-cancel
     if (
       (isTeacherCancelOutcomeCode(code) || isStudentCancelOutcomeCode(code)) &&
-      opts.cancelledAt
+      opts.cancelledAt &&
+      !(opts.category && CS_BUSINESS_ADJUST_CATEGORIES.includes(opts.category))
     ) {
       const lead = computeLeadMinutes(l, opts.cancelledAt);
       if (lead === null) throw new Error("取消时间无效");
@@ -1455,32 +1837,23 @@ export function transition(
     }
 
     const meta = LESSON_OUTCOME_META[code];
+    const resolvedCategory = normalizeCancelCategoryForCode(
+      code,
+      opts.category ?? l.outcome?.category,
+    );
     delete l.classInAttendanceIssue;
 
     // 1. Pre-class cancellation outcomes
     if (isPreCancelOutcomeCode(code)) {
+      const categoryMeta = resolvedCategory
+        ? LESSON_CANCEL_CATEGORY_META[resolvedCategory]
+        : undefined;
       const responsibility: "学员" | "老师" | "平台" =
-        isTeacherCancelOutcomeCode(code)
-          ? "老师"
-          : isStudentCancelOutcomeCode(code) ||
-              code === "pre_change_teacher" ||
-              code === "pre_change_time" ||
-              code === "pre_student_stop"
-            ? "学员"
-            : "平台";
-      const kind = isTeacherCancelOutcomeCode(code)
-        ? "老师请假"
-        : isStudentCancelOutcomeCode(code)
-          ? "学员请假"
-          : code === "pre_change_teacher"
-            ? "换老师"
-            : code === "pre_change_time"
-              ? "换时间"
-              : code === "pre_student_stop"
-                ? "停课"
-                : code === "pre_teacher_offboard"
-                  ? "老师离职"
-                  : "误操作";
+        categoryMeta?.responsibility ??
+        (isTeacherCancelOutcomeCode(code) ? "老师" : "学员");
+      const kind =
+        categoryMeta?.legacyKind ??
+        (isTeacherCancelOutcomeCode(code) ? "老师请假" : "学员请假");
       const matchingLeave =
         responsibility === "老师"
           ? findMatchingEffectiveLeaveForLesson(data.leaves, l)
@@ -1572,6 +1945,7 @@ export function transition(
       l.status = "已取消";
       l.outcome = {
         code,
+        ...(resolvedCategory ? { category: resolvedCategory } : {}),
         source: opts.source,
         cancelledAt: cancelAt,
         ...(waived ? { waived: true } : {}),
@@ -1587,7 +1961,7 @@ export function transition(
       if (!opts.preserveNote && trimmedReason) {
         l.note = `${trimmedReason}${waiverSummary}`;
       }
-      return { code, waiverSummary, compensatedUnits: 0 };
+      return { code, category: resolvedCategory, waiverSummary, compensatedUnits: 0 };
     }
 
     // 2. Finalized non-cancelled outcomes ("完课", "课中异常", "课后异常")
@@ -1598,18 +1972,41 @@ export function transition(
     let waiverSummary = "";
     let shouldDeduct = opts.deduct ?? meta.defaultDeduct;
 
-    if (code === "completed") {
-      l.attendance = "正常";
+    if (
+      code === "completed" ||
+      code === "completed_student_late" ||
+      code === "completed_student_early"
+    ) {
+      l.attendance =
+        code === "completed_student_late"
+          ? "学员迟到"
+          : code === "completed_student_early"
+            ? "学员早退"
+            : "正常";
       l.attendanceFinal = { 老师: true, 学员: true };
       l.teacherAttendance = ["正常"];
-      l.studentAttendance = ["正常"];
+      l.studentAttendance = [
+        code === "completed_student_late"
+          ? "迟到"
+          : code === "completed_student_early"
+            ? "早退"
+            : "正常",
+      ];
       delete l.incident;
       delete l.classInTeacherExceptionMinutes;
       delete l.classInTeacherLateMinutes;
       delete l.classInTeacherEarlyMinutes;
-    } else if (code === "in_teacher_late" || code === "in_teacher_early") {
-      const label = code === "in_teacher_late" ? "老师迟到" : "老师早退";
-      const tag = code === "in_teacher_late" ? "迟到" : "早退";
+    } else if (
+      code === "completed_teacher_late" ||
+      code === "completed_teacher_early" ||
+      code === "in_teacher_early"
+    ) {
+      if (code === "in_teacher_early") {
+        shouldDeduct = opts.deduct ?? false;
+      }
+      const isLate = code === "completed_teacher_late";
+      const label = isLate ? "老师迟到" : "老师早退";
+      const tag = isLate ? "迟到" : "早退";
       (l.attendanceFinal ??= {}).老师 = true;
       (l.attendanceFinal ??= {}).学员 = true;
       l.attendance = label;
@@ -1621,21 +2018,19 @@ export function transition(
         opts.minutes ??
         l.outcome?.minutes ??
         l.incident?.minutes ??
-        (code === "in_teacher_late"
-          ? l.classInTeacherLateMinutes
-          : l.classInTeacherEarlyMinutes) ??
+        (isLate ? l.classInTeacherLateMinutes : l.classInTeacherEarlyMinutes) ??
         l.classInTeacherExceptionMinutes;
       delete l.classInTeacherLateMinutes;
       delete l.classInTeacherEarlyMinutes;
       if (resolvedMinutes !== undefined) {
         l.classInTeacherExceptionMinutes = resolvedMinutes;
-        if (code === "in_teacher_late") l.classInTeacherLateMinutes = resolvedMinutes;
+        if (isLate) l.classInTeacherLateMinutes = resolvedMinutes;
         else l.classInTeacherEarlyMinutes = resolvedMinutes;
       } else {
         delete l.classInTeacherExceptionMinutes;
       }
       l.incident = {
-        reason: opts.incidentReason || label,
+        reason: opts.incidentReason || meta.uiLabel,
         minutes: resolvedMinutes,
         note: trimmedReason,
         at: recordedAt,
@@ -1660,13 +2055,16 @@ export function transition(
         at: recordedAt,
         operator,
       };
-    } else if (code === "in_student_absent") {
+    } else if (code === "in_student_absent" || code === "in_both_absent") {
+      const isBoth = code === "in_both_absent";
       (l.attendanceFinal ??= {}).老师 = true;
       (l.attendanceFinal ??= {}).学员 = true;
       l.autoSettlementPaused = true;
-      l.attendance = "学员缺席";
+      l.attendance = isBoth ? "老师缺席" : "学员缺席";
       l.studentAttendance = ["缺席"];
-      if (
+      if (isBoth) {
+        l.teacherAttendance = ["缺席"];
+      } else if (
         !l.teacherAttendance?.length ||
         l.teacherAttendance.some((t) => t === "缺席" || t === "迟到" || t === "早退")
       ) {
@@ -1691,18 +2089,21 @@ export function transition(
         waiverSummary = w.waiverSummary;
         shouldDeduct = false;
       } else if (opts.deduct === false && opts.waiverMode !== "none") {
-        // Explicit no-deduct without waiverMode: keep non-deducted without claiming entitlement unless requested
         shouldDeduct = false;
       }
       l.incident = {
-        reason: opts.incidentReason || "学员缺席",
+        reason: opts.incidentReason || (isBoth ? "老师学员缺席" : "学员缺席"),
         note: trimmedReason,
         at: recordedAt,
         operator,
       };
     } else {
-      // in_teacher_network | in_teacher_material | in_student_network | post_cs_error_*
-      if (code === "in_teacher_material" || code.startsWith("post_cs_error_")) {
+      // in_teacher_network | in_teacher_material | completed_student_network | post_error_*
+      if (
+        code === "in_teacher_network" ||
+        code === "in_teacher_material" ||
+        code.startsWith("post_error_")
+      ) {
         shouldDeduct = opts.deduct ?? false;
       }
       l.attendance = "正常";
@@ -1713,7 +2114,7 @@ export function transition(
       delete l.classInTeacherLateMinutes;
       delete l.classInTeacherEarlyMinutes;
       const derivedNetworkOutcome =
-        code === "in_teacher_network" || code === "in_student_network"
+        code === "in_teacher_network" || code === "completed_student_network"
           ? opts.networkOutcome ?? (shouldDeduct ? "正常完课" : "取消")
           : undefined;
       l.incident = {
@@ -1736,7 +2137,9 @@ export function transition(
       source: opts.source,
       ...(opts.minutes !== undefined
         ? { minutes: opts.minutes }
-        : code === "in_teacher_late" || code === "in_teacher_early"
+        : code === "completed_teacher_late" ||
+            code === "completed_teacher_early" ||
+            code === "in_teacher_early"
           ? l.classInTeacherExceptionMinutes !== undefined
             ? { minutes: l.classInTeacherExceptionMinutes }
             : {}
@@ -1762,6 +2165,7 @@ export function transition(
     }
     return {
       code,
+      category: undefined,
       waiverSummary,
       compensatedUnits: compResult.compensated ? compResult.units : 0,
     };
@@ -1779,10 +2183,19 @@ export function transition(
   function confirmAbsence(l: Lesson, person: "学员" | "老师") {
     (l.attendanceFinal ??= {})[person] = true;
     l.autoSettlementPaused = true;
-    l.attendance = person === "老师" || l.teacherAttendance?.includes("缺席") ? "老师缺席" : "学员缺席";
     if (person === "老师") {
-      rememberLessonPay(data, l, recordedAt);
       l.teacherAttendance = ["缺席"];
+      rememberLessonPay(data, l, recordedAt);
+      const studentAlsoAbsent =
+        l.studentAttendance?.includes("缺席") || l.attendance === "学员缺席";
+      l.attendance = "老师缺席";
+      if (studentAlsoAbsent) {
+        // 师生双缺席：需核实是否使用学员套餐免扣权益，且不发放老师缺席补偿课时
+        syncTeacherAbsenceCompensation(l, false);
+        if (l.status === "未开始" || l.status === "已完成") l.status = "待确认";
+        if (l.outcome?.code === "in_teacher_absent") delete l.outcome;
+        return;
+      }
       deduct(l, false);
       l.status = "已完成";
       const prevCompId = l.outcome?.compensatedCreditId;
@@ -1798,7 +2211,16 @@ export function transition(
       syncTeacherAbsenceCompensation(l, true);
     } else {
       l.studentAttendance = ["缺席"];
-      if (l.status === "未开始") l.status = "待确认";
+      const teacherAlsoAbsent =
+        l.teacherAttendance?.includes("缺席") || l.attendance === "老师缺席";
+      l.attendance = teacherAlsoAbsent ? "老师缺席" : "学员缺席";
+      if (teacherAlsoAbsent) {
+        syncTeacherAbsenceCompensation(l, false);
+        if (l.outcome?.code === "in_teacher_absent") delete l.outcome;
+        l.status = "待确认";
+      } else if (l.status === "未开始") {
+        l.status = "待确认";
+      }
     }
   }
   switch (command.type) {
@@ -2149,6 +2571,7 @@ export function transition(
             existing.name = existing.chineseName || existing.englishName || profile.name;
             for(const field of ["owner","teacherName","scheduleText","frequencyText","firstLessonDate","orderStatus","renewalStatus","phone","gender","age","ageText","level","personality","interests","foreignTeacherExperience","preferences","totalUnits"] as const)
               Object.assign(existing,{[field]:profile[field]});
+            if (profile.ageGroup) existing.ageGroup = profile.ageGroup;
             if(!data.reports.some(report=>report.studentId===existing.id))existing.material=profile.material;
             updated++;continue;
           }
@@ -2336,6 +2759,40 @@ export function transition(
     case "slot.lock": {
       student(command.studentId);
       if(!command.slots.length || !Number.isFinite(Date.parse(command.expiresAt)) || Date.parse(command.expiresAt)<=operationsNow())throw new Error("请设置有效的保留时间");
+      const canOverrideLock = canAccountOverrideBookingRules(
+        data,
+        command.operatorAccountId,
+      );
+      if (command.overrideBookingRules && !canOverrideLock) {
+        throw new Error("你没有突破约课时间限制的权限");
+      }
+      const lockRuleSummary = evaluateBookingTimeRulesForSlots(
+        data,
+        command.slots,
+        { nowMs: schedulingNow(), canOverride: canOverrideLock },
+      );
+      if (lockRuleSummary.blockedItems.length > 0) {
+        const firstBlocked = lockRuleSummary.blockedItems[0]!;
+        throw new Error(
+          `${firstBlocked.date} ${firstBlocked.time}：${firstBlocked.evaluation.blockReason}`,
+        );
+      }
+      if (lockRuleSummary.requiresOverride && !command.overrideBookingRules) {
+        const firstOverride = lockRuleSummary.overrideItems[0]!;
+        throw new Error(
+          `${firstOverride.date} ${firstOverride.time}：${firstOverride.evaluation.reasons[0]}，请确认特批后再保留档期`,
+        );
+      }
+      const slotLockCheck = evaluateTeacherSlotLocksForSlots(data, command.slots, {
+        duration: command.duration,
+        actorAccountId: command.operatorAccountId,
+      });
+      if (slotLockCheck.blockedItems.length > 0) {
+        const firstBlocked = slotLockCheck.blockedItems[0]!;
+        throw new Error(
+          `${firstBlocked.date} ${firstBlocked.time}：${firstBlocked.evaluation.blockReason}`,
+        );
+      }
       data.slotLocks=(data.slotLocks||[]).filter(lock=>Date.parse(lock.expiresAt)>operationsNow() && lock.studentId!==command.studentId);
       for(const slot of command.slots){
         const reasons=isAvailable(data,slot.teacherId,slot.date,slot.time,command.duration,command.studentId,undefined,false,command.manual);
@@ -2347,6 +2804,285 @@ export function transition(
         .slice(0, 16)
         .replace("T", " ");
       event("锁定档期",`保留 ${command.slots.length} 个时段至 ${expiresBeijing}`,command.studentId);
+      break;
+    }
+    case "teacherSlotLock.lock": {
+      const t = teacher(command.teacherId);
+      if (t.status === "已离职" || t.status === "待离职" || t.offboarding) {
+        throw new Error("该老师已发起离职或已离职，不可设置锁课");
+      }
+      const uniqueSlots = dedupeSlotCoords(command.slots);
+      if (!uniqueSlots.length) throw new Error("请至少选择一个需要锁定的课节");
+      const nowMs = schedulingNow();
+      for (const slot of uniqueSlots) {
+        if (!isScheduleDate(slot.date) || !isHalfHourClock(slot.time)) {
+          throw new Error(`课节时间格式无效：${slot.date} ${slot.time}`);
+        }
+        if (slot.date < DEMO_TODAY || bookingSlotStartMs(slot.date, slot.time) <= nowMs) {
+          throw new Error(`${slot.date} ${slot.time} 已过开课时间，不可锁课`);
+        }
+        if (!isRegularTime(t, slot.date, slot.time, 30)) {
+          throw new Error(`${slot.date} ${slot.time} 不在 ${t.name} 的开放上课时间内，无法锁课`);
+        }
+        if (hasActiveLessonAtSlot(data.lessons, t.id, slot.date, slot.time)) {
+          throw new Error(`${slot.date} ${slot.time} 已有排课，不可锁课`);
+        }
+      }
+      const applyFollowing = Boolean(command.applyFollowing);
+      const note = command.note?.trim() ?? "";
+      const minLockDate = uniqueSlots[0]!.date;
+      const bookedSlots = applyFollowing
+        ? data.lessons
+            .filter(
+              (l) =>
+                l.teacherId === t.id &&
+                l.status !== "已取消" &&
+                l.date >= minLockDate,
+            )
+            .flatMap((l) =>
+              halfHourSlotsForLesson(l.time, l.duration).map((blockTime) => ({
+                date: l.date,
+                time: blockTime,
+              })),
+            )
+        : undefined;
+      const result = applyLockSlots(data.teacherSlotLocks ?? [], {
+        teacherId: t.id,
+        slots: uniqueSlots,
+        applyFollowing,
+        note,
+        operator: command.operator || "管理员",
+        operatorAccountId: command.operatorAccountId,
+        at: recordedAt,
+        createId: id,
+        bookedSlots,
+      });
+      data.teacherSlotLocks = result.locks;
+      data.teacherSlotLockLogs = [
+        {
+          id: id(),
+          teacherId: t.id,
+          action: "lock",
+          applyFollowing,
+          slots: uniqueSlots,
+          note,
+          operator: command.operator || "管理员",
+          operatorAccountId: command.operatorAccountId,
+          at: recordedAt,
+        },
+        ...(data.teacherSlotLockLogs ?? []),
+      ];
+      const slotPreview = uniqueSlots
+        .slice(0, 3)
+        .map((s) => `${s.date} ${s.time}`)
+        .join("、");
+      const suffix = uniqueSlots.length > 3 ? ` 等 ${uniqueSlots.length} 节` : "";
+      event(
+        "锁课",
+        `锁定 ${t.name} ${slotPreview}${suffix}${applyFollowing ? "（含后续同一时段）" : ""}${note ? `；${note}` : ""}`,
+        "",
+        t.id,
+      );
+      const skipParts: string[] = [];
+      if (result.skippedBooked.length) {
+        skipParts.push(`已自动跳过 ${result.skippedBooked.length} 节已排课程`);
+      }
+      if (result.skippedAssigned.length) {
+        skipParts.push(`已保留 ${result.skippedAssigned.length} 处既有分配未覆盖`);
+      }
+      const skippedHint = skipParts.length ? `（${skipParts.join("，")}）` : "";
+      message = `已锁定 ${uniqueSlots.length} 节课程${applyFollowing ? "（含后续同一时段）" : ""}${skippedHint}`;
+      break;
+    }
+    case "teacherSlotLock.unlockAssign": {
+      const t = teacher(command.teacherId);
+      if (t.status === "已离职" || t.status === "待离职" || t.offboarding) {
+        throw new Error("该老师已发起离职或已离职，不可解锁分配课节");
+      }
+      const uniqueSlots = dedupeSlotCoords(command.slots);
+      if (!uniqueSlots.length) throw new Error("请至少选择一个课节");
+      const nowMs = schedulingNow();
+      for (const slot of uniqueSlots) {
+        if (!isScheduleDate(slot.date) || !isHalfHourClock(slot.time)) {
+          throw new Error(`课节时间格式无效：${slot.date} ${slot.time}`);
+        }
+        if (slot.date < DEMO_TODAY || bookingSlotStartMs(slot.date, slot.time) <= nowMs) {
+          throw new Error(`${slot.date} ${slot.time} 已过开课时间，不可解锁分配`);
+        }
+        if (!isRegularTime(t, slot.date, slot.time, 30)) {
+          throw new Error(`${slot.date} ${slot.time} 不在 ${t.name} 的开放上课时间内`);
+        }
+      }
+      const assigneeCheck = validateSlotLockAssignee(
+        data,
+        t,
+        command.assignedToAccountId,
+      );
+      if (!assigneeCheck.ok) throw new Error(assigneeCheck.error);
+      const mode = command.mode ?? "unlock";
+      const applyFollowing = Boolean(command.applyFollowing);
+      const note = command.note?.trim() ?? "";
+      const result = applyUnlockAssignSlots(data.teacherSlotLocks ?? [], {
+        teacherId: t.id,
+        slots: uniqueSlots,
+        applyFollowing,
+        mode,
+        assignedToAccountId: assigneeCheck.account.id,
+        assignedToName: assigneeCheck.account.name,
+        note,
+        operator: command.operator || "管理员",
+        operatorAccountId: command.operatorAccountId,
+        at: recordedAt,
+        createId: id,
+      });
+      data.teacherSlotLocks = result.locks;
+      data.teacherSlotLockLogs = [
+        {
+          id: id(),
+          teacherId: t.id,
+          action: mode === "reassign" ? "reassign" : "unlock_assign",
+          applyFollowing,
+          slots: uniqueSlots,
+          ...(result.sourceAccountId ? { fromAccountId: result.sourceAccountId } : {}),
+          ...(result.sourceAccountName ? { fromAccountName: result.sourceAccountName } : {}),
+          toAccountId: assigneeCheck.account.id,
+          toAccountName: assigneeCheck.account.name,
+          note,
+          operator: command.operator || "管理员",
+          operatorAccountId: command.operatorAccountId,
+          at: recordedAt,
+        },
+        ...(data.teacherSlotLockLogs ?? []),
+      ];
+      const slotPreview = uniqueSlots
+        .slice(0, 3)
+        .map((s) => `${s.date} ${s.time}`)
+        .join("、");
+      const suffix = uniqueSlots.length > 3 ? ` 等 ${uniqueSlots.length} 节` : "";
+      const eventType = mode === "reassign" ? "改派锁课" : "解锁分配";
+      event(
+        eventType,
+        `${mode === "reassign" ? "改派" : "解锁并分配"} ${t.name} ${slotPreview}${suffix}${applyFollowing ? "（含后续同一时段）" : ""} → ${assigneeCheck.account.name}${note ? `；${note}` : ""}`,
+        "",
+        t.id,
+      );
+      const skippedHint = result.skippedOtherAssigned.length
+        ? `（已跳过 ${result.skippedOtherAssigned.length} 处已分配给其他人员的课节）`
+        : "";
+      message =
+        mode === "reassign"
+          ? `已改派 ${uniqueSlots.length} 节课程给 ${assigneeCheck.account.name}${applyFollowing ? "（含后续同一时段）" : ""}`
+          : `已解锁 ${uniqueSlots.length} 节课程并分配给 ${assigneeCheck.account.name}${applyFollowing ? "（含后续同一时段）" : ""}${skippedHint}`;
+      break;
+    }
+    case "teacherSlotLock.relock": {
+      const t = teacher(command.teacherId);
+      const uniqueSlots = dedupeSlotCoords(command.slots);
+      if (!uniqueSlots.length) throw new Error("请至少选择一个已分配课节");
+      const nowMs = schedulingNow();
+      for (const slot of uniqueSlots) {
+        if (!isScheduleDate(slot.date) || !isHalfHourClock(slot.time)) {
+          throw new Error(`课节时间格式无效：${slot.date} ${slot.time}`);
+        }
+        if (slot.date < DEMO_TODAY || bookingSlotStartMs(slot.date, slot.time) <= nowMs) {
+          throw new Error(`${slot.date} ${slot.time} 已过开课时间，不可操作`);
+        }
+      }
+      const applyFollowing = Boolean(command.applyFollowing);
+      const note = command.note?.trim() ?? "";
+      const result = applyRelockSlots(data.teacherSlotLocks ?? [], {
+        teacherId: t.id,
+        slots: uniqueSlots,
+        applyFollowing,
+        note,
+        operator: command.operator || "管理员",
+        operatorAccountId: command.operatorAccountId,
+        at: recordedAt,
+        createId: id,
+      });
+      data.teacherSlotLocks = result.locks;
+      data.teacherSlotLockLogs = [
+        {
+          id: id(),
+          teacherId: t.id,
+          action: "relock",
+          applyFollowing,
+          slots: uniqueSlots,
+          ...(result.sourceAccountId ? { fromAccountId: result.sourceAccountId } : {}),
+          ...(result.sourceAccountName ? { fromAccountName: result.sourceAccountName } : {}),
+          note,
+          operator: command.operator || "管理员",
+          operatorAccountId: command.operatorAccountId,
+          at: recordedAt,
+        },
+        ...(data.teacherSlotLockLogs ?? []),
+      ];
+      const slotPreview = uniqueSlots
+        .slice(0, 3)
+        .map((s) => `${s.date} ${s.time}`)
+        .join("、");
+      const suffix = uniqueSlots.length > 3 ? ` 等 ${uniqueSlots.length} 节` : "";
+      event(
+        "收回锁课",
+        `取消分配并重新锁定 ${t.name} ${slotPreview}${suffix}${applyFollowing ? "（含后续同一时段）" : ""}${note ? `；${note}` : ""}`,
+        "",
+        t.id,
+      );
+      message = `已取消分配并重新锁定 ${uniqueSlots.length} 节课程${applyFollowing ? "（含后续同一时段）" : ""}`;
+      break;
+    }
+    case "teacherSlotLock.release": {
+      const t = teacher(command.teacherId);
+      const uniqueSlots = dedupeSlotCoords(command.slots);
+      if (!uniqueSlots.length) throw new Error("请至少选择一个已锁定课节");
+      const nowMs = schedulingNow();
+      for (const slot of uniqueSlots) {
+        if (!isScheduleDate(slot.date) || !isHalfHourClock(slot.time)) {
+          throw new Error(`课节时间格式无效：${slot.date} ${slot.time}`);
+        }
+        if (slot.date < DEMO_TODAY || bookingSlotStartMs(slot.date, slot.time) <= nowMs) {
+          throw new Error(`${slot.date} ${slot.time} 已过开课时间，不可操作`);
+        }
+      }
+      const applyFollowing = Boolean(command.applyFollowing);
+      const note = command.note?.trim() ?? "";
+      const result = applyReleaseSlots(data.teacherSlotLocks ?? [], {
+        teacherId: t.id,
+        slots: uniqueSlots,
+        applyFollowing,
+        note,
+        operator: command.operator || "管理员",
+        operatorAccountId: command.operatorAccountId,
+        at: recordedAt,
+        createId: id,
+      });
+      data.teacherSlotLocks = result.locks;
+      data.teacherSlotLockLogs = [
+        {
+          id: id(),
+          teacherId: t.id,
+          action: "release",
+          applyFollowing,
+          slots: uniqueSlots,
+          note,
+          operator: command.operator || "管理员",
+          operatorAccountId: command.operatorAccountId,
+          at: recordedAt,
+        },
+        ...(data.teacherSlotLockLogs ?? []),
+      ];
+      const slotPreview = uniqueSlots
+        .slice(0, 3)
+        .map((s) => `${s.date} ${s.time}`)
+        .join("、");
+      const suffix = uniqueSlots.length > 3 ? ` 等 ${uniqueSlots.length} 节` : "";
+      event(
+        "释放锁课",
+        `取消锁课并恢复公开可约 ${t.name} ${slotPreview}${suffix}${applyFollowing ? "（含后续同一时段）" : ""}${note ? `；${note}` : ""}`,
+        "",
+        t.id,
+      );
+      message = `已取消 ${uniqueSlots.length} 节锁课并恢复公开可约${applyFollowing ? "（含后续同一时段）" : ""}`;
       break;
     }
     case "order.join": {
@@ -2492,32 +3228,20 @@ export function transition(
         s.serviceStopResults = [];
       }
       if (["退费", "停课", "结课"].includes(command.status)) {
-        for (const l of data.lessons.filter(
-          (l) =>
-            l.studentId === s.id &&
-            l.date >= DEMO_TODAY &&
-            l.status === "未开始",
-        )) {
-          l.status = "已取消";
-          l.note = command.reason;
-          l.cancellation = {
-            kind: command.status,
-            responsibility: "学员",
-            at: recordedAt,
-            waived: false,
-          };
-          l.outcome = {
-            code: "pre_student_stop",
-            source: "system",
-            cancelledAt: recordedAt,
-            note: command.reason,
-            updatedAt: recordedAt,
-            updatedBy: command.operator || "教务",
-          };
-          if (command.simulateFailure) {
-            l.sync = "未同步";
-            l.syncReason = "课程还未在 ClassIn 取消，请重新更新。";
-          }
+        const blocking = findStudentLifecycleBlockingLessons(
+          data,
+          s.id,
+          command.status,
+          schedulingNow(),
+        );
+        if (blocking.length > 0) {
+          const preview = blocking
+            .slice(0, 3)
+            .map((l) => `${l.date} ${l.time}`)
+            .join("、");
+          throw new Error(
+            `${command.status === "退费" ? "当前学员（含共享账号关联学员）" : "当前学员"}仍有 ${blocking.length} 节未开始课程（如 ${preview}），请先取消相关课程后再办理${command.status}`,
+          );
         }
       }
       if (command.status === "退费") {
@@ -2529,10 +3253,8 @@ export function transition(
           },
           {
             step: "未来课程",
-            status: command.simulateFailure ? "待处理" : "本地模拟完成",
-            detail: command.simulateFailure
-              ? "本地取消已记录，外部平台处理待确认。"
-              : "本地未开始课程已取消，未调用外部平台。",
+            status: "本地模拟完成",
+            detail: "已确认无未开始课程。",
           },
           {
             step: "候课名单",
@@ -2808,6 +3530,13 @@ export function transition(
       if (command.stars !== undefined) {
         if (!Number.isInteger(command.stars) || command.stars < 1 || command.stars > 5)
           throw new Error("请评 1 至 5 星");
+        if (
+          command.classStatusStars !== undefined &&
+          (!Number.isInteger(command.classStatusStars) ||
+            command.classStatusStars < 1 ||
+            command.classStatusStars > 5)
+        )
+          throw new Error("上课状态请评 1 至 5 星");
         const screenshots = command.screenshots ?? [];
         const legacyEvidence = command.evidence?.trim() || "";
         if (
@@ -2836,11 +3565,14 @@ export function transition(
             : `${visitMonth}${normalizedTags.length ? `（${normalizedTags.join("、")}）` : ""}`;
         event(
           "回访",
-          `${summaryLabel} · ${command.stars} 星 · ${command.content}`,
+          `${summaryLabel} · 综合 ${command.stars} 星${command.classStatusStars !== undefined ? ` · 上课状态 ${command.classStatusStars} 星` : ""} · ${command.content}`,
           command.studentId,
         );
         data.events[0].visit = {
           stars: command.stars,
+          ...(command.classStatusStars !== undefined
+            ? { classStatusStars: command.classStatusStars }
+            : {}),
           stage,
           month: visitMonth,
           ...(normalizedTags.length ? { tags: normalizedTags } : {}),
@@ -3005,6 +3737,61 @@ export function transition(
         throw new Error("选择的时间有重复");
       if (new Set(command.slots.map(slot => slot.material ?? command.material)).size > 1)
         throw new Error("本次排课只能选择一本教材");
+      const scheduleNowMs = schedulingNow();
+      const canOverrideBooking = canAccountOverrideBookingRules(
+        data,
+        command.operatorAccountId,
+      );
+      if (command.overrideBookingRules && !canOverrideBooking) {
+        throw new Error("你没有突破约课时间限制的权限");
+      }
+      const bookingRuleSummary = evaluateBookingTimeRulesForSlots(
+        data,
+        command.slots.map((slot) => ({
+          teacherId: slot.teacherId ?? command.teacherId,
+          date: slot.date,
+          time: slot.time,
+        })),
+        { nowMs: scheduleNowMs, canOverride: canOverrideBooking },
+      );
+      if (bookingRuleSummary.blockedItems.length > 0) {
+        const firstBlocked = bookingRuleSummary.blockedItems[0]!;
+        throw new Error(
+          `${firstBlocked.date} ${firstBlocked.time}：${firstBlocked.evaluation.blockReason}`,
+        );
+      }
+      if (bookingRuleSummary.requiresOverride && !command.overrideBookingRules) {
+        const firstOverride = bookingRuleSummary.overrideItems[0]!;
+        throw new Error(
+          `${firstOverride.date} ${firstOverride.time}：${firstOverride.evaluation.reasons[0]}，请确认特批后再约课`,
+        );
+      }
+      if (
+        bookingRuleSummary.requiresNearTermAck &&
+        !command.nearTermAcknowledged
+      ) {
+        throw new Error(
+          "所选课程距开课不足 2 小时，时间很临近，请务必通知 TM 和老师确认后再约课",
+        );
+      }
+      const slotLockSummary = evaluateTeacherSlotLocksForSlots(
+        data,
+        command.slots.map((slot) => ({
+          teacherId: slot.teacherId ?? command.teacherId,
+          date: slot.date,
+          time: slot.time,
+        })),
+        {
+          duration: command.duration,
+          actorAccountId: command.operatorAccountId,
+        },
+      );
+      if (slotLockSummary.blockedItems.length > 0) {
+        const firstBlocked = slotLockSummary.blockedItems[0]!;
+        throw new Error(
+          `${firstBlocked.date} ${firstBlocked.time}：${firstBlocked.evaluation.blockReason}`,
+        );
+      }
       for (const [slotIndex,slot] of command.slots.entries()) {
         const t = teacher(slot.teacherId ?? command.teacherId);
         const teamIssue = teacherTeamMatchIssue(data, s, t);
@@ -3038,6 +3825,18 @@ export function transition(
         );
         if (reasons.length)
           throw new Error(`${slot.date} ${slot.time}：${reasons[0]}`);
+        const slotRuleEval = bookingRuleSummary.items[slotIndex]?.evaluation;
+        const slotLockEval = slotLockSummary.items[slotIndex]?.evaluation;
+        const slotLockMeta = slotLockEval
+          ? buildSlotLockMetaFromEvaluation(slotLockEval, command.operator)
+          : undefined;
+        const hasRuleNotice = Boolean(
+          slotRuleEval &&
+            (slotRuleEval.nearTerm ||
+              slotRuleEval.within30m ||
+              slotRuleEval.preFirstLesson ||
+              slotRuleEval.noLessonAfterCutoff),
+        );
         const made: Lesson = {
           id: id(),
           studentId: s.id,
@@ -3075,6 +3874,30 @@ export function transition(
           ...(t.needConfirm && confirmed
             ? { confirmation: confirmation(command.confirmationNote) }
             : {}),
+          ...(hasRuleNotice && slotRuleEval
+            ? {
+                bookingRuleMeta: {
+                  ...(slotRuleEval.nearTerm ? { nearTerm: true } : {}),
+                  ...(slotRuleEval.within30m
+                    ? { overrideWithin30m: true }
+                    : {}),
+                  ...(slotRuleEval.preFirstLesson
+                    ? {
+                        overridePreFirstLesson: true,
+                        firstLessonTime: slotRuleEval.firstLessonTime,
+                      }
+                    : {}),
+                  ...(slotRuleEval.noLessonAfterCutoff
+                    ? { overrideNoLessonAfterCutoff: true }
+                    : {}),
+                  leadMinutes: Math.max(1, Math.ceil(slotRuleEval.leadMinutes)),
+                  at: recordedAt,
+                  operator: command.operator || "教务",
+                  operatorAccountId: command.operatorAccountId,
+                },
+              }
+            : {}),
+          ...(slotLockMeta ? { slotLockMeta } : {}),
         };
         data.lessons.push(made);
         const replacement = data.tasks.filter(task => task.studentId === s.id)
@@ -3087,91 +3910,90 @@ export function transition(
         s.teacherId = command.slots[0].teacherId ?? command.teacherId;
         s.teacherName = teacher(s.teacherId).name;
       }
+      const bookingAuditNotes: string[] = [];
+      if (bookingRuleSummary.overrideItems.length > 0) {
+        bookingAuditNotes.push(
+          `管理员特批突破约课限制 ${bookingRuleSummary.overrideItems.length} 节`,
+        );
+      }
+      if (bookingRuleSummary.nearTermItems.length > 0) {
+        bookingAuditNotes.push(
+          `含 ${bookingRuleSummary.nearTermItems.length} 节临近开课确认`,
+        );
+      }
+      const assignedUsedCount = slotLockSummary.items.filter(
+        (item) => item.evaluation.isAssignedToSelf,
+      ).length;
+      if (assignedUsedCount > 0) {
+        bookingAuditNotes.push(`使用已解锁分配课节 ${assignedUsedCount} 节`);
+      }
       event(
         "排课",
-        `安排 ${command.slots.length} 节${command.kind}`,
+        `安排 ${command.slots.length} 节${command.kind}${bookingAuditNotes.length ? `（${bookingAuditNotes.join("；")}）` : ""}`,
         s.id,
         command.teacherId,
       );
       for (const tid of new Set(command.slots.map((slot) => slot.teacherId ?? command.teacherId))) {
-        const count = command.slots.filter((slot) => (slot.teacherId ?? command.teacherId) === tid).length;
-        const first = command.slots.find((slot) => (slot.teacherId ?? command.teacherId) === tid);
+        const teacherItems = bookingRuleSummary.items.filter(
+          (item) => item.teacherId === tid,
+        );
+        const count = teacherItems.length;
+        const first = teacherItems[0];
+        const hasUrgent = teacherItems.some(
+          (item) => item.evaluation.within30m || item.evaluation.nearTerm,
+        );
+        const hasPreFirst = teacherItems.some(
+          (item) => item.evaluation.preFirstLesson,
+        );
+        const hasNoLessonOverride = teacherItems.some(
+          (item) => item.evaluation.noLessonAfterCutoff,
+        );
+        const title = hasUrgent
+          ? "【临近加课】新课程安排"
+          : hasPreFirst
+            ? "【首节前加课】新课程安排"
+            : hasNoLessonOverride
+              ? "【无课日加课】新课程安排"
+              : "新课程安排";
+        const body = hasUrgent
+          ? `${s.name} · 已安排 ${count} 节临近新课${first ? `（首节 ${first.date} ${first.time}）` : ""}，请尽快确认上课准备`
+          : hasPreFirst
+            ? `${s.name} · 已安排 ${count} 节新课${first ? `（首节 ${first.date} ${first.time}，早于原当日首节课）` : ""}，请注意调整上线与打卡时间`
+            : hasNoLessonOverride
+              ? `${s.name} · 已安排 ${count} 节新课${first ? `（首节 ${first.date} ${first.time}，当日原无已约课）` : ""}，请注意查收并按时上线打卡`
+              : `${s.name} · 已安排 ${count} 节新课${first ? `（首节 ${first.date} ${first.time}）` : ""}`;
+        const titleEn = hasUrgent
+          ? "[Urgent] New Lesson Scheduled"
+          : hasPreFirst
+            ? "[Earlier Start] New Lesson Scheduled"
+            : hasNoLessonOverride
+              ? "[New Booking] New Lesson Scheduled"
+              : "New Lesson Scheduled";
+        const bodyEn = hasUrgent
+          ? `${s.name} · ${count} urgent new ${count === 1 ? "lesson" : "lessons"} scheduled${first ? ` (first: ${first.date} ${first.time})` : ""}. Please prepare as soon as possible.`
+          : hasPreFirst
+            ? `${s.name} · ${count} new ${count === 1 ? "lesson" : "lessons"} scheduled${first ? ` (first: ${first.date} ${first.time}, earlier than your previous first lesson)` : ""}. Please adjust your clock-in time accordingly.`
+            : hasNoLessonOverride
+              ? `${s.name} · ${count} new ${count === 1 ? "lesson" : "lessons"} scheduled${first ? ` (first: ${first.date} ${first.time}; you previously had no lessons scheduled for that day)` : ""}. Please check your schedule and clock in on time.`
+              : `${s.name} · ${count} new ${count === 1 ? "lesson" : "lessons"} scheduled${first ? ` (first: ${first.date} ${first.time})` : ""}.`;
         pushTeacherMessage(
           tid,
           "academic",
-          "新课程安排 / New Lesson Scheduled",
-          `${s.name} · 已安排 ${count} 节新课${first ? `（首节 ${first.date} ${first.time}）` : ""}`,
+          title,
+          body,
           "/schedule",
+          undefined,
+          {
+            titleEn,
+            bodyEn,
+          },
         );
       }
       message = `已为 ${s.name} 安排 ${command.slots.length} 节课`;
       break;
     }
     case "lesson.reschedule": {
-      const l = lesson(command.id);
-      const accountIssue = schedulingBookingIssue(data, l.studentId, [command.teacherId]);
-      if (accountIssue) throw new Error(accountIssue);
-      if (l.status !== "未开始") throw new Error("只能调整尚未开始的课程");
-      const nowMs = schedulingNow();
-      if (isLessonInClassInChangeLockWindow(l, nowMs)) {
-        throw new Error(lessonChangeLockMessage("reschedule"));
-      }
-      if (command.teacherId !== l.teacherId) throw new Error("换老师需先取消原预约，再重新排课");
-      const t = teacher(command.teacherId);
-      const s = student(l.studentId);
-      const materialIssue = materialMatchIssue(data, s, t, l.material);
-      if (materialIssue) throw new Error(materialIssue);
-      if (["停课", "结课", "退费"].includes(s.status))
-        throw new Error("请先为学员办理复课，再安排课程");
-      const outside = !isRegularTime(t, command.date, command.time, l.duration);
-      requireOutsideTimeConfirmation(outside);
-      const reasons = isAvailable(
-        data,
-        command.teacherId,
-        command.date,
-        command.time,
-        l.duration,
-        l.studentId,
-        l.id,
-        false,
-      );
-      if (reasons.length) throw new Error(reasons[0]);
-      if (command.date < DEMO_TODAY) throw new Error("请选择今天或之后的时间");
-      if (isLessonInClassInChangeLockWindow({ date: command.date, time: command.time }, nowMs)) {
-        throw new Error(`新上课时间距离当前不足 ${CLASSIN_CHANGE_LOCK_MINUTES} 分钟（或已过时），请选择更晚的时间`);
-      }
-      const prevDate = l.date;
-      const prevTime = l.time;
-      const before = `${prevDate} ${prevTime}`;
-      if (l.kind === "固定课" && !l.fixedOrigin)
-        l.fixedOrigin = { date: prevDate, time: prevTime };
-      if (command.responsibility === "老师")
-        l.teacherRescheduleDates = [...new Set([...(l.teacherRescheduleDates ?? []), prevDate])];
-      l.date = command.date;
-      l.time = command.time;
-      l.teacherId = command.teacherId;
-      if (command.confirmedTeacher && t.needConfirm)
-        l.confirmation = confirmation(command.confirmationNote);
-      else delete l.confirmation;
-      l.conflict = false;
-      if (l.leaveFlag && (command.date !== prevDate || command.time !== prevTime)) {
-        l.leaveFlag = false;
-      }
-      l.sync = "已同步";
-      l.note = `${before} 调至 ${command.date} ${command.time}，${command.reason}`;
-      event("调课", l.note, l.studentId, l.teacherId, {
-        relatedType: "lesson",
-        relatedId: l.id,
-      });
-      pushTeacherMessage(
-        l.teacherId,
-        "academic",
-        "课程时间调整 / Lesson Rescheduled",
-        `${s.name} · ${l.note}`,
-        `/lessons/${l.id}`,
-      );
-      message = "调课完成，学员和老师课表已更新";
-      break;
+      throw new Error("系统已取消单节调课功能，请先取消原课程，再重新排课");
     }
     case "lesson.incident": {
       const l = lesson(command.id);
@@ -3182,14 +4004,17 @@ export function transition(
         (!Number.isInteger(command.minutes) || command.minutes < 0)
       )
         throw new Error("请填写非负整数分钟");
-      const targetCode =
-        command.outcomeCode ?? mapLegacyConclusionToOutcomeCode(command.reason, l);
+      const mappedIncident = command.outcomeCode
+        ? { code: command.outcomeCode, category: command.outcomeCategory }
+        : mapLegacyConclusionToOutcome(command.reason, l, undefined, command.minutes);
+      const targetCode = mappedIncident?.code;
       if ((command.reason === "老师缺席" || targetCode === "in_teacher_absent") && command.deduct === true)
         throw new Error("老师缺席不能扣课");
       if (command.deduct !== undefined || command.outcomeCode !== undefined) {
         const hadNote = Boolean(l.note);
         const applied = applyStructuredLessonOutcome(l, {
           code: targetCode ?? "completed",
+          category: command.outcomeCategory ?? mappedIncident?.category,
           deduct: command.deduct,
           units: command.units,
           minutes: command.minutes,
@@ -3265,7 +4090,10 @@ export function transition(
       if (bothAttendedInClassIn(l)) l.classInAttendanceIssue = cancellationAttendanceConflict;
       const { charge, waiverType, waiverSummary } = resolveCancellationSettlement(
         l,
-        command,
+        {
+          ...command,
+          strictWithin3h: !isClassInInboundCancel,
+        },
       );
       l.status = "已取消";
       l.note = `${command.responsibility}原因：${command.reason}${waiverSummary}`;
@@ -3282,12 +4110,18 @@ export function transition(
         relatedId: l.id,
       });
       const cancelledStudent = student(l.studentId);
+      const cancelReasonEn = translateSystemReasonToEn(command.reason);
       pushTeacherMessage(
         l.teacherId,
         "academic",
-        "课程已取消 / Lesson Cancelled",
+        "课程已取消",
         `${cancelledStudent.name} · ${l.date} ${l.time} 课程已取消（${command.reason}）`,
         `/lessons/${l.id}`,
+        undefined,
+        {
+          titleEn: "Lesson Cancelled",
+          bodyEn: `${cancelledStudent.name} · Lesson on ${l.date} ${l.time} was cancelled${cancelReasonEn ? ` (${cancelReasonEn})` : ""}.`,
+        },
       );
       message =
         charge === undefined
@@ -3299,6 +4133,103 @@ export function transition(
                 ? "课程已取消，已由教务组长特批免扣课时"
                 : "课程已取消，本节不扣课时"
             : `课程已取消，本节扣 ${charge} 课时`;
+      break;
+    }
+    case "lesson.cancelBatch": {
+      if (!command.reason.trim()) throw new Error("请填写取消原因");
+      const batchNow = schedulingNow();
+      const evaluation = evaluateBatchCancelLessons(data, command.ids, batchNow);
+      if (!evaluation.eligible.length) {
+        throw new Error(evaluation.blocked[0]?.reason || "没有可取消的课程");
+      }
+      const weekdayLabels = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+      const weekdayLabelsEn = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      const cancelReasonEn = translateSystemReasonToEn(command.reason);
+      const byPair = new Map<
+        string,
+        {
+          studentId: string;
+          teacherId: string;
+          lessons: Lesson[];
+          slotLabels: Set<string>;
+          slotLabelsEn: Set<string>;
+        }
+      >();
+      for (const target of evaluation.eligible) {
+        const l = lesson(target.id);
+        if (bothAttendedInClassIn(l)) l.classInAttendanceIssue = cancellationAttendanceConflict;
+        const { charge, waiverSummary } = resolveCancellationSettlement(l, {
+          responsibility: command.responsibility,
+          kind: command.kind,
+          outcomeCategory: command.outcomeCategory,
+          strictWithin3h: true,
+        });
+        l.status = "已取消";
+        l.note = `${command.responsibility}原因：${command.reason}${waiverSummary}`;
+        if (charge === undefined) {
+          addTask({
+            studentId: l.studentId,
+            title: "核实取消课程课时",
+            sourceType: "lesson",
+            sourceId: l.id,
+            lessonIds: [l.id],
+            note: `${l.date} ${l.time}：${l.note}。请核实是否扣课，当前余额未改变。`,
+          });
+        }
+        const pairKey = `${l.studentId}|${l.teacherId}`;
+        const weekday = new Date(`${l.date}T12:00:00+08:00`).getUTCDay();
+        const entry = byPair.get(pairKey) ?? {
+          studentId: l.studentId,
+          teacherId: l.teacherId,
+          lessons: [],
+          slotLabels: new Set<string>(),
+          slotLabelsEn: new Set<string>(),
+        };
+        entry.lessons.push(l);
+        entry.slotLabels.add(`${weekdayLabels[weekday]} ${l.time}`);
+        entry.slotLabelsEn.add(`${weekdayLabelsEn[weekday]} ${l.time}`);
+        byPair.set(pairKey, entry);
+      }
+      for (const pair of byPair.values()) {
+        const sorted = [...pair.lessons].sort((a, b) =>
+          `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`),
+        );
+        const first = sorted[0];
+        const last = sorted[sorted.length - 1];
+        const slotsText = [...pair.slotLabels].join("、");
+        const slotsTextEn = [...pair.slotLabelsEn].join(", ");
+        const dateRange =
+          first.date === last.date ? first.date : `${first.date} 至 ${last.date}`;
+        const dateRangeEn =
+          first.date === last.date ? first.date : `${first.date} to ${last.date}`;
+        const cancelledStudent = student(pair.studentId);
+        event(
+          "取消课程",
+          `批量取消 ${sorted.length} 节课程（${slotsText}，${dateRange}；${command.responsibility}原因：${command.reason}）`,
+          pair.studentId,
+          pair.teacherId,
+          {
+            relatedType: "lesson",
+            relatedId: first.id,
+          },
+        );
+        pushTeacherMessage(
+          pair.teacherId,
+          "academic",
+          "批量取消课程通知",
+          `${cancelledStudent.name} · 已批量取消 ${sorted.length} 节课程（${slotsText}，${dateRange}；${command.reason}）`,
+          `/lessons/${first.id}`,
+          undefined,
+          {
+            titleEn: "Batch Lessons Cancelled",
+            bodyEn: `${cancelledStudent.name} · ${sorted.length} lesson(s) cancelled (${slotsTextEn}, ${dateRangeEn})${cancelReasonEn ? ` (${cancelReasonEn})` : ""}.`,
+          },
+        );
+      }
+      const skippedText = evaluation.blocked.length
+        ? `（已自动跳过 ${evaluation.blocked.length} 节不可取消课程）`
+        : "";
+      message = `已批量取消 ${evaluation.eligible.length} 节课程${skippedText}，已释放 ${evaluation.totalReleasedUnits} 课时占用`;
       break;
     }
     case "lesson.verifyCancel": {
@@ -3317,7 +4248,10 @@ export function transition(
       }
       const { charge, waiverType, waiverSummary } = resolveCancellationSettlement(
         l,
-        command,
+        {
+          ...command,
+          strictWithin3h: false,
+        },
       );
       if (charge === undefined) {
         throw new Error("请选择有效的取消类型");
@@ -3360,22 +4294,47 @@ export function transition(
       if (["停课", "结课", "退费"].includes(s.status)) throw new Error("请先办理复课，再更换老师");
       const original = teacher(command.originalTeacherId);
       if (s.classInChange) throw new Error("请先完成账号更换");
-      if (s.teacherId !== original.id && !data.lessons.some(l => l.studentId === s.id && l.teacherId === original.id && isUnstartedBooking(l)) && !data.slotLocks?.some(l => l.studentId === s.id && l.teacherId === original.id)) {
-        message = "该老师已没有需要取消的排课关系";
+      const nowMs = schedulingNow();
+      const blocking = findChangeTeacherBlockingLessons(data, s.id, original.id, nowMs);
+      if (blocking.length > 0) {
+        const preview = blocking
+          .slice(0, 3)
+          .map((l) => `${l.date} ${l.time}`)
+          .join("、");
+        throw new Error(
+          `该学员在原老师 ${original.name} 名下仍有 ${blocking.length} 节未开始课程（如 ${preview}），请先取消相关课程后再办理换老师`,
+        );
+      }
+      const hadLock = Boolean(
+        data.slotLocks?.some(
+          (l) => l.studentId === s.id && l.teacherId === original.id,
+        ),
+      );
+      if (s.teacherId !== original.id && !hadLock) {
+        message = "该老师已没有需要解除的排课关系";
         break;
       }
-      const canceled = cancelForRebooking(data, s.id, `换老师，取消原预约：${command.reason}`, original.id);
+      data.slotLocks = data.slotLocks?.filter(
+        (lock) => lock.studentId !== s.id || lock.teacherId !== original.id,
+      );
       if (s.teacherId === original.id) { s.teacherId = ""; s.teacherName = ""; }
+      s.scheduleRevision = (s.scheduleRevision ?? 0) + 1;
       s.teacherChanges.push({id:id(),date:DEMO_TODAY,fromTeacher:original.name,toTeacher:"待重新排课",reason:command.reason});
-      event("换老师", `结束与 ${original.name} 的排课关系，取消 ${canceled.length} 节未开始课程；${command.reason}`,s.id,original.id);
+      event("换老师", `结束与 ${original.name} 的排课关系；${command.reason}`,s.id,original.id);
+      const changeReasonEn = translateSystemReasonToEn(command.reason);
       pushTeacherMessage(
         original.id,
         "academic",
-        "排课关系变更 / Student Reassigned",
-        `${s.name} 已更换老师，取消 ${canceled.length} 节未开始课程（${command.reason}）`,
+        "排课关系变更",
+        `${s.name} 已更换老师（${command.reason}）`,
         "/schedule",
+        undefined,
+        {
+          titleEn: "Student Reassigned",
+          bodyEn: `${s.name} was reassigned to another teacher${changeReasonEn ? ` (${changeReasonEn})` : ""}.`,
+        },
       );
-      message = `已取消原老师 ${canceled.length} 节预约，取消确认后可重新选择老师和时间`;
+      message = "已解除原老师排课关系，可重新选择老师和时间";
       break;
     }
     case "lesson.resolve": {
@@ -3406,16 +4365,22 @@ export function transition(
           if (party && !command.cancelledAt && !command.outcomeCode) {
             throw new Error("请填写实际取消时间");
           }
+          const mappedConclusion = command.conclusion
+            ? mapLegacyConclusionToOutcome(
+                command.conclusion,
+                l,
+                command.cancelledAt,
+                command.minutes,
+              )
+            : undefined;
           const targetCode =
             command.outcomeCode ??
             (command.networkOutcome === "正常完课"
               ? "completed"
-              : mapLegacyConclusionToOutcomeCode(
-                  command.conclusion!,
-                  l,
-                  command.cancelledAt,
-                )) ??
+              : mappedConclusion?.code) ??
             "completed";
+          const targetCategory =
+            command.outcomeCategory ?? mappedConclusion?.category;
           if (targetCode === "in_teacher_absent" && command.decision !== "不扣") {
             throw new Error("老师缺席不能扣课");
           }
@@ -3424,13 +4389,16 @@ export function transition(
               ? command.decision !== "不扣"
               : false
             : targetCode === "in_teacher_absent" ||
+                targetCode === "in_teacher_early" ||
+                targetCode === "in_teacher_network" ||
                 targetCode === "in_teacher_material" ||
-                targetCode.startsWith("post_cs_error_")
+                targetCode.startsWith("post_error_")
               ? false
               : command.decision !== "不扣";
 
           const applied = applyStructuredLessonOutcome(l, {
             code: targetCode,
+            category: targetCategory,
             deduct: shouldDeduct,
             units: command.units,
             minutes: command.minutes,
@@ -3441,7 +4409,8 @@ export function transition(
             incidentReason:
               command.conclusion || LESSON_OUTCOME_META[targetCode].subLabel,
             networkOutcome: command.networkOutcome,
-            source: "manual",
+            source: command.operator === "系统自动扣课" ? "system" : "manual",
+            preserveNote: command.operator === "系统自动扣课",
           });
           if (isPreCancelOutcomeCode(applied.code)) {
             event(
@@ -3471,28 +4440,21 @@ export function transition(
         }
 
         // Credit-only confirmation or auto-settlement from ClassIn final attendance
+        const derivedFromAttendance = deriveAttendanceOutcomeCode(l);
         const inferredCode: LessonOutcomeCode =
-          command.decision === "缺席" ||
-          l.studentAttendance?.includes("缺席") ||
-          l.attendance === "学员缺席"
+          command.decision === "缺席" &&
+          derivedFromAttendance !== "in_both_absent" &&
+          derivedFromAttendance !== "in_teacher_absent"
             ? "in_student_absent"
-            : l.teacherAttendance?.includes("缺席") ||
-                l.attendance === "老师缺席"
-              ? "in_teacher_absent"
-              : l.teacherAttendance?.includes("迟到") ||
-                  l.attendance === "老师迟到"
-                ? "in_teacher_late"
-                : l.teacherAttendance?.includes("早退") ||
-                    l.attendance === "老师早退"
-                  ? "in_teacher_early"
-                  : "completed";
+            : derivedFromAttendance;
         let shouldDeduct = command.decision !== "不扣";
         let waived = false;
         let waiverType: "entitlement" | "leader_override" | undefined;
         let waivedBy: string | undefined;
         let waiverSummary = "";
         if (
-          inferredCode === "in_student_absent" &&
+          (inferredCode === "in_student_absent" ||
+            inferredCode === "in_both_absent") &&
           (command.waiverMode === "entitlement" ||
             command.waiverMode === "leader_override" ||
             command.waived === true)
@@ -3507,23 +4469,34 @@ export function transition(
           waiverSummary = w.waiverSummary;
           shouldDeduct = false;
         }
-        if (inferredCode === "in_teacher_absent") {
+        if (
+          inferredCode === "in_teacher_absent" ||
+          inferredCode === "in_teacher_early" ||
+          inferredCode === "in_teacher_network" ||
+          inferredCode === "in_teacher_material"
+        ) {
           shouldDeduct = false;
         }
         deduct(l, shouldDeduct, shouldDeduct ? command.units : undefined);
         rememberLessonPay(data, l, recordedAt);
         l.status = "已完成";
-        if (command.decision === "缺席" || inferredCode === "in_student_absent") {
-          l.attendance = "学员缺席";
+        if (
+          command.decision === "缺席" ||
+          inferredCode === "in_student_absent" ||
+          inferredCode === "in_both_absent"
+        ) {
+          l.attendance = inferredCode === "in_both_absent" ? "老师缺席" : "学员缺席";
           l.studentAttendance = ["缺席"];
+          if (inferredCode === "in_both_absent") l.teacherAttendance = ["缺席"];
           l.absenceNotice = "已送达";
         }
         const prevCompId = l.outcome?.compensatedCreditId;
         const prevCompUnits = l.outcome?.compensatedUnits;
         const resolvedMinutes =
-          inferredCode === "in_teacher_late"
+          inferredCode === "completed_teacher_late"
             ? (l.classInTeacherLateMinutes ?? l.classInTeacherExceptionMinutes)
-            : inferredCode === "in_teacher_early"
+            : inferredCode === "completed_teacher_early" ||
+                inferredCode === "in_teacher_early"
               ? (l.classInTeacherEarlyMinutes ?? l.classInTeacherExceptionMinutes)
               : undefined;
         l.outcome = {
@@ -3578,6 +4551,7 @@ export function transition(
         const prevComp = l.outcome?.compensatedUnits ?? 0;
         const applied = applyStructuredLessonOutcome(l, {
           code: command.outcomeCode,
+          category: command.outcomeCategory,
           deduct: command.deduct,
           units: command.units,
           minutes: command.minutes,
@@ -4091,10 +5065,14 @@ export function transition(
         pushTeacherMessage(
           f.teacherId,
           "feedback",
-          "教学反馈已处理 / Feedback Completed",
+          "教学反馈已处理",
           `${f.date} 教学反馈已完结：${command.note}`,
           "/me/feedback",
           `feedback-done:${f.id}`,
+          {
+            titleEn: "Feedback Completed",
+            bodyEn: `Feedback from ${f.date} has been closed: ${command.note.trim()}`,
+          },
         );
       }
       message = command.complete ? "反馈已完成" : "已提交责任判定";
@@ -4142,13 +5120,18 @@ export function transition(
         f.teacherId,
       );
       if (f.teacherId) {
+        const verdictEn = translateFeedbackVerdictToEn(command.verdict);
         pushTeacherMessage(
           f.teacherId,
           "feedback",
-          "教学反馈判定通知 / Feedback Verdict",
+          "教学反馈判定通知",
           `${f.date} · ${command.verdict}（${command.note}）`,
           "/me/feedback",
           `feedback-done:${f.id}`,
+          {
+            titleEn: "Feedback Verdict",
+            bodyEn: `${f.date} · Verdict: ${verdictEn}${command.note.trim() ? ` (${command.note.trim()})` : ""}`,
+          },
         );
       }
       message = "责任判定已完成，处理措施已记录";
@@ -4201,6 +5184,7 @@ export function transition(
         : "";
 
       delete parsedTeacher.data.payRateHistory;
+      delete parsedTeacher.data.officeRateHistory;
       delete parsedTeacher.data.payModeHistory;
       delete parsedTeacher.data.payrollEndDate;
       delete parsedTeacher.data.offboarding;
@@ -4215,6 +5199,20 @@ export function transition(
         }
         changeTeacherRate(found, parsedTeacher.data.rate, recordedAt);
         parsedTeacher.data.payRateHistory = found.payRateHistory;
+        if (
+          found.so !== parsedTeacher.data.so &&
+          found.officeRate === undefined &&
+          data.officePayRates?.[found.so] !== undefined
+        ) {
+          found.officeRate = data.officePayRates[found.so];
+          const inherited = data.officeRateHistory?.[found.so]?.map((entry) => ({ ...entry }));
+          if (inherited?.length) found.officeRateHistory = inherited;
+        }
+        if (parsedTeacher.data.officeRate !== undefined) {
+          changeTeacherOfficeRate(data, found, parsedTeacher.data.officeRate, recordedAt);
+        }
+        parsedTeacher.data.officeRate = found.officeRate;
+        parsedTeacher.data.officeRateHistory = found.officeRateHistory;
         parsedTeacher.data.payScheduleHistory = found.payScheduleHistory;
         parsedTeacher.data.pendingSchedule = found.pendingSchedule;
         if (command.clearPendingSchedule) {
@@ -4294,8 +5292,8 @@ export function transition(
               .join("、");
             throw new Error(
               command.clearPendingSchedule
-                ? `有 ${availabilityConflicts.length} 节未开始课程依赖待生效课表（如 ${preview}），请先联系教务取消或改期后再撤销`
-                : `新可用时间与 ${availabilityConflicts.length} 节未开始课程冲突（如 ${preview}），请先联系教务取消或改期，或延后课表生效日期后再保存`,
+                ? `有 ${availabilityConflicts.length} 节未开始课程依赖待生效课表（如 ${preview}），请先联系教务取消课程后再撤销`
+                : `新可用时间与 ${availabilityConflicts.length} 节未开始课程冲突（如 ${preview}），请先联系教务取消课程后重新排课，或延后课表生效日期后再保存`,
             );
           }
         }
@@ -4340,6 +5338,33 @@ export function transition(
           ) {
             l.conflict = false;
           }
+        }
+        const pruneEffectiveDate =
+          parsedTeacher.data.pendingSchedule?.effectiveDate &&
+          parsedTeacher.data.pendingSchedule.effectiveDate > DEMO_TODAY
+            ? parsedTeacher.data.pendingSchedule.effectiveDate
+            : DEMO_TODAY;
+        const pruned = pruneSlotLocksAfterAvailabilityChange(
+          data.teacherSlotLocks ?? [],
+          parsedTeacher.data,
+          pruneEffectiveDate,
+        );
+        if (pruned.prunedSlots.length > 0) {
+          data.teacherSlotLocks = pruned.locks;
+          data.teacherSlotLockLogs = [
+            {
+              id: id(),
+              teacherId: parsedTeacher.data.id,
+              action: "availability_cleanup",
+              applyFollowing: true,
+              slots: pruned.prunedSlots,
+              note: `老师可上课时间自 ${pruneEffectiveDate} 起调整，自动清理落出开放范围的锁课记录`,
+              operator: command.operator || "管理员",
+              operatorAccountId: command.operatorAccountId,
+              at: recordedAt,
+            },
+            ...(data.teacherSlotLockLogs ?? []),
+          ];
         }
       }
       event("修改老师", "更新老师资料与可上课时间", "", command.teacher.id);
@@ -4487,16 +5512,26 @@ export function transition(
           "",
           t.id,
         );
+        const leaveReasonEn = translateSystemReasonToEn(reasonText);
         pushTeacherMessage(
           t.id,
           "academic",
-          mode === "lessons"
-            ? "取消课记录已更新 / Lesson Cancellation Recorded"
-            : "请假记录已更新 / Leave Recorded",
+          mode === "lessons" ? "取消课记录已更新" : "请假记录已更新",
           mode === "lessons"
             ? `已登记取消 ${impacted.length} 节课程（${reasonText}）`
             : `${start} 至 ${end} 请假已登记（${reasonText}）`,
-          "/me/attendance",
+          "/me/attendance?tab=leave",
+          undefined,
+          {
+            titleEn:
+              mode === "lessons"
+                ? "Lesson Cancellation Recorded"
+                : "Leave Recorded",
+            bodyEn:
+              mode === "lessons"
+                ? `${impacted.length} ${impacted.length === 1 ? "lesson" : "lessons"} marked for cancellation${leaveReasonEn ? ` (${leaveReasonEn})` : ""}.`
+                : `Leave recorded from ${start} to ${end}${leaveReasonEn ? ` (${leaveReasonEn})` : ""}.`,
+          },
         );
         message = `请假已登记，${impacted.length} 节课由教务跟进`;
       }
@@ -4563,10 +5598,13 @@ export function transition(
             note: `学员 ${notice.studentName} 在该老师名下有 ${targetLessons.length} 节未结束课程，离职生效时间 ${effectiveDate}，请通知学员后在老师学员列表勾选「老师离职通知」。`,
           });
         }
+        const offboardReasonEn = translateSystemReasonToEn(reasonText);
         pushOffboardTeacherMessage(data, {
           teacherId: t.id,
-          title: "离职申请已提交 / Offboarding Requested",
+          title: "离职申请已提交",
+          titleEn: "Offboarding Requested",
           body: `您的离职申请已提交，离职生效及薪资结算截止时间为 ${effectiveDate}（含当天）。原因：${reasonText}。当前等待教务通知相关学员（共 ${studentNotices.length} 位），全部通知完成后离职申请生效。`,
+          bodyEn: `Your offboarding request has been submitted. Effective & payroll cutoff date: ${effectiveDate} (inclusive).${offboardReasonEn ? ` Reason: ${offboardReasonEn}.` : ""} Pending ops notification to ${studentNotices.length} ${studentNotices.length === 1 ? "student" : "students"} before taking effect.`,
           recordedAt,
           operator: command.operator || "TM",
           relatedId: `offboard-request:${t.id}:${recordedAt}`,
@@ -4580,10 +5618,13 @@ export function transition(
         message = `已发起离职申请，已通知教务跟进 ${studentNotices.length} 位学员，老师已停止排课。`;
         break;
       }
+      const offboardNoLessonReasonEn = translateSystemReasonToEn(reasonText);
       pushOffboardTeacherMessage(data, {
         teacherId: t.id,
-        title: "离职申请已提交 / Offboarding Requested",
+        title: "离职申请已提交",
+        titleEn: "Offboarding Requested",
         body: `您的离职申请已提交，离职生效及薪资结算截止时间为 ${effectiveDate}（含当天）。原因：${reasonText}。名下暂无未结束已排课程。`,
+        bodyEn: `Your offboarding request has been submitted. Effective & payroll cutoff date: ${effectiveDate} (inclusive).${offboardNoLessonReasonEn ? ` Reason: ${offboardNoLessonReasonEn}.` : ""} No upcoming scheduled lessons are affected.`,
         recordedAt,
         operator: command.operator || "TM",
         relatedId: `offboard-request:${t.id}:${recordedAt}`,
@@ -4709,6 +5750,14 @@ export function transition(
         throw new Error("原定或目标离职生效时间所在半月工资单已确认或已发放，无法修改");
       }
       const nextReason = command.reason?.trim() || t.offboarding.reason;
+      if (effectiveDate < oldEffectiveDate) {
+        t.offboarding.previousEffectiveDate =
+          t.offboarding.previousEffectiveDate &&
+          t.offboarding.previousEffectiveDate > oldEffectiveDate
+            ? t.offboarding.previousEffectiveDate
+            : oldEffectiveDate;
+        t.offboarding.effectiveDateMovedEarlierAt = recordedAt;
+      }
       t.offboarding.effectiveDate = effectiveDate;
       t.offboarding.reason = nextReason;
       t.payrollEndDate = effectiveDate;
@@ -4726,10 +5775,13 @@ export function transition(
           }
         }
       }
+      const nextReasonEn = translateSystemReasonToEn(nextReason);
       pushOffboardTeacherMessage(data, {
         teacherId: t.id,
-        title: "离职生效时间已变更 / Offboarding Date Updated",
+        title: "离职生效时间已变更",
+        titleEn: "Offboarding Date Updated",
         body: `您的离职生效及薪资结算截止时间已由 ${oldEffectiveDate} 调整为 ${effectiveDate}（含当天）。原因：${nextReason}。`,
+        bodyEn: `Your offboarding & payroll cutoff date has been updated from ${oldEffectiveDate} to ${effectiveDate} (inclusive).${nextReasonEn ? ` Reason: ${nextReasonEn}.` : ""}`,
         recordedAt,
         operator: command.operator || "TM",
         relatedId: `offboard-updated:${t.id}:${recordedAt}`,
@@ -4803,10 +5855,15 @@ export function transition(
           task.completedBy = command.operator || "TM";
         }
       }
+      const cancelOffboardNoteEn = translateSystemReasonToEn(
+        command.reason?.trim() ?? "",
+      );
       pushOffboardTeacherMessage(data, {
         teacherId: t.id,
-        title: "离职申请已撤销 / Offboarding Cancelled",
+        title: "离职申请已撤销",
+        titleEn: "Offboarding Cancelled",
         body: `TM 已撤销您原定于 ${prev.effectiveDate} 生效的离职申请，您已恢复正常在职与排课资格。${command.reason?.trim() ? `说明：${command.reason.trim()}` : ""}`,
+        bodyEn: `TM has cancelled your offboarding request scheduled for ${prev.effectiveDate}. Your active status and scheduling eligibility have been restored.${cancelOffboardNoteEn ? ` Note: ${cancelOffboardNoteEn}` : ""}`,
         recordedAt,
         operator: command.operator || "TM",
         relatedId: `offboard-cancelled:${t.id}:${recordedAt}`,
@@ -5288,18 +6345,30 @@ export function transition(
           t.id,
         );
       }
+      const reviewNoteEn = translateSystemReasonToEn(reviewNote);
       pushTeacherMessage(
         leave.teacherId,
         "academic",
         command.approve
           ? isLessonsMode
-            ? "取消课审批通过 / Cancellation Approved"
-            : "请假审批通过 / Leave Approved"
+            ? "取消课审批通过"
+            : "请假审批通过"
           : isLessonsMode
-            ? "取消课审批未通过 / Cancellation Rejected"
-            : "请假审批未通过 / Leave Rejected",
+            ? "取消课审批未通过"
+            : "请假审批未通过",
         `${startClock} 至 ${endClock} 的${isLessonsMode ? "取消课" : "请假"}申请已${command.approve ? "通过" : "驳回"}${reviewNote ? `（${reviewNote}）` : ""}`,
-        "/me/attendance",
+        "/me/attendance?tab=leave",
+        undefined,
+        {
+          titleEn: command.approve
+            ? isLessonsMode
+              ? "Cancellation Approved"
+              : "Leave Approved"
+            : isLessonsMode
+              ? "Cancellation Rejected"
+              : "Leave Rejected",
+          bodyEn: `Your ${isLessonsMode ? "cancellation" : "leave"} request (${startClock} to ${endClock}) was ${command.approve ? "approved" : "rejected"}${reviewNoteEn ? ` (${reviewNoteEn})` : ""}.`,
+        },
       );
       message = command.approve ? "申请已审批通过" : "申请已驳回";
       break;
@@ -5491,16 +6560,23 @@ export function transition(
       const prevEndLabel = formatCancelClock(prevEnd);
       const cancelAtLabel = formatCancelClock(check.normalizedCancelAt);
 
+      const leaveCancelReasonEn = translateSystemReasonToEn(reasonText);
       pushTeacherMessage(
         t.id,
         "academic",
-        finalKind === "full"
-          ? "请假已取消 / Leave Cancelled"
-          : "请假已提前结束 / Leave Shortened",
+        finalKind === "full" ? "请假已取消" : "请假已提前结束",
         finalKind === "full"
           ? `原定 ${prevStartLabel} 至 ${prevEndLabel} 的${isLessonsMode ? "取消课" : "请假"}已取消（${reasonText}），对应时段已恢复排课。`
           : `原定 ${prevStartLabel} 至 ${prevEndLabel} 的${isLessonsMode ? "取消课" : "请假"}已从 ${cancelAtLabel} 起取消（${reasonText}），后续时段已恢复排课。`,
-        "/me/attendance",
+        "/me/attendance?tab=leave",
+        undefined,
+        {
+          titleEn: finalKind === "full" ? "Leave Cancelled" : "Leave Shortened",
+          bodyEn:
+            finalKind === "full"
+              ? `Your ${isLessonsMode ? "cancellation" : "leave"} (${prevStartLabel} to ${prevEndLabel}) was cancelled${leaveCancelReasonEn ? ` (${leaveCancelReasonEn})` : ""}. Affected time slots are open for scheduling again.`
+              : `Your ${isLessonsMode ? "cancellation" : "leave"} (${prevStartLabel} to ${prevEndLabel}) was ended early from ${cancelAtLabel}${leaveCancelReasonEn ? ` (${leaveCancelReasonEn})` : ""}. Remaining time slots are open for scheduling again.`,
+        },
       );
 
       event(
@@ -5784,6 +6860,12 @@ export function transition(
       if (!/^\d{4}-(0[1-9]|1[0-2])-[12]$/.test(period)) {
         throw new Error("无效的半月反馈周期");
       }
+      if (isFutureFeedbackPeriod(period, DEMO_TODAY)) {
+        const currentPeriod = feedbackPeriodForDate(DEMO_TODAY);
+        throw new Error(
+          `不可提交未来周期的学员反馈（当前最晚可提交周期：${formatCutoffOption(currentPeriod, "zh")}）`,
+        );
+      }
       const trimmedContent = command.feedback.content.trim();
       const wordCount = countFeedbackWords(trimmedContent);
       if (wordCount < STUDENT_FEEDBACK_MIN_WORDS) {
@@ -6024,6 +7106,7 @@ export function transition(
   if (
     [
       "lesson.cancel",
+      "lesson.cancelBatch",
       "lesson.verifyCancel",
       "lesson.attendance",
       "lesson.incident",
@@ -6050,6 +7133,7 @@ export function transition(
       "lesson.resolve",
       "lesson.correct",
       "lesson.cancel",
+      "lesson.cancelBatch",
       "lesson.verifyCancel",
       "student.create",
       "student.import",
@@ -6075,7 +7159,7 @@ export function transition(
                 ? "rules_change"
                 : "lesson_deduct";
     const triggerLessonId =
-      command.type === "lesson.resolve"
+      command.type === "lesson.resolve" || command.type === "lesson.cancelBatch"
         ? command.ids[0]
         : command.type.startsWith("lesson.") && "id" in command
           ? command.id

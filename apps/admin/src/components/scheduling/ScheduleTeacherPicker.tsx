@@ -10,7 +10,7 @@ const days = ["周日", "周一", "周二", "周三", "周四", "周五", "周�
 
 export function ScheduleTeacherPicker({
   student, date, time, duration, material, editingTeachers, pastTeachers, plannedTeachers,
-  unboundTeachers = [], initialTeacher = "", title = "选择授课老师", confirmLabel, children, error, onClose, onRemove, onChoose,
+  unboundTeachers = [], blockedTeachers = [], teacherRuleBadges, initialTeacher = "", title = "选择授课老师", confirmLabel, removeLabel = "移除本节", children, error, onClose, onRemove, onChoose,
 }: {
   student?: Student;
   date: string;
@@ -21,9 +21,12 @@ export function ScheduleTeacherPicker({
   pastTeachers: string[];
   plannedTeachers: string[];
   unboundTeachers?: Teacher[];
+  blockedTeachers?: { teacher: Teacher; reason: string }[];
+  teacherRuleBadges?: Map<string, { label: string; tone: "warning" | "danger" | "info" }[]>;
   initialTeacher?: string;
   title?: string;
   confirmLabel?: string;
+  removeLabel?: string;
   children?: React.ReactNode;
   error?: string;
   onClose: () => void;
@@ -42,6 +45,9 @@ export function ScheduleTeacherPicker({
   const visibleUnbound = unboundTeachers.filter(
     (t) => !student || !teacherTeamMatchIssue(data, student, t),
   );
+  const visibleBlocked = blockedTeachers.filter(
+    (item) => !student || !teacherTeamMatchIssue(data, student, item.teacher),
+  );
   return (
     <Modal
       open
@@ -59,7 +65,7 @@ export function ScheduleTeacherPicker({
               variant="ghost"
               onClick={onRemove}
             >
-              移除本节
+              {removeLabel}
             </Button>
           )}
           <Button variant="ghost" onClick={onClose}>
@@ -98,6 +104,27 @@ export function ScheduleTeacherPicker({
           <span className="flex-picker-match-count">可选老师 {visibleTeachers.length} 位（推荐老师排在最前，同队共享、禁止跨队）</span>
         </div>
         {visibleUnbound.filter(t => t.name.toLowerCase().includes(teacherQuery.toLowerCase())).map(t=><div key={t.id} className="stack"><button type="button" className="flex-teacher-choice" disabled>{t.name} · 未绑定 ClassIn</button><TeacherSchedulingAccountNotice teacher={t}/></div>)}
+        {visibleBlocked
+          .filter((item) =>
+            item.teacher.name
+              .toLowerCase()
+              .includes(teacherQuery.trim().toLowerCase()),
+          )
+          .map((item) => (
+            <button
+              type="button"
+              key={`rule-blocked-${item.teacher.id}`}
+              className="flex-teacher-choice is-rule-blocked"
+              disabled
+            >
+              <div className="flex-teacher-heading">
+                <Avatar name={item.teacher.name} />
+                <strong>{item.teacher.name}</strong>
+                <Badge tone="danger">暂不可约</Badge>
+              </div>
+              <small className="muted">{item.reason}</small>
+            </button>
+          ))}
         {children}
         {error && <p role="alert">{error}</p>}
         <div className="flex-teacher-options">
@@ -128,6 +155,11 @@ export function ScheduleTeacherPicker({
                   <Avatar name={t.name} />
                   <strong>{t.name}</strong>
                   {recommended && <Badge tone="success">推荐</Badge>}
+                  {teacherRuleBadges?.get(t.id)?.map((badge) => (
+                    <Badge key={badge.label} tone={badge.tone}>
+                      {badge.label}
+                    </Badge>
+                  ))}
                   {student && fit && <small>{[...fit.matchedPrimary, ...fit.matchedSecondary].join(" · ") || "教材与时间匹配"}</small>}
                   {student && fit && [...fit.blocked,...fit.warnings].map(note=><small key={note}>{note}（教务可手动选择）</small>)}
                   {pastTeachers.includes(t.id) ? (

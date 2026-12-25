@@ -4,6 +4,7 @@ import {
   isSoaScope,
   isTeacherAccount,
   staffRoles,
+  superAdminRole,
   type Account,
   type CatalogEntry,
   type DemoState,
@@ -445,6 +446,34 @@ export function migratePayrollExportPermissions(data: DemoState): boolean {
   if (financeRole && !financeRole.permissions.includes("payroll.export")) {
     financeRole.permissions = [...financeRole.permissions, "payroll.export"];
     changed = true;
+  }
+  (data.importedBatches ??= []).push(batch);
+  return changed || true;
+}
+
+export function syncSuperAdminRolePermissions(data: DemoState): boolean {
+  const adminRole = data.roles.find((role) => role.id === "admin");
+  if (!adminRole) return false;
+  const full = superAdminRole().permissions;
+  const existing = new Set(adminRole.permissions);
+  const missing = full.filter((perm) => !existing.has(perm));
+  if (!missing.length) return false;
+  adminRole.permissions = [...adminRole.permissions, ...missing];
+  return true;
+}
+
+export function migrateStudentLifecyclePermission(data: DemoState): boolean {
+  const batch = "student-lifecycle-permission-v1";
+  if (data.importedBatches?.includes(batch)) return false;
+  let changed = false;
+  for (const role of data.roles) {
+    if (
+      (role.id === "admin" || role.permissions.includes("student.reschedule")) &&
+      !role.permissions.includes("student.lifecycle")
+    ) {
+      role.permissions = [...role.permissions, "student.lifecycle"];
+      changed = true;
+    }
   }
   (data.importedBatches ??= []).push(batch);
   return changed || true;

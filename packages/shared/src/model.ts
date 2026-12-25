@@ -1,6 +1,10 @@
 import { DEMO_DATE, DEMO_NOW, isDemoClockEnabled, operationsNow } from "./clock";
 import { halfMonthRecord, payRuleValues, type HalfMonthCommand } from "./halfMonthPayrollSchema";
-import { lessonOutcomeSchema, type LessonOutcomeCode } from "./lessonOutcome";
+import {
+  lessonOutcomeSchema,
+  type LessonCancelCategory,
+  type LessonOutcomeCode,
+} from "./lessonOutcome";
 import { matchingSurveyAnswers, studentSurveyPrefillSchema } from "./studentSurvey";
 import { classInNetworkSummarySchema } from "./classInNetwork";
 import { z } from "zod";
@@ -43,6 +47,7 @@ const legacySurveyAnswers = z.object({age:z.number().int().min(1).max(120),level
 export const studentSurveyAnswers = z.union([matchingSurveyAnswers, legacySurveyAnswers]);
 export const studentVisitSummaryEntrySchema = z.object({
   stars: z.number().int().min(1).max(5),
+  classStatusStars: z.number().int().min(1).max(5).optional(),
   tags: z.array(z.string()).optional(),
   date: z.string(),
   eventId: z.string(),
@@ -287,6 +292,8 @@ export const teacherOffboardingSchema = z.object({
   requestedAt: z.string(),
   requestedBy: z.string(),
   requestedByAccountId: z.string().optional(),
+  effectiveDateMovedEarlierAt: z.string().optional(),
+  previousEffectiveDate: z.string().date().optional(),
   confirmedAt: z.string().optional(),
   completedAt: z.string().optional(),
   studentNotices: z.array(teacherOffboardingNoticeSchema).default([]),
@@ -356,9 +363,11 @@ export const teacherSchema = z.preprocess(
     needConfirm: z.boolean(),
     phone: z.string(),
     rate: z.number(),
+    officeRate: z.number().nonnegative().optional(),
     payMode: z.enum(["OP", "NP"]).optional(),
     payModeHistory: z.array(z.object({ until: z.string(), mode: z.enum(["OP", "NP"]) })).optional(),
     payRateHistory: z.array(z.object({ until: z.string(), rate: z.number() })).optional(),
+    officeRateHistory: z.array(z.object({ until: z.string(), rate: z.number() })).optional(),
     payScheduleHistory: z.array(z.object({ from: z.string(), until: z.string(), slots: z.array(availabilitySlotSchema) })).optional(),
     availability: z.array(availabilitySlotSchema).default([]),
     availabilityFrom: z.string().default(""),
@@ -486,6 +495,29 @@ export const lessonSchema = z.object({
   conflict: z.boolean(),
   confirmation: z
     .object({ operator: z.string(), at: z.string(), note: z.string() })
+    .optional(),
+  bookingRuleMeta: z
+    .object({
+      nearTerm: z.boolean().optional(),
+      overrideWithin30m: z.boolean().optional(),
+      overridePreFirstLesson: z.boolean().optional(),
+      overrideNoLessonAfterCutoff: z.boolean().optional(),
+      firstLessonTime: z.string().optional(),
+      leadMinutes: z.number().optional(),
+      at: z.string(),
+      operator: z.string(),
+      operatorAccountId: z.string().optional(),
+    })
+    .optional(),
+  slotLockMeta: z
+    .object({
+      lockIds: z.array(z.string()).default([]),
+      assignedToAccountId: z.string(),
+      assignedToName: z.string(),
+      assignedBy: z.string().optional(),
+      assignedAt: z.string().optional(),
+      assignNote: z.string().optional(),
+    })
     .optional(),
 });
 export const feedbackScreenshotSchema = z.object({
@@ -675,6 +707,7 @@ export const eventSchema = z.object({
   visit: z
     .object({
       stars: z.number().int().min(1).max(5),
+      classStatusStars: z.number().int().min(1).max(5).optional(),
       stage: z.string().default("月度回访"),
       month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
       tags: z.array(z.string()).optional(),
@@ -927,12 +960,23 @@ export const announcementSchema = z.object({
   active: z.boolean().default(true),
   createdBy: z.string(),
 });
+export const teacherMessageTopicSchema = z.enum([
+  "schedule",
+  "attendance",
+  "leave",
+  "feedback",
+  "payroll_training",
+  "other",
+]);
 export const teacherMessageSchema = z.object({
   id: z.string(),
   teacherId: z.string(),
   category: z.enum(["system", "academic", "payroll", "feedback", "training"]),
+  topic: teacherMessageTopicSchema.optional(),
   title: z.string(),
+  titleEn: z.string().optional(),
   body: z.string(),
+  bodyEn: z.string().optional(),
   createdAt: z.string(),
   readAt: z.string().optional(),
   targetPath: z.string().optional(),
@@ -1080,6 +1124,59 @@ export const leaveSchema = z.object({
   csResolvedLessonCount: z.number().int().nonnegative().optional(),
   csResolvedOperators: z.array(z.string()).optional(),
 });
+export const teacherSlotLockSchema = z.object({
+  id: z.string(),
+  teacherId: z.string(),
+  kind: z.enum(["single", "series"]),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  day: z.number().int().min(0).max(6).optional(),
+  effectiveFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  effectiveUntil: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  time: z.string().regex(/^([01]\d|2[0-3]):(00|30)$/),
+  status: z.enum(["locked", "assigned", "released"]),
+  lockedAt: z.string(),
+  lockedBy: z.string(),
+  lockedByAccountId: z.string().optional(),
+  lockNote: z.string().default(""),
+  assignedToAccountId: z.string().optional(),
+  assignedToName: z.string().optional(),
+  assignedAt: z.string().optional(),
+  assignedBy: z.string().optional(),
+  assignedByAccountId: z.string().optional(),
+  assignNote: z.string().default(""),
+  updatedAt: z.string(),
+});
+export type TeacherSlotLock = z.infer<typeof teacherSlotLockSchema>;
+
+export const teacherSlotLockLogSchema = z.object({
+  id: z.string(),
+  teacherId: z.string(),
+  action: z.enum([
+    "lock",
+    "unlock_assign",
+    "reassign",
+    "relock",
+    "release",
+    "availability_cleanup",
+  ]),
+  applyFollowing: z.boolean().default(false),
+  slots: z.array(
+    z.object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      time: z.string().regex(/^([01]\d|2[0-3]):(00|30)$/),
+    }),
+  ),
+  fromAccountId: z.string().optional(),
+  fromAccountName: z.string().optional(),
+  toAccountId: z.string().optional(),
+  toAccountName: z.string().optional(),
+  note: z.string().default(""),
+  operator: z.string(),
+  operatorAccountId: z.string().optional(),
+  at: z.string(),
+});
+export type TeacherSlotLockLog = z.infer<typeof teacherSlotLockLogSchema>;
+
 export const payTermsSchema=z.object({
   teacherId:z.string(),month:z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/),so:z.string().min(1),mode:z.enum(["OP","NP"]), hourly:z.number().positive(),soHourly:z.number().nonnegative(), paidMinutes:z.number().positive(),
   praise:z.number().nonnegative().nullable(),complaint:z.number().nonnegative().nullable(),fullAttendance:z.number().nonnegative().nullable(),renewal:z.number().nonnegative().nullable(),
@@ -1096,6 +1193,8 @@ export const stateSchema = z.object({
   packageBalanceVersion: z.union([z.literal(1), z.literal(2)]).optional(),
   orders: z.array(z.object({ id:z.string(), openingGroup:z.string().optional(), classInAccountId:z.string().optional(), purchaseStudentIds:z.array(z.string()).optional(), memberCount:z.number().optional(), hiddenReservations:z.object({ units:z.number(), unknownCount:z.number() }).optional(), studentIds:z.array(z.string()), units:z.number(), balance:z.number().finite().nonnegative(), date:z.string(), kind:z.string(), channel:z.string(), project:z.string() })).optional(),
   slotLocks:z.array(z.object({studentId:z.string(),teacherId:z.string(),date:z.string(),time:z.string(),duration:z.number().positive(),operator:z.string(),expiresAt:z.string()})).optional(),
+  teacherSlotLocks: z.array(teacherSlotLockSchema).default([]),
+  teacherSlotLockLogs: z.array(teacherSlotLockLogSchema).default([]),
   halfMonthPayroll: z.array(halfMonthRecord).optional(),
   officePayRates: z.record(z.string(), z.number().nonnegative()).optional(),
   payRuleChanges: z.array(z.object({ at: z.string(), values: payRuleValues })).optional(),
@@ -1131,6 +1230,14 @@ export const stateSchema = z.object({
   renewals: z.array(renewalRecordSchema).default([]),
   notificationAcks: z.record(z.string(), z.array(notificationAckSchema)).optional(),
   adminTodos: z.array(adminTodoItemSchema).optional(),
+  teacherFirstLessonTimes: z.record(z.string(), z.string()).optional(),
+  teacherLeavePenaltyPolicy: z
+    .object({
+      teacherCancel24hFine: z.number().nonnegative(),
+      teacherCancel1To5dFine: z.number().nonnegative(),
+      attendanceAward: z.number().nonnegative(),
+    })
+    .optional(),
   rules: z.object({
     lowBalance: z.number(),
     trainingRequired: z.boolean(),
@@ -1162,6 +1269,7 @@ export type Referral = z.infer<typeof referralSchema>;
 export type ServiceTask = z.infer<typeof serviceTaskSchema>;
 export type TeacherCheckIn = z.infer<typeof teacherCheckInSchema>;
 export type Announcement = z.infer<typeof announcementSchema>;
+export type TeacherMessageTopic = z.infer<typeof teacherMessageTopicSchema>;
 export type TeacherMessage = z.infer<typeof teacherMessageSchema>;
 export type TrainingMaterial = z.infer<typeof trainingMaterialSchema>;
 export type TrainingQuestion = z.infer<typeof trainingQuestionSchema>;
@@ -1231,7 +1339,37 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       studentId: string;
       intent: ScheduleIntent;
     }
-  | {type:"slot.lock";manual?:boolean;studentId:string;slots:{teacherId:string;date:string;time:string}[];duration:number;expiresAt:string}
+  | {type:"slot.lock";manual?:boolean;studentId:string;slots:{teacherId:string;date:string;time:string}[];duration:number;expiresAt:string;overrideBookingRules?:boolean}
+  | {
+      type: "teacherSlotLock.lock";
+      teacherId: string;
+      slots: { date: string; time: string }[];
+      applyFollowing?: boolean;
+      note?: string;
+    }
+  | {
+      type: "teacherSlotLock.unlockAssign";
+      teacherId: string;
+      slots: { date: string; time: string }[];
+      applyFollowing?: boolean;
+      assignedToAccountId: string;
+      mode?: "unlock" | "reassign";
+      note?: string;
+    }
+  | {
+      type: "teacherSlotLock.relock";
+      teacherId: string;
+      slots: { date: string; time: string }[];
+      applyFollowing?: boolean;
+      note?: string;
+    }
+  | {
+      type: "teacherSlotLock.release";
+      teacherId: string;
+      slots: { date: string; time: string }[];
+      applyFollowing?: boolean;
+      note?: string;
+    }
   | {
       type: "lesson.incident";
       minutes?: number;
@@ -1241,6 +1379,7 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       deduct?: boolean;
       units?: number;
       outcomeCode?: LessonOutcomeCode;
+      outcomeCategory?: LessonCancelCategory;
       waived?: boolean;
       waiverMode?: "none" | "entitlement" | "leader_override";
     }
@@ -1318,6 +1457,7 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       content: string;
       satisfaction?: string;
       stars?: number;
+      classStatusStars?: number;
       stage?: string;
       month?: string;
       tags?: string[];
@@ -1360,6 +1500,8 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       material: string;
       confirmedTeacher?: boolean;
       confirmationNote?: string;
+      nearTermAcknowledged?: boolean;
+      overrideBookingRules?: boolean;
     }
   | { type: "lesson.plannedUnits.update"; id: string; plannedUnits: number }
   | {
@@ -1376,6 +1518,7 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
   | {
       type: "lesson.cancel";
       kind?: string;
+      outcomeCategory?: LessonCancelCategory;
       cancelledAt?: string;
       waived?: boolean;
       waiverMode?: "none" | "entitlement" | "leader_override";
@@ -1384,10 +1527,19 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       responsibility: "学员" | "老师" | "平台";
     }
   | {
+      type: "lesson.cancelBatch";
+      ids: string[];
+      kind: string;
+      outcomeCategory?: LessonCancelCategory;
+      reason: string;
+      responsibility: "学员" | "老师" | "平台";
+    }
+  | {
       type: "lesson.verifyCancel";
       id: string;
       responsibility: "学员" | "老师" | "平台";
       kind: string;
+      outcomeCategory?: LessonCancelCategory;
       reason: string;
       cancelledAt?: string;
       waived?: boolean;
@@ -1405,6 +1557,7 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       type: "lesson.resolve";
       conclusion?: string;
       outcomeCode?: LessonOutcomeCode;
+      outcomeCategory?: LessonCancelCategory;
       cancelledAt?: string;
       networkOutcome?: "正常完课" | "取消";
       minutes?: number;
@@ -1424,6 +1577,7 @@ export type Command = { operator?: string; operatorAccountId?: string } & (
       attendance?: Lesson["attendance"];
       result?: "已完成" | "缺席" | "已取消";
       outcomeCode?: LessonOutcomeCode;
+      outcomeCategory?: LessonCancelCategory;
       minutes?: number;
       cancelledAt?: string;
       waived?: boolean;
@@ -1692,6 +1846,7 @@ export const permissionGroups = [
       "credit.add",
       "credit.compensate",
       "student.reschedule",
+      "student.lifecycle",
       "lesson.waive_extra",
       "student.refund",
       "student.import",
@@ -1701,7 +1856,14 @@ export const permissionGroups = [
   },
   {
     name: "排班管理",
-    keys: ["schedule.view", "schedule.teacher.view", "schedule.create", "schedule.export"],
+    keys: [
+      "schedule.view",
+      "schedule.teacher.view",
+      "schedule.create",
+      "schedule.override_booking_rules",
+      "schedule.slot_lock_manage",
+      "schedule.export",
+    ],
   },
   {
     name: "上课记录",
@@ -1814,6 +1976,7 @@ export function staffRoles(): Role[] {
     "student.create",
     "student.edit",
     "student.reschedule",
+    "student.lifecycle",
     "credit.add",
     "credit.compensate",
     "schedule.view",
@@ -1929,7 +2092,8 @@ export const permissionLabels: Record<string, string> = {
   "student.edit": "编辑资料",
   "credit.add": "加课时",
   "credit.compensate": "补偿与赠送",
-  "student.reschedule": "调课换老师",
+  "student.reschedule": "取消课程与换老师",
+  "student.lifecycle": "停课/复课/结课",
   "lesson.waive_extra": "特批免扣课时",
   "student.refund": "退费",
   "student.import": "导入学员",
@@ -1937,6 +2101,8 @@ export const permissionLabels: Record<string, string> = {
   "schedule.view": "查看排班",
   "schedule.teacher.view": "查看按老师排课",
   "schedule.create": "排课",
+  "schedule.override_booking_rules": "突破约课时间限制",
+  "schedule.slot_lock_manage": "锁课与解锁管理",
   "schedule.export": "导出课表",
   "lesson.view": "查看上课记录",
   "lesson.confirm": "确认扣课",
@@ -1964,7 +2130,7 @@ export const permissionLabels: Record<string, string> = {
   "payroll.mark_paid": "标记发放",
   "pay_rate.edit": "修改单价",
   "field.pay_amount": "查看薪资金额",
-  "field.student_phone": "查看学员手机号和邮箱",
+  "field.student_phone": "查看学员手机号",
   "account.manage": "管理账号",
   "role.manage": "配置角色权限",
   "org.manage": "管理项目渠道",

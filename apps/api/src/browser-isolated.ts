@@ -71,11 +71,14 @@ async function main() {
       }),
       { mode: 0o600 },
     );
+    const apiPort = process.env.CT_ISOLATED_API_PORT || "3192";
+    const webPort = process.env.CT_ISOLATED_PORT || "5177";
+    const teacherPort = process.env.CT_ISOLATED_TEACHER_PORT || "5178";
     const server = spawn("pnpm", ["exec", "tsx", "src/integration-server.ts"], {
       env: {
         ...process.env,
         DATABASE_URL: url.href,
-        API_PORT: "3192",
+        API_PORT: apiPort,
         NODE_ENV: "test",
         CLASSIN_API_BASE: "https://api.eeo.cn",
         CLASSIN_SID: "test",
@@ -85,7 +88,7 @@ async function main() {
         FEISHU_APP_SECRET: "",
         CLASSIN_DATA_DIRECTORY: ".data/" + schema,
         UPLOAD_DIRECTORY: ".data/" + schema + "/uploads",
-        BUSINESS_ORIGIN: "http://127.0.0.1:5177",
+        BUSINESS_ORIGIN: `http://127.0.0.1:${webPort},http://127.0.0.1:${teacherPort}`,
       },
       stdio: "inherit",
       detached: true,

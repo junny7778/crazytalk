@@ -102,10 +102,11 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
         ],
       });
       const updated = currentState.lessons[0];
-      expect(updated.teacherAttendance).toEqual(["迟到", "早退"]);
+      // V3：老师早退 6 分钟（>=5 分钟）直接归入「课中异常-老师早退」，优先于 <10 分钟迟到，保留原始迟到/早退分钟字段
+      expect(updated.teacherAttendance).toEqual(["早退"]);
       expect(updated.classInTeacherLateMinutes).toBe(6);
       expect(updated.classInTeacherEarlyMinutes).toBe(6);
-      expect(updated.classInTeacherExceptionMinutes).toBe(12);
+      expect(updated.classInTeacherExceptionMinutes).toBe(6);
     }
     {
       const { tx, start, end } = makeLessonAndTx();
@@ -190,8 +191,76 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
         ],
       });
       const updated = currentState.lessons[0];
-      expect(updated.attendance).toBe("老师缺席");
+      expect(updated.teacherAttendance).toEqual(["缺席"]);
+      expect(updated.studentAttendance).toEqual(["缺席"]);
+      expect(updated.status).toBe("待确认");
       expect(updated.deducted).toBe(false);
+      expect(updated.outcome?.compensatedUnits).toBeUndefined();
+    }
+  });
+
+  it("V3考勤分段：老师早退<5分 vs ≥5分、同时迟到早退(迟到>早退)、学员早退不误判缺席、师生双缺席不补偿", async () => {
+    // 1. 老师早退 6 分钟（≥5分）：标记早退（非缺席），不触发老师缺席补偿
+    {
+      const { tx, start, end } = makeLessonAndTx();
+      const balBefore = currentState.students[0].balance;
+      await applyClassInEvent(tx, {
+        Cmd: "Attendance",
+        CourseID: "100",
+        ClassID: "200",
+        ActionTime: end + 10,
+        ClassEndTime: end,
+        Data: [
+          { Uid: "t-uid", Identity: 3, FirstInTime: start, LastOutTime: end - 360, AttendanceTime: 1140 },
+          { Uid: "s-uid", Identity: 1, FirstInTime: start, LastOutTime: end, AttendanceTime: 1500 },
+        ],
+      });
+      const updated = currentState.lessons[0];
+      expect(updated.teacherAttendance).toEqual(["早退"]);
+      expect(updated.classInTeacherEarlySeconds).toBe(360);
+      expect(updated.classInTeacherExceptionMinutes).toBe(6);
+      expect(updated.status).toBe("待确认");
+      expect(currentState.students[0].balance).toBe(balBefore);
+    }
+
+    // 2. 老师迟到 3 分钟 + 轻微早退 2 分钟（<5分）：迟到 > 早退，只标记迟到且异常分钟数仅取迟到 3 分钟
+    {
+      const { tx, start, end } = makeLessonAndTx();
+      await applyClassInEvent(tx, {
+        Cmd: "Attendance",
+        CourseID: "100",
+        ClassID: "200",
+        ActionTime: end + 10,
+        ClassEndTime: end,
+        Data: [
+          { Uid: "t-uid", Identity: 3, FirstInTime: start + 180, LastOutTime: end - 120, AttendanceTime: 1200 },
+          { Uid: "s-uid", Identity: 1, FirstInTime: start, LastOutTime: end, AttendanceTime: 1500 },
+        ],
+      });
+      const updated = currentState.lessons[0];
+      expect(updated.teacherAttendance).toEqual(["迟到"]);
+      expect(updated.classInTeacherExceptionMinutes).toBe(3);
+      expect(updated.classInTeacherLateSeconds).toBe(180);
+      expect(updated.classInTeacherEarlySeconds).toBe(120);
+    }
+
+    // 3. 学员早退 12 分钟（正常进教室后提前离堂未再进）：仅记早退，不误判为学员缺席
+    {
+      const { tx, start, end } = makeLessonAndTx();
+      await applyClassInEvent(tx, {
+        Cmd: "Attendance",
+        CourseID: "100",
+        ClassID: "200",
+        ActionTime: end + 10,
+        ClassEndTime: end,
+        Data: [
+          { Uid: "t-uid", Identity: 3, FirstInTime: start, LastOutTime: end, AttendanceTime: 1500 },
+          { Uid: "s-uid", Identity: 1, FirstInTime: start, LastOutTime: end - 720, AttendanceTime: 780 },
+        ],
+      });
+      const updated = currentState.lessons[0];
+      expect(updated.teacherAttendance).toEqual(["正常"]);
+      expect(updated.studentAttendance).toEqual(["早退"]);
     }
   });
 
@@ -245,9 +314,9 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
       attendance: "正常",
       deducted: false,
       outcome: {
-        code: "post_cs_error_student_notified",
+        code: "post_error_student_notified",
         source: "manual",
-        note: "CS漏取消-学员已通知",
+        note: "操作失误-学员已通知",
       },
     });
     const balanceBefore = currentState.students[0].balance;
@@ -263,7 +332,7 @@ describe("ClassIn Attendance webhook D02/D03/D04 rules", () => {
       ],
     });
     const after = currentState.lessons[0];
-    expect(after.outcome?.code).toBe("post_cs_error_student_notified");
+    expect(after.outcome?.code).toBe("post_error_student_notified");
     expect(after.outcome?.compensatedUnits).toBeUndefined();
     expect(currentState.students[0].balance).toBe(balanceBefore);
   });

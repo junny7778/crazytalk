@@ -69,8 +69,11 @@ import {
   findTeacherAvailabilityChangeConflicts,
   suggestConflictFreeEffectiveDate,
   availabilitySummary,
+  pruneSlotLocksAfterAvailabilityChange,
+  summarizeTeacherSlotLocks,
   type Teacher,
 } from "@crazytalk/shared";
+import TeacherSlotLockPanel from "../../components/TeacherSlotLockPanel";
 import {
   Select,
   WeeklyAvailabilityEditor,
@@ -267,6 +270,8 @@ export default function Teachers() {
       "feedback",
       "training",
     ].find((value) => value === requestedTab) || "availability";
+  const availabilitySubtab = params.get("subtab") === "locks" ? "locks" : "hours";
+  const lockFilter = params.get("locks") === "only";
   const q = params.get("q") || "";
   const [listTab, setListTab] = useState<"list" | "comms" | "training">("list");
   const teacher = id ? indexes.teachersById.get(id) : undefined;
@@ -487,25 +492,42 @@ export default function Teachers() {
       render: (t: Teacher) => {
         const summary = availabilitySummary(t);
         const segments = summary.split("；");
+        const lockSum = summarizeTeacherSlotLocks(
+          data.teacherSlotLocks,
+          t.id,
+          DEMO_TODAY,
+        );
         return (
-          <Tooltip
-            title="可授课时间"
-            disabled={!t.availability.length}
-            content={
-              <div className="teacher-availability-tooltip-list">
-                {segments.map((segment, index) => (
-                  <div
-                    key={`${index}-${segment}`}
-                    className="teacher-availability-tooltip-item"
-                  >
-                    {segment}
-                  </div>
-                ))}
+          <div className="stack-xs">
+            <Tooltip
+              title="可授课时间"
+              disabled={!t.availability.length}
+              content={
+                <div className="teacher-availability-tooltip-list">
+                  {segments.map((segment, index) => (
+                    <div
+                      key={`${index}-${segment}`}
+                      className="teacher-availability-tooltip-item"
+                    >
+                      {segment}
+                    </div>
+                  ))}
+                </div>
+              }
+            >
+              <span className="teacher-availability-summary">{summary}</span>
+            </Tooltip>
+            {lockSum.hasAny && (
+              <div className="row wrap">
+                {lockSum.lockedCount > 0 && (
+                  <Badge tone="warning">已锁 {lockSum.lockedCount}</Badge>
+                )}
+                {lockSum.assignedCount > 0 && (
+                  <Badge tone="info">已分配 {lockSum.assignedCount}</Badge>
+                )}
               </div>
-            }
-          >
-            <span className="teacher-availability-summary">{summary}</span>
-          </Tooltip>
+            )}
+          </div>
         );
       },
     },
@@ -752,6 +774,8 @@ export default function Teachers() {
       (!training || (training === "completed" ? t.trained : !t.trained)) &&
       (so === "全部 SO" || t.so === so) &&
       (!teamFilter || (teamFilter === "__unassigned__" ? !t.team : t.team === teamFilter)) &&
+      (!lockFilter ||
+        summarizeTeacherSlotLocks(data.teacherSlotLocks, t.id, DEMO_TODAY).hasAny) &&
       `${t.name} ${t.teacherNumber} ${t.so}`.toLowerCase().includes(q.toLowerCase()),
   );
   const listPage = useListPage(filtered);
@@ -1261,8 +1285,54 @@ export default function Teachers() {
               ]}
             />
             <div style={{ marginTop: 24 }}>
-              {tab === "availability" ? (
+              {tab === "availability" ? (() => {
+                const teacherLockSummary = summarizeTeacherSlotLocks(
+                  data.teacherSlotLocks,
+                  teacher.id,
+                  DEMO_TODAY,
+                );
+                const lockTabLabel = teacherLockSummary.hasAny
+                  ? `锁课与解锁分配（已锁 ${teacherLockSummary.lockedCount} · 已分 ${teacherLockSummary.assignedCount}）`
+                  : "锁课与解锁分配";
+                const prunedLocksPreview =
+                  availabilityDraft && availabilityCandidate
+                    ? pruneSlotLocksAfterAvailabilityChange(
+                        data.teacherSlotLocks ?? [],
+                        scheduleEffectiveDate && scheduleEffectiveDate > DEMO_TODAY
+                          ? {
+                              ...teacher,
+                              pendingSchedule: {
+                                effectiveDate: scheduleEffectiveDate,
+                                slots: availabilityCandidate.availability,
+                              },
+                            }
+                          : availabilityCandidate,
+                        scheduleEffectiveDate && scheduleEffectiveDate > DEMO_TODAY
+                          ? scheduleEffectiveDate
+                          : DEMO_TODAY,
+                      ).prunedSlots
+                    : [];
+                return (
                 <div className="stack teacher-availability-panel">
+                  <div className="row between wrap">
+                    <Tabs
+                      value={availabilitySubtab}
+                      onChange={(nextSub) => {
+                        const next = new URLSearchParams(params);
+                        if (nextSub === "locks") next.set("subtab", "locks");
+                        else next.delete("subtab");
+                        setParams(next);
+                      }}
+                      items={[
+                        { value: "hours", label: "常规可用时间" },
+                        { value: "locks", label: lockTabLabel },
+                      ]}
+                    />
+                  </div>
+                  {availabilitySubtab === "locks" ? (
+                    <TeacherSlotLockPanel teacher={teacher} />
+                  ) : (
+                    <>
                   <dl className="teacher-profile-grid teacher-scheduling-summary" aria-label="排课信息">
                     <div>
                       <dt>开课日期</dt>
@@ -1318,6 +1388,15 @@ export default function Teachers() {
                       </span>
                     </div>
                   )}
+                  {prunedLocksPreview.length > 0 && (
+                    <div className="notice">
+                      <AlertTriangle size={18} />
+                      <span>
+                        调整后的开放时间缩减，保存时将同步清理 {prunedLocksPreview.length}{" "}
+                        处落出新开放范围的未来锁课/分配记录。
+                      </span>
+                    </div>
+                  )}
                   {can("availability.edit") && (
                     <div className="form-grid">
                       <Field
@@ -1370,8 +1449,11 @@ export default function Teachers() {
                       </div>
                     </details>
                   )}
+                    </>
+                  )}
                 </div>
-              ) : tab === "schedule" ? (
+                );
+              })() : tab === "schedule" ? (
                 <TeacherSchedule key={teacher.id} teacherId={teacher.id} />
               ) : tab === "students" ? (
                 <div className="stack">
@@ -1811,6 +1893,19 @@ export default function Teachers() {
                   <option key={p} value={p}>{p}</option>
                 ))}
               </Select>
+              <label className="select-row">
+                <input
+                  type="checkbox"
+                  checked={lockFilter}
+                  onChange={(event) => {
+                    const next = new URLSearchParams(params);
+                    if (event.target.checked) next.set("locks", "only");
+                    else next.delete("locks");
+                    setParams(next);
+                  }}
+                />
+                仅看含锁课老师
+              </label>
               <Button
                 size="sm"
                 variant="ghost"
@@ -2677,7 +2772,7 @@ export default function Teachers() {
               <AlertTriangle size={18} />
               <span>
                 {availabilityConflictBlock.mode === "clear_pending"
-                  ? `当前有 ${availabilityConflictBlock.conflicts.length} 节未开始课程依赖待生效课表，不可直接撤销；请先联系对应教务取消、改期或换老师后再撤销。`
+                  ? `当前有 ${availabilityConflictBlock.conflicts.length} 节未开始课程依赖待生效课表，不可直接撤销；请先联系对应教务取消课程或换老师后再撤销。`
                   : `调整后的可用时间与 ${availabilityConflictBlock.conflicts.length} 节未开始课程存在时间冲突，为避免既定课程落入不可授课时段或漏算薪资，不可直接保存。`}
               </span>
             </div>
@@ -2734,12 +2829,12 @@ export default function Teachers() {
               <strong>处理方式</strong>
               {availabilityConflictBlock.mode === "clear_pending" ? (
                 <p className="muted">
-                  请联系上述负责教务将相关课次取消、改期或更换老师后，再重新撤销待生效课表。
+                  请联系上述负责教务将相关课次取消后重新排课或更换老师，再重新撤销待生效课表。
                 </p>
               ) : (
                 <ul>
                   <li>
-                    <strong>处理已有课程</strong>：联系上述负责教务取消、改期或更换老师后，再重新保存。
+                    <strong>处理已有课程</strong>：联系上述负责教务取消课程（如需调整时间请先取消再重新排课）或更换老师后，再重新保存。
                   </li>
                   <li>
                     <strong>延后课表生效日期</strong>：

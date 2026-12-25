@@ -177,7 +177,11 @@ describe("学员事件驱动档案体验", () => {
   });
 
   it("停课后完整查看档案与服务记录，展示原因并只提供复课入口", async () => {
-    const learner = demoRepository.read().students[0];
+    const state = demoRepository.read();
+    const learner = state.students[0];
+    for (const l of state.lessons.filter((item) => item.studentId === learner.id && item.status === "未开始")) {
+      demoRepository.execute({ type: "lesson.cancel", id: l.id, responsibility: "学员", kind: "停课", outcomeCategory: "student_stop", reason: "停课前取消未开始课程" });
+    }
     demoRepository.execute({
       type: "student.lifecycle",
       studentId: learner.id,

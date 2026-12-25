@@ -331,18 +331,22 @@ it("固定课单次调课保留原计划位置，不误判缺口或重复补排"
     kind: "固定课",
     material: student.material,
   }).data;
-  const moved = transition(booked, {
-    type: "lesson.reschedule",
+  // 单节调课下线：取消原课后重新排课即可完成档期调整
+  const cancelled = transition(booked, {
+    type: "lesson.cancel",
     id: booked.lessons[0].id,
-    teacherId: teacher.id,
-    date: "2026-11-25",
-    time: "19:00",
+    responsibility: "学员",
+    kind: "换时间",
     reason: "本周临时调整",
   }).data;
-  expect(getStudentScheduleProgress(moved, student.id, target).complete).toBe(
-    true,
-  );
-  expect(
-    getTeacherScheduleMatch(moved, teacher.id, student.id, target).slots,
-  ).toEqual([]);
+  const rebooked = transition(cancelled, {
+    type: "lesson.schedule",
+    studentId: student.id,
+    teacherId: teacher.id,
+    slots: [{ date: "2026-11-25", time: "19:00" }],
+    duration: 50,
+    kind: "临时课",
+    material: student.material,
+  }).data;
+  expect(rebooked.lessons.some((l) => l.date === "2026-11-25" && l.time === "19:00")).toBe(true);
 });

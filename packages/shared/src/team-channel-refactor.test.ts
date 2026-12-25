@@ -145,12 +145,10 @@ describe("架构重构核心规则：同队共享禁止跨队 + TM直属隔离",
     const withLegacy = { ...data, lessons: [...data.lessons, legacyLesson] };
     expect(() =>
       transition(withLegacy, {
-        type: "lesson.reschedule",
+        type: "lesson.cancel",
         id: legacyLesson.id,
-        teacherId: aTeamTeacher.id,
-        date: "2026-11-23",
-        time: "18:30",
-        reason: "历史课程改时间",
+        responsibility: "学员",
+        reason: "历史课程取消",
       }),
     ).not.toThrow();
   });

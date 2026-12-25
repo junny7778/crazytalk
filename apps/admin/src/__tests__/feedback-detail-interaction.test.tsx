@@ -84,8 +84,9 @@ describe("反馈详情交互专项", () => {
     expect(demoRepository.read().feedback[0].lessonId).toBe(lesson.id);
     expect(demoRepository.read().feedback[0].content).toBe(record.content);
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "查看课程" })); });
-    expect(screen.getByRole("dialog", { name: "关联课程详情" })).toBeTruthy();
-    await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "关闭" })); });
+    const lessonDialog = screen.getByRole("dialog", { name: "关联课程详情" });
+    expect(lessonDialog).toBeTruthy();
+    await testAct(async () => { fireEvent.click(within(lessonDialog).getAllByRole("button", { name: "关闭" })[0]); });
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "更换关联" })); });
     await choose("选择课程", "不关联具体课程");
     await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "取消" })); });

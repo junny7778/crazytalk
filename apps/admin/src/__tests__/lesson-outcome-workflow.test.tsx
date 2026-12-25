@@ -11,7 +11,8 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { DemoProvider } from "@crazytalk/shared/react";
+import { useEffect } from "react";
+import { DemoProvider, useDemo } from "@crazytalk/shared/react";
 import { ToastProvider } from "@crazytalk/ui";
 import {
   DEMO_TODAY,
@@ -27,6 +28,7 @@ import {
 } from "../../../../packages/shared/src/repository";
 import App from "../App";
 import { StudentLessonDrawer } from "../components/StudentLessonDrawer";
+import { StudentActionModal } from "../components/StudentActions";
 import StudentCredits from "../components/StudentCredits";
 import { VerifyExternalCancelModal } from "../components/VerifyExternalCancelModal";
 
@@ -242,7 +244,7 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
           studentAttendance: ["正常"],
           deducted: true,
           confirmedUnits: 1,
-          outcome: { code: "in_teacher_early", source: "manual", minutes: 4 },
+          outcome: { code: "completed_teacher_early", source: "manual", minutes: 4 },
         },
         {
           ...template,
@@ -253,7 +255,7 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
           attendance: "正常",
           deducted: false,
           outcome: {
-            code: "post_cs_error_student_notified",
+            code: "post_error_student_notified",
             source: "manual",
           },
         },
@@ -263,9 +265,13 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
           date: "2026-10-31",
           time: "10:00",
           status: "已取消",
-          outcome: { code: "pre_change_teacher", source: "system" },
+          outcome: {
+            code: "pre_student_cancel_gt_3h",
+            category: "change_teacher",
+            source: "system",
+          },
           cancellation: {
-            responsibility: "平台",
+            responsibility: "学员",
             kind: "换老师",
             at: "2026-10-25T10:00:00+08:00",
             waived: false,
@@ -277,51 +283,74 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
     mountNode(`/lessons?student=${studentId}`);
     await screen.findByRole("table");
 
-    // 1a. 各二级状态、已豁免、早退分钟数、补偿徽章均准确渲染
-    const rowAbsent = within(
-      screen.getByRole("row", { name: "课程 ui-teacher-absent-50m" }),
-    );
-    expect(rowAbsent.getByText("课中-老师缺席")).toBeTruthy();
+    // 1a. 独立三列（一级状态 / 二级状态 / 业务分类）与已豁免、早退分钟数、补偿徽章均准确渲染
+    const rowAbsentEl = screen.getByRole("row", {
+      name: "课程 ui-teacher-absent-50m",
+    });
+    const rowAbsent = within(rowAbsentEl);
+    const absentCells = within(rowAbsentEl).getAllByRole("cell");
+    expect(within(absentCells[6]).getByText("课中异常")).toBeTruthy();
+    expect(within(absentCells[7]).getByText("老师缺席")).toBeTruthy();
+    expect(within(absentCells[8]).getByText("—")).toBeTruthy();
     expect(rowAbsent.getByText("补偿 +2")).toBeTruthy();
 
     const rowEarly = within(
       screen.getByRole("row", { name: "课程 ui-teacher-early" }),
     );
-    expect(rowEarly.getByText("课中-老师早退（4分）")).toBeTruthy();
+    expect(rowEarly.getByText("完课")).toBeTruthy();
+    expect(rowEarly.getByText("老师早退（4分）")).toBeTruthy();
 
     const rowWaived = within(
       screen.getByRole("row", { name: "课程 ui-cancel-waived" }),
     );
-    expect(rowWaived.getByText("课前-学员3h内取消")).toBeTruthy();
+    expect(rowWaived.getByText("课前取消")).toBeTruthy();
+    expect(rowWaived.getByText("学员3h内取消")).toBeTruthy();
+    expect(rowWaived.getByText("学员取消")).toBeTruthy();
     expect(rowWaived.getByText("已豁免")).toBeTruthy();
     expect(rowWaived.queryByText("学员缺席")).toBeNull();
 
     const rowCs = within(
       screen.getByRole("row", { name: "课程 ui-cs-stu" }),
     );
-    expect(rowCs.getByText("课后-CS操作失误-学员已通知")).toBeTruthy();
+    expect(rowCs.getByText("课后异常")).toBeTruthy();
+    expect(rowCs.getByText("操作失误-学员已通知")).toBeTruthy();
 
-    // 1b. 一级筛选「课前取消」-> 只剩 3 条课前取消记录（含拆分的 课前-换老师）
-    await choose(screen, "处理状态", "课前取消");
+    const rowChangeTeacher = within(
+      screen.getByRole("row", { name: "课程 ui-change-teacher" }),
+    );
+    expect(rowChangeTeacher.getByText("课前取消")).toBeTruthy();
+    expect(rowChangeTeacher.getByText("学员3h前取消")).toBeTruthy();
+    expect(rowChangeTeacher.getByText("换老师")).toBeTruthy();
+
+    // 1b. 一级筛选「课前取消」-> 只剩 3 条课前取消记录（含三级业务分类 换老师）
+    await choose(screen, "一级状态", "课前取消");
     expect(screen.getByText("共 3 节课")).toBeTruthy();
     expect(
       screen.getByRole("row", { name: "课程 ui-change-teacher" }),
     ).toBeTruthy();
 
-    // 1c. 联动二级筛选「课前-老师取消1-5天」-> 只剩 1 条
-    await choose(screen, "细分状态", "课前-老师取消1-5天");
+    // 1c. 三级联动筛选「业务分类 = 换老师」-> 只剩 1 条
+    await choose(screen, "业务分类", "换老师");
+    expect(screen.getByText("共 1 节课")).toBeTruthy();
+    expect(
+      screen.getByRole("row", { name: "课程 ui-change-teacher" }),
+    ).toBeTruthy();
+
+    // 1d. 清除业务分类后联动二级筛选「老师取消1-5天」-> 只剩 1 条
+    await choose(screen, "业务分类", "全部业务分类");
+    await choose(screen, "二级状态", "老师取消1-5天");
     expect(screen.getByText("共 1 节课")).toBeTruthy();
     expect(
       screen.getByRole("row", { name: "课程 ui-cancel-1-5d" }),
     ).toBeTruthy();
 
-    // 1d. 切换一级到「课后异常」-> 自动清空不匹配的二级筛选，展示课后异常
-    await choose(screen, "处理状态", "课后异常");
+    // 1e. 切换一级到「课后异常」-> 自动清空不匹配的二级筛选，展示课后异常
+    await choose(screen, "一级状态", "课后异常");
     expect(screen.getByText("共 1 节课")).toBeTruthy();
     expect(screen.getByRole("row", { name: "课程 ui-cs-stu" })).toBeTruthy();
 
-    // 1e. 导出 CSV 包含一级状态、二级状态与自动补偿列
-    await choose(screen, "处理状态", "全部状态");
+    // 1f. 导出 CSV 包含一级状态、二级状态、业务分类与自动补偿列
+    await choose(screen, "一级状态", "全部一级状态");
     const createObjUrl = vi.fn((_blob: Blob) => "blob:csv-test");
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
@@ -339,10 +368,12 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
       });
       expect(csv).toContain("一级状态");
       expect(csv).toContain("二级状态");
+      expect(csv).toContain("业务分类");
       expect(csv).toContain("自动补偿");
-      expect(csv).toContain("课中-老师缺席");
+      expect(csv).toContain("老师缺席");
+      expect(csv).toContain("换老师");
       expect(csv).toContain("+2");
-      expect(csv).toContain("课后-CS操作失误-学员已通知");
+      expect(csv).toContain("操作失误-学员已通知");
     } finally {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
@@ -433,14 +464,15 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
       fireEvent.click(screen.getByRole("button", { name: "取消课程" }));
     });
     const cancelDialog = within(screen.getByRole("dialog", { name: "课程详情" }));
-    await choose(cancelDialog, "取消原因方", "老师");
+    await choose(cancelDialog, "取消发起方", "TM / 老师发起");
     await testAct(async () => {
       fireEvent.change(cancelDialog.getByLabelText("实际取消时间"), {
         target: { value: "2026-11-07T19:00" },
       });
     });
-    expect(cancelDialog.getByText(/课前-老师取消1-5天/)).toBeTruthy();
-    expect(cancelDialog.getByText(/0\.5 节课/)).toBeTruthy();
+    expect(cancelDialog.getByText(/二级：老师取消1-5天/)).toBeTruthy();
+    expect(cancelDialog.getByText(/业务分类：老师请假\/取消/)).toBeTruthy();
+    expect(cancelDialog.queryByText(/学员端：|老师端：/)).toBeNull();
     await testAct(async () => {
       fireEvent.change(cancelDialog.getByLabelText("取消原因"), {
         target: { value: "老师提前3天请假" },
@@ -450,8 +482,11 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
     await waitFor(() =>
       expect(
         demoRepository.read().lessons.find((l) => l.id === teacherCancelId)
-          ?.outcome?.code,
-      ).toBe("pre_teacher_cancel_1_5d"),
+          ?.outcome,
+      ).toMatchObject({
+        code: "pre_teacher_cancel_1_5d",
+        category: "teacher_leave",
+      }),
     );
     const tcRows = halfMonthStatement(
       demoRepository.read(),
@@ -459,7 +494,9 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
       "2026-11-1",
       Date.parse("2026-11-16T01:00:00+08:00"),
     ).rows.filter((r) => r.source === teacherCancelId);
-    expect(tcRows.map((r) => [r.title, r.teacher])).toEqual([["老师取消", -90]]);
+    expect(tcRows.map((r) => [r.title, r.teacher])).toEqual([
+      ["老师取消1-5天", -50],
+    ]);
     v1.unmount();
 
     // 2b. 入口 2：核实外部取消 — 学员 3h 内取消并勾选使用 1 次新购免扣权益
@@ -480,7 +517,7 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
         target: { value: "2026-11-05T18:00" },
       });
     });
-    expect(extDialog.getByText(/课前-学员3h内取消/)).toBeTruthy();
+    expect(extDialog.getByText(/二级：学员3h内取消/)).toBeTruthy();
     await testAct(async () => {
       fireEvent.click(
         extDialog.getByRole("checkbox", { name: /使用 1 次新购免扣权益/ }),
@@ -650,7 +687,7 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
       ];
     });
 
-    // 3a. 入口 4：核实 课后-CS操作失误-学员已通知 -> 学员不扣课，老师 NP 100% (180/60)
+    // 3a. 入口 4：核实 课后-操作失误-学员已通知 -> 学员不扣课，老师 NP 固定 +50 / SO 0
     const v1 = mountNode(`/lessons?lesson=${csStuId}`);
     const d1 = within(await screen.findByRole("dialog", { name: "课程详情" }));
     await testAct(async () => {
@@ -658,7 +695,7 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
     });
     const r1 = within(screen.getByRole("dialog", { name: "核实上课记录" }));
     await choose(r1, "一级状态", "课后异常");
-    await choose(r1, /核实结论/, "课后-CS操作失误-学员已通知");
+    await choose(r1, /核实结论/, "操作失误-学员已通知");
     await testAct(async () => {
       fireEvent.change(r1.getByRole("textbox", { name: /核实依据/ }), {
         target: { value: "学员提前通知但CS漏取消，老师空等" },
@@ -669,11 +706,11 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
       expect(
         demoRepository.read().lessons.find((l) => l.id === csStuId)?.outcome
           ?.code,
-      ).toBe("post_cs_error_student_notified"),
+      ).toBe("post_error_student_notified"),
     );
     v1.unmount();
 
-    // 3b. 入口 4：核实 课后-CS操作失误-老师已通知 -> 学员不扣课，老师不计薪
+    // 3b. 入口 4：核实 课后-操作失误-老师已通知 -> 学员不扣课，老师不计薪不扣款，无 PAB
     const v2 = mountNode(`/lessons?lesson=${csTeaId}`);
     const d2 = within(await screen.findByRole("dialog", { name: "课程详情" }));
     await testAct(async () => {
@@ -681,7 +718,7 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
     });
     const r2 = within(screen.getByRole("dialog", { name: "核实上课记录" }));
     await choose(r2, "一级状态", "课后异常");
-    await choose(r2, /核实结论/, "课后-CS操作失误-老师已通知");
+    await choose(r2, /核实结论/, "操作失误-老师已通知");
     await testAct(async () => {
       fireEvent.change(r2.getByRole("textbox", { name: /核实依据/ }), {
         target: { value: "老师已请假但CS漏操作" },
@@ -692,11 +729,11 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
       expect(
         demoRepository.read().lessons.find((l) => l.id === csTeaId)?.outcome
           ?.code,
-      ).toBe("post_cs_error_teacher_notified"),
+      ).toBe("post_error_teacher_notified"),
     );
     v2.unmount();
 
-    // 3c. 入口 5：已取消课程支持打开「更正结果」改为 课前-老师请假>5天 -> 消除原 24h 内 2x 扣款
+    // 3c. 入口 5：已取消课程支持打开「更正结果」改为 老师请假>5天 + 业务分类 老师课表调整 -> 消除原 24h 内扣款
     const v3 = mountNode(
       "/students",
       <StudentLessonDrawer lessonId={cancelledId} onClose={() => {}} />,
@@ -705,22 +742,25 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
     await testAct(async () => {
       fireEvent.click(d3.getByRole("button", { name: "更正结果" }));
     });
-    await choose(d3, "二级状态", "课前-老师请假>5天");
+    await choose(d3, "二级状态", "老师请假>5天");
+    await choose(d3, "业务分类", "老师课表调整");
     await testAct(async () => {
       fireEvent.change(d3.getByLabelText("更正原因"), {
-        target: { value: "核实老师已提前6天请假，消除误扣" },
+        target: { value: "核实老师已提前6天调课表，消除误扣" },
       });
       fireEvent.click(d3.getByRole("button", { name: "保存更正" }));
     });
     await waitFor(() =>
       expect(
-        demoRepository.read().lessons.find((l) => l.id === cancelledId)?.outcome
-          ?.code,
-      ).toBe("pre_teacher_leave_gt_5d"),
+        demoRepository.read().lessons.find((l) => l.id === cancelledId)?.outcome,
+      ).toMatchObject({
+        code: "pre_teacher_leave_gt_5d",
+        category: "teacher_schedule_adjust",
+      }),
     );
     v3.unmount();
 
-    // 核对 2026-11-1 薪资明细：CS失误-学员已通知(+180/+60)、CS失误-老师已通知(无)、更正后>5天请假(无扣款)
+    // 核对 2026-11-1 薪资明细：操作失误-学员已通知(+50/0)、操作失误-老师已通知(无)、更正后>5天请假(无扣款)
     const novRows = halfMonthStatement(
       demoRepository.read(),
       demoRepository.read().teachers.find((t) => t.id === teacherId)!,
@@ -728,9 +768,9 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
       Date.parse("2026-11-16T01:00:00+08:00"),
     ).rows;
     expect(novRows.find((r) => r.source === csStuId)).toMatchObject({
-      title: "NP CS失误（学员已通知）",
-      teacher: 180,
-      office: 60,
+      title: "NP 操作失误（学员已通知）",
+      teacher: 50,
+      office: 0,
     });
     expect(novRows.find((r) => r.source === csTeaId)).toBeUndefined();
     expect(novRows.find((r) => r.source === cancelledId)).toBeUndefined();
@@ -770,5 +810,141 @@ describe("二级课程状态体系 · 管理端全链路 UI 专项测试", () =>
     ).toBeUndefined();
     expect(demoRepository.read().students[0].balance).toBe(70);
     v4.unmount();
+  });
+
+  it("4. 课前 3h 硬拦截（不可调课/无权益不可取消）与 换老师/停课 前置清课强拦截 UI 核验", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(
+      Date.parse(`${DEMO_TODAY}T18:00:00+08:00`),
+    );
+    configureBusinessClock(Date.parse(`${DEMO_TODAY}T18:00:00+08:00`));
+    let studentId = "";
+    let teacherId = "";
+    let opsAccountId = "";
+    const in2hLessonId = "ui-in-2h-blocked";
+    const futureLessonId = "ui-future-block-action";
+
+    saveState((data) => {
+      const { student, teacher, template } = makeBaseFixture(data);
+      studentId = student.id;
+      teacherId = teacher.id;
+      student.teacherId = teacher.id;
+      // 模拟普通 CS 身份（归属该学员）且本套餐 1 次免扣权益已用尽
+      const opsAccount =
+        data.accounts.find((a) => a.id === student.ownerAccountId && a.roleId === "ops") ??
+        data.accounts.find((a) => a.roleId === "ops")!;
+      student.ownerAccountId = opsAccount.id;
+      student.owner = opsAccount.name;
+      opsAccountId = opsAccount.id;
+      data.lessons = [
+        {
+          ...template,
+          id: "ui-used-waiver-before",
+          date: "2026-10-25",
+          time: "19:00",
+          status: "已取消",
+          outcome: {
+            code: "pre_student_cancel_lt_3h",
+            category: "student_cancel",
+            source: "manual",
+            waived: true,
+            waiverType: "entitlement",
+          },
+          cancellation: {
+            responsibility: "学员",
+            kind: "学员取消",
+            at: "2026-10-25T17:30:00+08:00",
+            waived: true,
+            waiverType: "entitlement",
+          },
+        },
+        {
+          ...template,
+          id: in2hLessonId,
+          date: DEMO_TODAY,
+          time: "20:00",
+          status: "未开始",
+          attendance: "正常",
+          classInAttendanceReceived: false,
+          teacherIn: "",
+          teacherOut: "",
+          studentIn: "",
+          studentOut: "",
+        },
+        {
+          ...template,
+          id: futureLessonId,
+          date: "2026-11-05",
+          time: "19:00",
+          status: "未开始",
+          attendance: "正常",
+          classInAttendanceReceived: false,
+          teacherIn: "",
+          teacherOut: "",
+          studentIn: "",
+          studentOut: "",
+        },
+      ];
+    });
+
+    function AsOps({ children }: { children: React.ReactNode }) {
+      const { setRole } = useDemo();
+      useEffect(() => {
+        setRole("ops", false, opsAccountId);
+      }, [setRole]);
+      return <>{children}</>;
+    }
+
+    // 4a. 距开课不足 3h 且无权益、非组长：详情抽屉不提供调课入口，「不可取消」禁用并给出明确提示
+    const v1 = mountNode(
+      `/students/${studentId}`,
+      <AsOps>
+        <StudentLessonDrawer lessonId={in2hLessonId} onClose={() => {}} />
+      </AsOps>,
+    );
+    const d1 = within(screen.getByRole("dialog", { name: "课程详情" }));
+    await waitFor(() => {
+      expect(d1.queryByRole("button", { name: /调课/ })).toBeNull();
+      const cancelBtn = d1.getByRole("button", { name: "不可取消" });
+      expect((cancelBtn as HTMLButtonElement).disabled).toBe(true);
+    });
+    expect(d1.getByText(/距离开课不足 3 小时且无可用免扣权益，不可取消/)).toBeTruthy();
+    v1.unmount();
+
+    // 4b. 学员仍有未开始课程时，「换老师」与「停课」弹窗直接拦截，列出未取消课程且禁用确认按钮
+    const currentStudent = demoRepository
+      .read()
+      .students.find((s) => s.id === studentId)!;
+    const v2 = mountNode(
+      `/students/${studentId}`,
+      <StudentActionModal
+        action="changeTeacher"
+        student={currentStudent}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText(/暂不可办理换老师/)).toBeTruthy();
+    expect(screen.getByText(/距开课不足 3h/)).toBeTruthy();
+    expect(screen.getByText(/≥3h 可去取消/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: "确认保存" }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    v2.unmount();
+
+    const v3 = mountNode(
+      `/students/${studentId}`,
+      <StudentActionModal
+        action="停课"
+        student={currentStudent}
+        onClose={() => {}}
+      />,
+    );
+    expect(screen.getByText(/仍有 2 节未开始课程未取消，请先取消后再办理停课/)).toBeTruthy();
+    expect(
+      (screen.getByRole("button", { name: /确认/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    v3.unmount();
+    expect(teacherId).toBeTruthy();
   });
 });

@@ -248,9 +248,10 @@ export function getStudentCancelEntitlement(
       continue;
     }
 
-    // 2. In-class student absence (shares the exact same 1-per-package quota)
+    // 2. In-class student absence or both-absent (shares the exact same 1-per-package quota)
     if (
-      lesson.outcome?.code === "in_student_absent" &&
+      (lesson.outcome?.code === "in_student_absent" ||
+        lesson.outcome?.code === "in_both_absent") &&
       lesson.outcome.waived
     ) {
       if (lesson.outcome.waiverType === "leader_override") overrideCount++;
@@ -274,4 +275,17 @@ export function accountBalanceAlignmentIssue(data: DemoState, studentId: string)
   const sources = (data.orders ?? []).filter(order => order.studentIds.some(id => account.studentIds.includes(id)));
   return sources.length > 1 || sources.some(order => order.studentIds.length !== account.studentIds.length || order.studentIds.some(id => !account.studentIds.includes(id)))
     ? "账号与历史余额成员未统一，请先核实余额并重新关联 ClassIn 账号" : "";
+}
+
+export function refundMemberIds(data: DemoState, studentId: string): Set<string> {
+  const members = new Set(sharedBalanceGroup(data, studentId).members);
+  for (const member of [...members]) {
+    for (const account of data.classInAccounts ?? []) {
+      if (account.studentIds.includes(member)) {
+        account.studentIds.forEach((id) => members.add(id));
+      }
+    }
+    sharedBalanceGroup(data, member).members.forEach((id) => members.add(id));
+  }
+  return members;
 }

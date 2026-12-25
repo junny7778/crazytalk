@@ -113,9 +113,9 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
     // 未选星时即已展示截图上传区
     expect(form.getByLabelText("反馈截图")).toBeTruthy();
 
-    // 选择 5 星但不传截图，提交时应被拦截并提示必填
+    // 选择综合评价 5 星但不传截图，提交时应被拦截并提示必填
     await testAct(async () => {
-      fireEvent.click(form.getByRole("combobox", { name: /星级评价/ }));
+      fireEvent.click(form.getByRole("combobox", { name: /综合评价/ }));
     });
     await testAct(async () => {
       fireEvent.click(screen.getByRole("option", { name: "5 星" }));
@@ -131,12 +131,20 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
     expect(form.getByText("1、2、5 星回访请至少上传 1 张反馈截图")).toBeTruthy();
     expect(screen.getByRole("dialog", { name: "记录回访" })).toBeTruthy();
 
-    // 切换为 3 星，无需截图即可直接保存
+    // 切换综合评价为 3 星、同时设置上课状态为 5 星，无需截图即可直接保存（仅综合评价触发截图必填）
+    const overallSelect = form.getByRole("combobox", { name: /综合评价/ });
     await testAct(async () => {
-      fireEvent.click(form.getByRole("combobox", { name: /星级评价/ }));
+      fireEvent.click(overallSelect);
     });
     await testAct(async () => {
       fireEvent.click(screen.getByRole("option", { name: "3 星" }));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(overallSelect));
+    await testAct(async () => {
+      fireEvent.click(form.getByRole("combobox", { name: /上课状态/ }));
+    });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "5 星" }));
     });
     await testAct(async () => {
       fireEvent.click(form.getByRole("button", { name: "确认保存" }));
@@ -158,7 +166,7 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
     const contentBox = form.getByRole("textbox", { name: /回访内容/ });
 
     await testAct(async () => {
-      fireEvent.click(form.getByRole("combobox", { name: /星级评价/ }));
+      fireEvent.click(form.getByRole("combobox", { name: /综合评价/ }));
     });
     await testAct(async () => {
       fireEvent.click(screen.getByRole("option", { name: "5 星" }));
@@ -252,11 +260,19 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
     await testAct(async () => {
       fireEvent.click(within(tagGroup).getByRole("checkbox", { name: "首周" }));
     });
+    const overallSelect = form.getByRole("combobox", { name: /综合评价/ });
     await testAct(async () => {
-      fireEvent.click(form.getByRole("combobox", { name: /星级评价/ }));
+      fireEvent.click(overallSelect);
     });
     await testAct(async () => {
       fireEvent.click(screen.getByRole("option", { name: "5 星" }));
+    });
+    await waitFor(() => expect(document.activeElement).toBe(overallSelect));
+    await testAct(async () => {
+      fireEvent.click(form.getByRole("combobox", { name: /上课状态/ }));
+    });
+    await testAct(async () => {
+      fireEvent.click(screen.getByRole("option", { name: "4 星" }));
     });
     await testAct(async () => {
       fireEvent.change(contentBox, { target: { value: "三张截图回访测试" } });
@@ -268,7 +284,7 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
       expect(screen.queryByRole("dialog", { name: "记录回访" })).toBeNull(),
     );
 
-    // 7. 服务记录列表中可直接看到这 3 张截图、标题行展示月份与标签及星级、正文为纯净文本
+    // 7. 服务记录列表中可直接看到这 3 张截图、标题行展示月份与标签及综合评价/上课状态、正文为纯净文本
     expect(screen.getByRole("button", { name: "查看截图 粘贴截图.png" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "查看截图 拖拽图.png" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "查看截图 选择图.jpg" })).toBeTruthy();
@@ -276,13 +292,17 @@ describe("回访与反馈截图粘贴、拖拽、必填联动及回访详情展�
     const visitArticle = screen.getByText("三张截图回访测试", { exact: true }).closest("article")!;
     expect(within(visitArticle).getByText("2026-10")).toBeTruthy();
     expect(within(visitArticle).getByText("首周")).toBeTruthy();
-    expect(within(visitArticle).getByText("5 星")).toBeTruthy();
+    expect(within(visitArticle).getByText("综合 5 星")).toBeTruthy();
+    expect(within(visitArticle).getByText("上课状态 4 星")).toBeTruthy();
     await testAct(async () => {
       fireEvent.click(within(visitArticle).getByRole("button", { name: "查看详情" }));
     });
 
     const drawer = within(await screen.findByRole("dialog", { name: "回访记录" }));
+    expect(drawer.getByText("综合评价")).toBeTruthy();
     expect(drawer.getByText("5 星")).toBeTruthy();
+    expect(drawer.getByText("上课状态")).toBeTruthy();
+    expect(drawer.getByText("4 星")).toBeTruthy();
     expect(drawer.getByText("三张截图回访测试")).toBeTruthy();
     const drawerShot = drawer.getByRole("button", { name: "查看截图 粘贴截图.png" });
     await testAct(async () => {

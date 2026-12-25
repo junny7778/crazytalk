@@ -3,6 +3,7 @@ import {
   resolveLessonOutcome,
   type Lesson,
   type LessonPrimaryStatus,
+  type ServiceTask,
 } from "@crazytalk/shared";
 
 const LEGACY_STATUS_LABELS: Record<Lesson["status"], string> = {
@@ -16,29 +17,35 @@ const LEGACY_STATUS_LABELS: Record<Lesson["status"], string> = {
 export function calendarLessonStatus(
   input: Lesson | Lesson["status"],
   now = operationsNow(),
+  tasks?: Pick<ServiceTask, "sourceType" | "sourceId" | "lessonIds" | "status">[],
 ) {
   if (typeof input === "string") {
     return LEGACY_STATUS_LABELS[input] ?? input;
   }
-  return resolveLessonOutcome(input, now).uiLabel;
+  return resolveLessonOutcome(input, now, tasks).uiLabel;
 }
 
 export function calendarLessonPrimary(
   lesson: Lesson,
   now = operationsNow(),
+  tasks?: Pick<ServiceTask, "sourceType" | "sourceId" | "lessonIds" | "status">[],
 ): LessonPrimaryStatus {
-  return resolveLessonOutcome(lesson, now).primary;
+  return resolveLessonOutcome(lesson, now, tasks).primary;
 }
 
 export function CalendarStatusLegend({
   lessons,
   availability = false,
+  tasks,
 }: {
   lessons: Lesson[];
   availability?: boolean;
+  tasks?: Pick<ServiceTask, "sourceType" | "sourceId" | "lessonIds" | "status">[];
 }) {
   const now = operationsNow();
-  const primaries = [...new Set(lessons.map((lesson) => calendarLessonPrimary(lesson, now)))];
+  const primaries = [
+    ...new Set(lessons.map((lesson) => calendarLessonPrimary(lesson, now, tasks))),
+  ];
   return (
     <div className="calendar-status-legend" aria-label="课程状态图例">
       {availability && (

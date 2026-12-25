@@ -2,8 +2,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle, Clock3, Info, ShieldAlert } from "lucide-react";
 import {
+  formatBookingLeadTime,
   formatCancellationLead,
   formatClassInDevice,
+  formatStudentProgress,
   getStateIndexes,
   hasPostClassPhoto,
   isAwaitingAttendanceReceipt,
@@ -307,6 +309,13 @@ export default function LessonDetailView({
     hasSyncIssue(lesson) ||
     lesson.syncState === "uncertain" ||
     lesson.syncState === "blocked";
+  const hasBookingRuleNotice = Boolean(
+    lesson.bookingRuleMeta &&
+      (lesson.bookingRuleMeta.nearTerm ||
+        lesson.bookingRuleMeta.overrideWithin30m ||
+        lesson.bookingRuleMeta.overridePreFirstLesson ||
+        lesson.bookingRuleMeta.overrideNoLessonAfterCutoff),
+  );
 
   const teacherDeviceLabel = formatClassInDevice(teacherDevice);
   const studentDeviceLabel = formatClassInDevice(studentDevice);
@@ -317,7 +326,13 @@ export default function LessonDetailView({
         <div className="sc-cancel-summary-head">
           <h3>课程信息</h3>
           <div className="sc-detail-badges">
-            <Badge tone={statusTone}>{statusLabel}</Badge>
+            <Badge tone={statusTone}>{resolved.primary}</Badge>
+            {resolved.subLabel && (
+              <Badge tone={statusTone}>{resolved.subLabel}</Badge>
+            )}
+            {resolved.categoryLabel && (
+              <Badge tone="neutral">{resolved.categoryLabel}</Badge>
+            )}
             {resolved.waived && (
               <Badge tone="info">已豁免</Badge>
             )}
@@ -326,6 +341,18 @@ export default function LessonDetailView({
             ) : null}
             {networkBadge && (
               <Badge tone={networkBadge.tone}>{networkBadge.label}</Badge>
+            )}
+            {lesson.bookingRuleMeta?.overrideWithin30m ? (
+              <Badge tone="danger">特批 · 课前30分钟内</Badge>
+            ) : lesson.bookingRuleMeta?.overridePreFirstLesson ? (
+              <Badge tone="warning">特批 · 首节前</Badge>
+            ) : lesson.bookingRuleMeta?.overrideNoLessonAfterCutoff ? (
+              <Badge tone="warning">特批 · 无课日禁约</Badge>
+            ) : lesson.bookingRuleMeta?.nearTerm ? (
+              <Badge tone="warning">临近约课</Badge>
+            ) : null}
+            {lesson.slotLockMeta && (
+              <Badge tone="info">解锁分配课节</Badge>
             )}
             {lesson.conflict && (
               <Badge tone="danger">{lessonConflictLabel(data, lesson)}</Badge>
@@ -365,6 +392,18 @@ export default function LessonDetailView({
             <dd>{lesson.material || "未填写"}</dd>
           </div>
           <div>
+            <dt>一级状态</dt>
+            <dd>{resolved.primary}</dd>
+          </div>
+          <div>
+            <dt>二级状态</dt>
+            <dd>{resolved.subLabel || "—"}</dd>
+          </div>
+          <div>
+            <dt>业务分类</dt>
+            <dd>{resolved.categoryLabel || "—"}</dd>
+          </div>
+          <div>
             <dt>考勤情况</dt>
             <dd>{attendanceSummaryText}</dd>
           </div>
@@ -374,6 +413,8 @@ export default function LessonDetailView({
       {extraTopContent}
 
       {(lesson.conflict ||
+        hasBookingRuleNotice ||
+        Boolean(lesson.slotLockMeta) ||
         showSyncAlert ||
         isPendingExternalCancelVerification(lesson, allData.tasks) ||
         overdueReview ||
@@ -419,6 +460,51 @@ export default function LessonDetailView({
               <p className="sc-detail-alert-body">{lessonSyncReason(lesson)}</p>
             </div>
           )}
+          {hasBookingRuleNotice && lesson.bookingRuleMeta && (
+              <div
+                className={`sc-detail-alert ${lesson.bookingRuleMeta.overrideWithin30m ? "is-danger" : "is-warning"}`}
+                role="status"
+              >
+                <div className="sc-detail-alert-head">
+                  <AlertTriangle size={15} />
+                  <strong>
+                    {lesson.bookingRuleMeta.overrideWithin30m
+                      ? "管理员特批约课（课前 30 分钟内）"
+                      : lesson.bookingRuleMeta.overridePreFirstLesson
+                        ? "管理员特批约课（首节课前空时段）"
+                        : lesson.bookingRuleMeta.overrideNoLessonAfterCutoff
+                          ? "管理员特批约课（前一日 18:00 后无课日禁约）"
+                          : "临近开课约课（2 小时内）"}
+                  </strong>
+                </div>
+                <p className="sc-detail-alert-body">
+                  由 {lesson.bookingRuleMeta.operator} 确认约课
+                  {lesson.bookingRuleMeta.leadMinutes !== undefined
+                    ? `（约课时距开课约 ${formatBookingLeadTime(lesson.bookingRuleMeta.leadMinutes)}）`
+                    : ""}
+                  {lesson.bookingRuleMeta.overridePreFirstLesson &&
+                  lesson.bookingRuleMeta.firstLessonTime
+                    ? `；早于老师原当日首节已约课 ${lesson.bookingRuleMeta.firstLessonTime}`
+                    : lesson.bookingRuleMeta.overrideNoLessonAfterCutoff
+                      ? "；该老师当日原本无已约课"
+                      : ""}
+                  。
+                </p>
+              </div>
+            )}
+
+          {lesson.slotLockMeta && (
+            <div className="sc-detail-alert is-info" role="status">
+              <div className="sc-detail-alert-head">
+                <strong>解锁分配优质师资课节</strong>
+              </div>
+              <p className="sc-detail-alert-body">
+                本节使用了{lesson.slotLockMeta.assignedBy ? `由 ${lesson.slotLockMeta.assignedBy} ` : ""}解锁并定向分配给 {lesson.slotLockMeta.assignedToName} 的锁定时段
+                {lesson.slotLockMeta.assignNote ? `（备注：${lesson.slotLockMeta.assignNote}）` : ""}。
+              </p>
+            </div>
+          )}
+
           {lesson.conflict && (
             <div className="sc-detail-alert is-danger" role="status">
               <div className="sc-detail-alert-head">
@@ -429,7 +515,7 @@ export default function LessonDetailView({
                 冲突说明：
                 {lessonConflictReasons(data, lesson).join("；") ||
                   lessonConflictLabel(data, lesson)}
-                ，请及时与老师和学员协调调课或取消。
+                ，请及时取消课程后重新排课。
               </p>
             </div>
           )}
@@ -625,6 +711,13 @@ export default function LessonDetailView({
                   )}
                   <div className="ld-report-body">
                     <strong>{report.material}</strong>
+                    {report.to && (
+                      <span className="ld-report-meta">
+                        {report.from
+                          ? `${formatStudentProgress(report.from)} → ${formatStudentProgress(report.to)}`
+                          : formatStudentProgress(report.to)}
+                      </span>
+                    )}
                     <span className="ld-report-meta">
                       {report.date} · {resolveTeacherName(data, report.teacherId)}
                       {report.recordedAt

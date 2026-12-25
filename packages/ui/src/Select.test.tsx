@@ -182,4 +182,30 @@ describe("统一选择框", () => {
       ),
     );
   });
+
+  it("支持自定义 searchPlaceholder", () => {
+    function CustomSearch() {
+      const [v, set] = useState<string[]>([]);
+      return (
+        <Select
+          multiple
+          checkboxOptions
+          searchable
+          searchPlaceholder="按老师名称搜索"
+          aria-label="接收老师"
+          value={v}
+          onValueChange={set}
+        >
+          <option value="t1">Alice</option>
+          <option value="t2">Bob</option>
+        </Select>
+      );
+    }
+    render(<CustomSearch />);
+    fireEvent.click(screen.getByRole("combobox", { name: "接收老师" }));
+    const search = screen.getByRole("textbox", { name: "按老师名称搜索" });
+    fireEvent.change(search, { target: { value: "bob" } });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    expect(screen.getByRole("option", { name: "Bob" })).toBeTruthy();
+  });
 });

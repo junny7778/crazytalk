@@ -79,7 +79,7 @@ import {
   type BusinessIdentity,
 } from "../../../packages/shared/src/access";
 import { resolveAccountVisibility, studentInScope } from "../../../packages/shared/src/organization";
-import { isSoaScope } from "../../../packages/shared/src/model";
+import { isChannelScope, isSoaScope } from "../../../packages/shared/src/model";
 import { transition } from "../../../packages/shared/src/domain";
 import { configureBusinessClock, isTeacherAccount, visitScreenshots, type DemoState } from "../../../packages/shared/src/model";
 import { visitEventTags } from "../../../packages/shared/src/studentVisits";
@@ -164,6 +164,14 @@ function filterEventsForQuery(
   });
 }
 
+const SLOT_LOCK_EVENT_TYPES = new Set([
+  "锁课",
+  "解锁分配",
+  "改派锁课",
+  "收回锁课",
+  "释放锁课",
+]);
+
 function visibleEventsForIdentity(
   state: DemoState,
   identity: BusinessIdentity,
@@ -176,7 +184,10 @@ function visibleEventsForIdentity(
   }
   const canAudit = canBusiness(state, identity, "audit.view");
   if (identity.teacherId) {
-    return state.events.filter((e) => e.teacherId === identity.teacherId);
+    return state.events.filter(
+      (e) =>
+        e.teacherId === identity.teacherId && !SLOT_LOCK_EVENT_TYPES.has(e.type),
+    );
   }
   if (account.roleId === "tm") {
     return canAudit
@@ -187,7 +198,9 @@ function visibleEventsForIdentity(
   if (isSoaScope(account, role)) {
     const { teacherIds } = resolveAccountVisibility(state, account);
     return state.events.filter(
-      (e) => Boolean(e.teacherId && teacherIds.has(e.teacherId)),
+      (e) =>
+        Boolean(e.teacherId && teacherIds.has(e.teacherId)) &&
+        !SLOT_LOCK_EVENT_TYPES.has(e.type),
     );
   }
   if (account.scope === "全部") {
@@ -562,6 +575,23 @@ export class BusinessController {
         throw new ForbiddenException("无管理老师端账号权限");
       const teacher = before.teachers.find((item) => item.id === teacherId);
       if (!teacher) throw new BadRequestException("老师不存在");
+      const operatorRole = before.roles.find((r) => r.id === operator.roleId);
+      if (isSoaScope(operator, operatorRole)) {
+        const targetSo = (operator.so ?? "").trim();
+        if (!targetSo || teacher.so !== targetSo)
+          throw new ForbiddenException("只能操作所属 SO 的老师");
+      } else if (isChannelScope(operator, operatorRole)) {
+        const vis = resolveAccountVisibility(before, operator);
+        if (!vis.teacherIds.has(teacher.id))
+          throw new ForbiddenException("老师不在当前渠道数据范围内");
+      } else if (
+        identity.roleId !== "admin" &&
+        identity.roleId !== "tm" &&
+        (operator.scope === "本队" || operator.scope === "本组")
+      ) {
+        if (!operator.team || teacher.team !== operator.team)
+          throw new ForbiddenException("只能操作同队老师");
+      }
       if (teacher.status === "已离职")
         throw new BadRequestException("老师已离职，无法重置密码");
       const dbAccount = await tx.account.findFirst({ where: { teacherId } });
@@ -797,6 +827,7 @@ export class BusinessController {
       month: string;
       tags: string[];
       stars: number | null;
+      classStatusStars: number | null;
       content: string;
       operator: string;
       screenshotCount: number;
@@ -818,6 +849,7 @@ export class BusinessController {
           month: ev.visit?.month || ev.date.slice(0, 7),
           tags: visitEventTags(ev),
           stars: ev.visit?.stars ?? null,
+          classStatusStars: ev.visit?.classStatusStars ?? null,
           content: ev.visit?.text || ev.content,
           operator: ev.operator || "",
           screenshotCount: visitScreenshots(ev.visit).length,
@@ -1225,8 +1257,6 @@ export class BusinessController {
             };
           }
           assertCommandAccess(state, identity, command);
-          if (command.type === "lesson.changeTeacher" && state.lessons.some(l=>l.studentId===command.studentId && l.teacherId===command.originalTeacherId && l.status==="已取消" && l.syncState && l.syncState!=="completed"))
-            throw new BadRequestException("原老师部分课程尚未取消，请先完成原操作，暂时无法重新排课");
           if (command.type === "teacher.account.create") {
             if (!command.initialPassword)
               throw new BadRequestException("请设置初始密码");
@@ -1350,14 +1380,24 @@ export class BusinessController {
                   (teacher) => teacher.id === command.teacher.id,
                 )
               : undefined;
+          const canSeePayAmount = canBusiness(state, identity, "field.pay_amount");
+          const canSeeOfficeRate =
+            !identity.teacherId &&
+            canBusiness(state, identity, "payroll.view") &&
+            canSeePayAmount;
+          const canEditPayRate = canBusiness(state, identity, "pay_rate.edit");
           let appliedCommand =
             command.type === "teacher.save" &&
             originalTeacher &&
-            !canBusiness(state, identity, "field.pay_amount") &&
-            !canBusiness(state, identity, "pay_rate.edit")
+            !canEditPayRate &&
+            (!canSeePayAmount || !canSeeOfficeRate)
               ? {
                   ...command,
-                  teacher: { ...command.teacher, rate: originalTeacher.rate },
+                  teacher: {
+                    ...command.teacher,
+                    ...(!canSeePayAmount ? { rate: originalTeacher.rate } : {}),
+                    ...(!canSeeOfficeRate ? { officeRate: originalTeacher.officeRate } : {}),
+                  },
                 }
               : command;
           if (

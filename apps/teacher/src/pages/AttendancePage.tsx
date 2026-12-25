@@ -1,16 +1,19 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { CalendarDays, CircleAlert } from "lucide-react";
 import { DatePicker, TimePicker } from "@crazytalk/ui";
 import {
   DEMO_TODAY,
+  deriveLeaveWindowFromLessons,
+  estimateTeacherLeaveImpact,
   formatBeijingClock,
   formatBeijingDateTime,
   formatDate,
   isEffectiveLeave,
   isTeacherAbsent,
-  overlapsLeave,
   personAttendance,
   type Leave,
+  type TeacherLeaveImpactTier,
 } from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SubpageShell } from "../layouts/H5Layouts";
@@ -40,11 +43,18 @@ export function AttendancePage() {
     t,
     lessonEndClock,
   } = useTeacherPortal();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const routeTab = searchParams.get("tab");
+  const resolvedRouteTab: AttendanceTab | null =
+    routeTab === "leave" || routeTab === "clockin" || routeTab === "lessons"
+      ? routeTab
+      : null;
   const [month, setMonth] = useState(DEMO_TODAY.slice(0, 7));
-  const [tab, setTab] = useState<AttendanceTab>("lessons");
+  const [tab, setTab] = useState<AttendanceTab>(resolvedRouteTab ?? "lessons");
   const [exceptionsOnly, setExceptionsOnly] = useState(false);
 
   const [requestOpen, setRequestOpen] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [leaveMode, setLeaveMode] = useState<"time_range" | "lessons">("time_range");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
@@ -55,6 +65,12 @@ export function AttendancePage() {
   const [formError, setFormError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [withdrawingId, setWithdrawingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (resolvedRouteTab) {
+      setTab(resolvedRouteTab);
+    }
+  }, [resolvedRouteTab]);
 
   const monthLessons = lessons
     .filter(
@@ -70,10 +86,11 @@ export function AttendancePage() {
     const tags = personAttendance(lesson, "老师");
     const isAbsent = isTeacherAbsent(lesson);
     const isLate =
-      lesson.outcome?.code === "in_teacher_late" ||
+      lesson.outcome?.code === "completed_teacher_late" ||
       lesson.attendance === "老师迟到" ||
       tags.includes("迟到");
     const isEarly =
+      lesson.outcome?.code === "completed_teacher_early" ||
       lesson.outcome?.code === "in_teacher_early" ||
       lesson.attendance === "老师早退" ||
       tags.includes("早退");
@@ -115,14 +132,53 @@ export function AttendancePage() {
   const endBound = endDate
     ? `${endDate}T${normalizeTimeClock(endTime, "23:59:59")}`
     : "";
-  const affectedCount =
+  const leaveEstimate = estimateTeacherLeaveImpact(
+    data,
+    teacher,
     leaveMode === "lessons"
-      ? selectedLessonIds.length
-      : startDate && endDate && endBound >= startBound
-        ? upcomingLessons.filter((l) =>
-            overlapsLeave(l.date, l.time, l.duration, startBound, endBound),
-          ).length
-        : 0;
+      ? { mode: "lessons", lessonIds: selectedLessonIds }
+      : { mode: "time_range", start: startBound, end: endBound },
+  );
+
+  function formatPayPeriodLabel(period: string): string {
+    const ym = period.slice(0, 7);
+    const half = period.endsWith("-1")
+      ? t("leavePeriodFirstHalf")
+      : t("leavePeriodSecondHalf");
+    return `${ym} ${half}`;
+  }
+
+  function formatTierDetail(tier: TeacherLeaveImpactTier): string {
+    const tierName =
+      tier.code === "pre_teacher_cancel_24h"
+        ? t("leaveTier24h")
+        : tier.code === "pre_teacher_cancel_1_5d"
+          ? t("leaveTier1To5d")
+          : t("leaveTierGt5d");
+    if (tier.unitFine <= 0) {
+      return `${tierName} ${tier.units}${t("leaveUnitsSuffix")}${language === "zh" ? "（" : " ("}${t("leaveTierNoFine")}${language === "zh" ? "）" : ")"}`;
+    }
+    return `${tierName} ${tier.units}${t("leaveUnitsSuffix")} × ₱${tier.unitFine}`;
+  }
+
+  const affectedPeriodsLabel = leaveEstimate.affectedPeriods
+    .map(formatPayPeriodLabel)
+    .join(language === "zh" ? "、" : ", ");
+
+  const confirmScopeLabel = (() => {
+    if (leaveMode === "lessons") {
+      const picked = upcomingLessons.filter((l) =>
+        selectedLessonIds.includes(l.id),
+      );
+      const win = deriveLeaveWindowFromLessons(picked);
+      const range =
+        win.start && win.end
+          ? ` · ${win.start.replace("T", " ").slice(0, 16)} → ${win.end.replace("T", " ").slice(0, 16)}`
+          : "";
+      return `${t("leaveModeLessons")} (${picked.length})${range}`;
+    }
+    return `${startBound.replace("T", " ").slice(0, 16)} → ${endBound.replace("T", " ").slice(0, 16)}`;
+  })();
 
   function openLeaveModal() {
     setLeaveMode("time_range");
@@ -133,23 +189,38 @@ export function AttendancePage() {
     setSelectedLessonIds([]);
     setReason("");
     setFormError("");
+    setConfirmOpen(false);
     setRequestOpen(true);
   }
 
-  async function submitLeaveRequest() {
-    if (!teacher || submitting) return;
+  function validateLeaveForm(): boolean {
     setFormError("");
     if (leaveMode === "lessons") {
       if (!selectedLessonIds.length) {
         setFormError(t("leaveValidationLessons"));
-        return;
+        return false;
       }
     } else if (!startDate || !endDate || endBound < startBound) {
       setFormError(t("leaveValidationTime"));
-      return;
+      return false;
     }
     if (!reason.trim()) {
       setFormError(t("leaveValidationReason"));
+      return false;
+    }
+    return true;
+  }
+
+  function openConfirmLeaveModal() {
+    if (!teacher || submitting) return;
+    if (!validateLeaveForm()) return;
+    setConfirmOpen(true);
+  }
+
+  async function submitLeaveRequest() {
+    if (!teacher || submitting) return;
+    if (!validateLeaveForm()) {
+      setConfirmOpen(false);
       return;
     }
     setSubmitting(true);
@@ -165,6 +236,7 @@ export function AttendancePage() {
           reason: reason.trim(),
         },
       });
+      setConfirmOpen(false);
       setRequestOpen(false);
     } catch (error) {
       setFormError(error instanceof Error ? error.message : t("leaveValidationTime"));
@@ -317,7 +389,14 @@ export function AttendancePage() {
             role="tab"
             aria-selected={tab === key}
             className={tab === key ? "on" : ""}
-            onClick={() => setTab(key)}
+            onClick={() => {
+              setTab(key);
+              if (searchParams.get("tab")) {
+                const next = new URLSearchParams(searchParams);
+                next.set("tab", key);
+                setSearchParams(next, { replace: true });
+              }
+            }}
           >
             {label}
           </button>
@@ -470,7 +549,7 @@ export function AttendancePage() {
         open={requestOpen}
         title={t("leaveModalTitle")}
         onClose={() => {
-          if (!submitting) setRequestOpen(false);
+          if (!submitting && !confirmOpen) setRequestOpen(false);
         }}
       >
         <div className="th5-stack">
@@ -622,11 +701,53 @@ export function AttendancePage() {
             />
           </label>
 
-          <p className="th5-formhint">
-            {t("leaveAffectedPrefix")}
-            {affectedCount}
-            {t("leaveAffectedSuffix")}
-          </p>
+          {leaveEstimate.ready ? (
+            <div className="th5-leave-estimate" role="status">
+              <div className="th5-leave-estimate-head">
+                <CircleAlert size={16} aria-hidden="true" />
+                <strong>
+                  {t("leaveEstimateHeadlinePrefix")}
+                  {leaveEstimate.totalUnits}
+                  {t("leaveUnitsSuffix")}
+                  {t("leaveLessonsParensPre")}
+                  {leaveEstimate.lessonCount}
+                  {t("leaveLessonsParensPost")}
+                  {t("leaveEstimateHeadlineFine")}
+                  <span
+                    className={
+                      leaveEstimate.totalFine > 0 ? "th5-leave-amount-warn" : ""
+                    }
+                  >
+                    {leaveEstimate.totalFine} PHP
+                  </span>
+                </strong>
+              </div>
+              {leaveEstimate.tiers.length > 0 && (
+                <p className="th5-leave-estimate-tiers">
+                  {leaveEstimate.tiers.map(formatTierDetail).join(" · ")}
+                </p>
+              )}
+              {leaveEstimate.affectedPeriods.length > 0 && (
+                <p className="th5-leave-estimate-pab">
+                  {t("leaveEstimatePabLosePrefix")}
+                  <strong>{affectedPeriodsLabel}</strong>
+                  {t("leaveEstimatePabLoseMid")}
+                  {leaveEstimate.totalPabAtRisk}
+                  {t("leaveEstimatePabLoseSuffix")}
+                </p>
+              )}
+              {leaveEstimate.isOpTeacher && (
+                <p className="th5-leave-estimate-note">
+                  {t("leaveEstimateOpNote")}
+                </p>
+              )}
+              <p className="th5-leave-estimate-note">
+                {t("leaveEstimateDisclaimer")}
+              </p>
+            </div>
+          ) : (
+            <p className="th5-formhint">{t("leaveEstimateEmptyHint")}</p>
+          )}
 
           {formError && <p className="th5-error">{formError}</p>}
 
@@ -643,9 +764,89 @@ export function AttendancePage() {
               type="button"
               className="th5-primary"
               disabled={submitting}
-              onClick={() => void submitLeaveRequest()}
+              onClick={openConfirmLeaveModal}
             >
               {submitting ? t("leaveSubmittingBtn") : t("leaveSubmitBtn")}
+            </button>
+          </div>
+        </div>
+      </H5SheetModal>
+
+      <H5SheetModal
+        open={confirmOpen}
+        title={t("leaveConfirmTitle")}
+        onClose={() => {
+          if (!submitting) setConfirmOpen(false);
+        }}
+      >
+        <div className="th5-stack">
+          <div className="th5-leave-confirm-card">
+            <div className="th5-leave-confirm-row">
+              <span>{t("leaveConfirmRangeLabel")}</span>
+              <strong>{confirmScopeLabel}</strong>
+            </div>
+            <div className="th5-leave-confirm-row">
+              <span>{t("leaveEstimateUnitsLabel")}</span>
+              <strong>
+                {leaveEstimate.totalUnits}
+                {t("leaveUnitsSuffix")}
+                {t("leaveLessonsParensPre")}
+                {leaveEstimate.lessonCount}
+                {t("leaveLessonsParensPost")}
+              </strong>
+            </div>
+            <div className="th5-leave-confirm-row">
+              <span>{t("leaveEstimateFineLabel")}</span>
+              <strong
+                className={
+                  leaveEstimate.totalFine > 0 ? "th5-leave-amount-warn" : ""
+                }
+              >
+                {leaveEstimate.totalFine} PHP
+              </strong>
+            </div>
+            {leaveEstimate.tiers.length > 0 && (
+              <p className="th5-leave-estimate-tiers">
+                {leaveEstimate.tiers.map(formatTierDetail).join(" · ")}
+              </p>
+            )}
+            {leaveEstimate.affectedPeriods.length > 0 && (
+              <div className="th5-leave-confirm-row th5-leave-confirm-pab">
+                <span>{t("leaveEstimatePabLabel")}</span>
+                <strong className="th5-leave-amount-warn">
+                  {t("leaveEstimatePabLosePrefix")}
+                  {affectedPeriodsLabel}
+                  {t("leaveEstimatePabLoseMid")}
+                  {leaveEstimate.totalPabAtRisk}
+                  {t("leaveEstimatePabLoseSuffix")}
+                </strong>
+              </div>
+            )}
+          </div>
+
+          {leaveEstimate.isOpTeacher && (
+            <p className="th5-formhint">{t("leaveEstimateOpNote")}</p>
+          )}
+          <p className="th5-formhint">{t("leaveEstimateDisclaimer")}</p>
+
+          {formError && <p className="th5-error">{formError}</p>}
+
+          <div className="th5-buttons">
+            <button
+              type="button"
+              className="th5-secondary"
+              disabled={submitting}
+              onClick={() => setConfirmOpen(false)}
+            >
+              {t("leaveConfirmBackBtn")}
+            </button>
+            <button
+              type="button"
+              className="th5-primary"
+              disabled={submitting}
+              onClick={() => void submitLeaveRequest()}
+            >
+              {submitting ? t("leaveSubmittingBtn") : t("leaveConfirmSubmitBtn")}
             </button>
           </div>
         </div>

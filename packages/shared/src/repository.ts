@@ -13,6 +13,8 @@ import {
   migrateTmTeacherAccountPermission,
   migratePayrollExportPermissions,
   migrateRolesAndScopesV1,
+  migrateStudentLifecyclePermission,
+  syncSuperAdminRolePermissions,
 } from "./organization";
 import { finalizeDemoLessonHistory } from "./rosterActivity";
 import { withDemoSchedulingSamples } from "./demoSchedulingSamples";
@@ -40,7 +42,11 @@ import {
   DEMO_TODAY,
 } from "./model";
 import { createSeed } from "./seed";
-import { migrateDemoLessonConflicts, transition } from "./domain";
+import {
+  cleanupStaleLessonConflicts,
+  migrateDemoLessonConflicts,
+  transition,
+} from "./domain";
 import { migrateStudentIds, resolveStudentCommand, resolveStudentId } from "./studentIds";
 import { countFeedbackWords } from "./studentFeedback";
 import { migrateStudentLevels } from "./studentSurvey";
@@ -176,9 +182,13 @@ function read(): DemoState {
           upgraded = migrateTmTeacherAccountPermission(memory) || upgraded;
           upgraded = migratePayrollExportPermissions(memory) || upgraded;
           upgraded = migrateRolesAndScopesV1(memory) || upgraded;
+          upgraded = migrateStudentLifecyclePermission(memory) || upgraded;
+          upgraded = syncSuperAdminRolePermissions(memory) || upgraded;
           const teacherTeamsUpdated = migrateTeacherTeams(memory);
           upgraded ||= teacherTeamsUpdated;
-          const conflictsCleaned = migrateDemoLessonConflicts(memory);
+          const conflictsCleaned =
+            migrateDemoLessonConflicts(memory) ||
+            cleanupStaleLessonConflicts(memory);
           upgraded ||= conflictsCleaned;
           const autoNotesCleaned = cleanupAutoSettlementNotes(memory);
           upgraded ||= autoNotesCleaned;

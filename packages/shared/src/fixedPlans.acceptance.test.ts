@@ -34,7 +34,7 @@ function fixture() {
   };
   return { data, student, intent };
 }
-it("独立验收：完整8节中主老师7节优先于6节，并自动补齐", () => {
+it("独立验收：单老师方案不自动补位，主老师7节优先于6节并保留第8周待安排缺口", () => {
   const { data, student, intent } = fixture();
   const [a, b, c] = data.teachers;
   for (const [t, weeks] of [
@@ -55,13 +55,18 @@ it("独立验收：完整8节中主老师7节优先于6节，并自动补齐", (
       });
   }
   const plans = getFixedSchedulePlans(data, student.id, intent);
+  expect(plans.map((p) => p.primaryTeacherId)).toEqual([a.id, b.id, c.id]);
   expect(plans[0]).toMatchObject({
-    complete: true,
-    coveredCount: 8,
+    complete: false,
+    coveredCount: 7,
     primaryCount: 7,
+    teacherCount: 1,
+    matchedWeeklySlots: 1,
+    requiredWeeklySlots: 1,
     primaryTeacherId: a.id,
   });
-  expect(plans[0].slots.filter((s) => s.teacherId === c.id)).toHaveLength(1);
+  expect(plans[0].slots.filter((s) => s.teacherId === c.id)).toHaveLength(0);
+  expect(plans[0].slots.filter((s) => !s.teacherId)).toHaveLength(1);
 });
 it("独立验收：部分覆盖方案不优先于完整可补齐时段", () => {
   const { data, student, intent } = fixture();
@@ -121,7 +126,7 @@ it('独立验收：单次加课不改变固定计划完成状态', async () => {
  expect(getStudentScheduleProgress(result.data,student.id,intent)).toMatchObject({complete:true,scheduledCount:1});
 });
 
-it("老师优先：主老师节数相同时选备选老师能补齐的时段", () => {
+it("单老师匹配：仅排主老师自身符合的固定时段，不自动拉入其他老师补齐", () => {
   const { data, student, intent } = fixture();
   const [primary, backup] = data.teachers;
   data.teachers = [primary, backup];
@@ -135,11 +140,72 @@ it("老师优先：主老师节数相同时选备选老师能补齐的时段", (
     ...intent, priority: "teacher", weeks: 1, frequency: 2, windows,
   });
   expect(plan).toMatchObject({
-    primaryTeacherId: primary.id, primaryCount: 1, coveredCount: 2,
+    primaryTeacherId: primary.id,
+    primaryCount: 1,
+    coveredCount: 1,
+    teacherCount: 1,
+    matchedWeeklySlots: 1,
+    requiredWeeklySlots: 2,
+    complete: false,
+    positions: [{ day: 1, time: "19:00" }],
     slots: [
       { date: "2026-11-23", teacherId: primary.id },
-      { date: "2026-11-25", teacherId: backup.id },
     ],
+  });
+});
+
+it("每周目标3节时，仅符合2个时段的老师返回2个固定时段与对应课节，0节可排老师排在最后", () => {
+  const { data, student, intent } = fixture();
+  const [partial, full, zeroSlot] = data.teachers;
+  student.personality = "内向";
+  zeroSlot.tags = ["tt-34", "tt-35"]; // 标签匹配最高，但0节可排
+  partial.tags = ["tt-34"]; // 有可排时间且标签更高，应排在满课但无标签老师前
+  full.tags = [];
+  const windows = [1, 3, 5].map((day) => ({ day, start: "19:00", end: "20:00" }));
+  partial.availability = [windows[0], windows[1]]; // 每周只符合2个时段
+  full.availability = windows; // 每周符合全部3个时段
+  zeroSlot.availability = []; // 0个时段
+  const plans = getFixedSchedulePlans(data, student.id, {
+    ...intent,
+    weeks: 4,
+    frequency: 3,
+    dailyLimit: 1,
+    windows,
+  });
+  expect(plans.map((p) => p.primaryTeacherId)).toEqual([partial.id, full.id, zeroSlot.id]);
+  expect(plans[0]).toMatchObject({
+    primaryTeacherId: partial.id,
+    primaryCount: 8,
+    coveredCount: 8,
+    requiredCount: 12,
+    teacherCount: 1,
+    matchedWeeklySlots: 2,
+    requiredWeeklySlots: 3,
+    complete: false,
+    positions: [
+      { day: 1, time: "19:00" },
+      { day: 3, time: "19:00" },
+    ],
+  });
+  expect(plans[1]).toMatchObject({
+    primaryTeacherId: full.id,
+    primaryCount: 12,
+    coveredCount: 12,
+    requiredCount: 12,
+    teacherCount: 1,
+    matchedWeeklySlots: 3,
+    requiredWeeklySlots: 3,
+    complete: true,
+  });
+  expect(plans[2]).toMatchObject({
+    primaryTeacherId: zeroSlot.id,
+    primaryCount: 0,
+    coveredCount: 0,
+    teacherCount: 0,
+    matchedWeeklySlots: 0,
+    requiredWeeklySlots: 3,
+    complete: false,
+    slots: [],
   });
 });
 

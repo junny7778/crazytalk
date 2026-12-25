@@ -208,14 +208,34 @@ describe("运营业务闭环", () => {
     expect(data).toEqual(before);
   });
 
-  it("退款停用保留余额、取消未来课程，并保留待重新更新的业务影响", () => {
+  it("退款停用前先拦截未开始课程，取消后再办理保留余额并冻结续费", () => {
     const before = createSeed();
-    const after = transition(before, {
+    expect(() =>
+      transition(before, {
+        type: "student.lifecycle",
+        studentId: "s1",
+        status: "退费",
+        reason: "家长确认退费",
+      }),
+    ).toThrow(/请先取消相关课程后再办理退费/);
+    let prepared = before;
+    for (const l of before.lessons.filter(
+      (item) => item.studentId === "s1" && item.status === "未开始",
+    )) {
+      prepared = transition(prepared, {
+        type: "lesson.cancel",
+        id: l.id,
+        responsibility: "学员",
+        kind: "退费",
+        outcomeCategory: "student_refund",
+        reason: "退费前取消未来课",
+      }).data;
+    }
+    const after = transition(prepared, {
       type: "student.lifecycle",
       studentId: "s1",
       status: "退费",
       reason: "家长确认退费",
-      simulateFailure: true,
     }).data;
     expect(after.students.find((s) => s.id === "s1")).toMatchObject({
       status: "退费",
@@ -226,9 +246,7 @@ describe("运营业务闭环", () => {
       (l) => l.studentId === "s1" && l.date >= "2026-10-31",
     );
     expect(future.length).toBeGreaterThan(0);
-    expect(
-      future.every((l) => l.status === "已取消" && l.sync === "未同步"),
-    ).toBe(true);
+    expect(future.every((l) => l.status === "已取消")).toBe(true);
     expect(() =>
       transition(after, {
         type: "credit.add",
@@ -238,14 +256,6 @@ describe("运营业务闭环", () => {
         note: "",
       }),
     ).toThrow("冻结");
-    const retry = transition(after, {
-      type: "lesson.retry",
-      id: future[0].id,
-    }).data;
-    expect(retry.lessons.find((l) => l.id === future[0].id)).toMatchObject({
-      sync: "已同步",
-      status: "已取消",
-    });
   });
 
   it("反馈处理、责任判定与待确认扣款确认，重复判定被拒绝", () => {
@@ -349,10 +359,26 @@ describe("撤销扣课", () => {
 });
 
 describe("跨模块边界回归", () => {
-  it("换师取消只针对选定原老师，其他关系和历史不改变", () => {
+  it("换师前先取消选定原老师未开始课，其他关系和历史不改变", () => {
     const data = createSeed();
     const student = data.students[0];
-    const changed = transition(data,{type:"lesson.changeTeacher",studentId:student.id,originalTeacherId:student.teacherId,reason:"家长要求"}).data;
+    let prepared = data;
+    for (const l of data.lessons.filter(
+      (item) =>
+        item.studentId === student.id &&
+        item.teacherId === student.teacherId &&
+        item.status === "未开始",
+    )) {
+      prepared = transition(prepared, {
+        type: "lesson.cancel",
+        id: l.id,
+        responsibility: "学员",
+        kind: "换老师",
+        outcomeCategory: "change_teacher",
+        reason: "换师先取消原老师课程",
+      }).data;
+    }
+    const changed = transition(prepared,{type:"lesson.changeTeacher",studentId:student.id,originalTeacherId:student.teacherId,reason:"家长要求"}).data;
     expect(changed.lessons.filter(l => l.studentId !== student.id || l.teacherId !== student.teacherId)).toEqual(data.lessons.filter(l => l.studentId !== student.id || l.teacherId !== student.teacherId));
     expect(changed.students[0].teacherId).toBe("");
   });

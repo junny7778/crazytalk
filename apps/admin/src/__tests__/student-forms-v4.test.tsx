@@ -366,8 +366,10 @@ it("概述信息首卡展示学生基本信息，紧随其后在学员问卷与�
   expect(screen.queryByRole("heading", { name: "上课偏好与备注" })).toBeNull();
   expect(screen.queryByRole("heading", { name: /问卷原答/ })).toBeNull();
 
-  // 学生基本信息不重复展示年龄段；学员问卷与画像不重复展示中文名/性别，也不出现“问卷原答”中的旧快照
+  // 学生基本信息不重复展示年龄段，也不展示已移除的邮箱和年龄；学员问卷与画像不重复展示中文名/性别，也不出现“问卷原答”中的旧快照
   expect(within(basicPanel).queryByText("年龄段")).toBeNull();
+  expect(within(basicPanel).queryByText("年龄")).toBeNull();
+  expect(within(basicPanel).queryByText("邮箱")).toBeNull();
   expect(within(surveyPanel).queryByText("学员中文名")).toBeNull();
   expect(within(surveyPanel).queryByText("学员性别")).toBeNull();
   for (const label of [
@@ -388,6 +390,9 @@ it("概述信息首卡展示学生基本信息，紧随其后在学员问卷与�
 
   // 教务通过编辑资料修改后，同一份展示区实时反映最新生效值（不受 surveyOriginal 旧快照影响）
   await testAct(async () => { fireEvent.click(screen.getByRole("button", { name: "编辑资料" })); });
+  expect(screen.queryByLabelText("邮箱")).toBeNull();
+  expect(screen.queryByLabelText("年龄")).toBeNull();
+  expect(screen.getByRole("combobox", { name: "年龄段" })).toBeTruthy();
   await choose("口语基础", matchingSurveyOptions.level[1]);
   await choose("加入体系时长", "6个月以上");
   await choose("预选上课时段", "晚上（18:00-21:00）");

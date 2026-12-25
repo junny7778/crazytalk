@@ -429,9 +429,20 @@ describe("2026-11-26 迭代需求专项测试（shared）", () => {
         conflict: false,
       },
     ];
+    expect(() =>
+      transition(data, {
+        type: "teacher.save",
+        scheduleEffectiveDate: "2026-11-16",
+        teacher: {
+          ...tutor,
+          availability: [{ day: 1, start: "10:00", end: "12:00" }],
+        },
+      }),
+    ).toThrow(/新可用时间与 1 节未开始课程冲突（如 2026-11-16 19:00）/);
+
     const phased = transition(data, {
       type: "teacher.save",
-      scheduleEffectiveDate: "2026-11-16",
+      scheduleEffectiveDate: "2026-11-17",
       teacher: {
         ...tutor,
         availability: [{ day: 1, start: "10:00", end: "12:00" }],
@@ -440,11 +451,9 @@ describe("2026-11-26 迭代需求专项测试（shared）", () => {
     const beforeLesson = phased.lessons.find((l) => l.id === "lesson-before-effective")!;
     const afterLesson = phased.lessons.find((l) => l.id === "lesson-after-effective")!;
     expect(beforeLesson.conflict).toBe(false);
-    expect(afterLesson.conflict).toBe(true);
-    expect(lessonConflictLabel(phased, afterLesson)).toBe("超出老师可授时间");
-    expect(lessonConflictReasons(phased, afterLesson)).toContain("不在老师的可上课时间内");
+    expect(afterLesson.conflict).toBe(false);
     expect(phased.teachers.find((t) => t.id === tutor.id)?.pendingSchedule).toMatchObject({
-      effectiveDate: "2026-11-16",
+      effectiveDate: "2026-11-17",
     });
   });
 });

@@ -80,7 +80,7 @@ it("同批课次使用一本教材，混用教材时整批不写入", () => {
   expect(transition(data, singleBook).data.lessons.map(l => l.material)).toEqual(["Power Up 3", "Power Up 3"]);
   expect(data.lessons).toHaveLength(0);
 });
-it("教材多选资料保存不覆盖原教材进度和其他字段", () => {
+it("教材资料保存同步更新当前教材名称并保留原教材进度和其他字段", () => {
   const { data, student, teacher } = fixture();
   const next = transition(data, {
     type: "student.details.update",
@@ -91,6 +91,7 @@ it("教材多选资料保存不覆盖原教材进度和其他字段", () => {
   expect(next.students.find((s) => s.id === student.id)).toEqual({
     ...student,
     materialIds: ["m1"],
+    material: "Power Up 1",
   });
   const saved = transition(data, {
     type: "teacher.save",
@@ -98,7 +99,7 @@ it("教材多选资料保存不覆盖原教材进度和其他字段", () => {
   }).data.teachers.find((t) => t.id === teacher.id)!;
   expect(saved).toMatchObject({ ...teacher, materialIds: ["m2"] });
 });
-it("老师优先与时间优先均补齐主老师缺口；无教材资格不推荐", () => {
+it("每个方案固定仅匹配单老师，不自动补充其他老师；无教材资格不推荐", () => {
   const { data, student, teacher } = fixture();
   const other = {
     ...teacher,
@@ -123,9 +124,11 @@ it("老师优先与时间优先均补齐主老师缺口；无教材资格不推�
   const first = getFixedSchedulePlans(data, student.id, intent).find(
     (p) => p.primaryTeacherId === teacher.id,
   )!;
-  expect(first.teacherCount).toBe(2);
+  expect(first.teacherCount).toBe(1);
   expect(first.primaryCount).toBe(1);
-  expect(first.coveredCount).toBe(2);
+  expect(first.coveredCount).toBe(1);
+  expect(first.matchedWeeklySlots).toBe(1);
+  expect(first.requiredWeeklySlots).toBe(2);
   teacher.materialIds = [];
   expect(
     getFixedSchedulePlans(data, student.id, intent).some(
@@ -148,22 +151,23 @@ function backupFixture() {
   const intent: ScheduleIntent = {mode:"fixed",materialIds:["m1"],priority:"teacher",startDate:"2026-11-23",weeks:1,frequency:3,duration:25,windows:[1,3,5].map(day=>({day,start:"19:00",end:"19:25"}))};
   return {...f,matching,covering,intent};
 }
-it("老师优先按适配补人；主老师顺序与已分配课次保留", () => {
+it("单老师方案按有可排时间与匹配度排序，且每套方案仅含该老师自己的课次", () => {
   const {data,student,teacher,matching,covering,intent} = backupFixture();
   const plans=getFixedSchedulePlans(data,student.id,intent);
-  expect(plans[0].primaryTeacherId).toBe(teacher.id);
-  expect(plans[0]).toMatchObject({primaryCount:1,coveredCount:3,complete:true});
-  expect(plans[0].slots.map(s=>s.teacherId)).toEqual([teacher.id,matching.id,covering.id]);
+  expect(plans.map(p => p.primaryTeacherId)).toEqual([teacher.id, matching.id, covering.id, "unavailable"]);
+  expect(plans[0]).toMatchObject({primaryCount:1,coveredCount:1,teacherCount:1,matchedWeeklySlots:1,requiredWeeklySlots:3,complete:false});
+  expect(plans[0].slots.map(s=>s.teacherId)).toEqual([teacher.id]);
+  expect(plans[2]).toMatchObject({primaryCount:2,coveredCount:2,teacherCount:1,matchedWeeklySlots:2,requiredWeeklySlots:3,complete:false});
+  expect(plans[3]).toMatchObject({primaryCount:0,coveredCount:0,teacherCount:0,matchedWeeklySlots:0,requiredWeeklySlots:3,complete:false});
 });
-it("补充老师同样适配时优先覆盖更多课次；没合格备选时明确保留缺口", () => {
+it("未绑定ClassIn的老师与学员不可参与推荐，单老师缺口保留不自动补人", () => {
   const {data,student,teacher,matching,covering,intent}=backupFixture();
   matching.tags=[];
   const plan=()=>getFixedSchedulePlans(data,student.id,intent).find(p=>p.primaryTeacherId===teacher.id)!;
-  expect(plan().slots.map(s=>s.teacherId)).toEqual([teacher.id,covering.id,covering.id]);
+  expect(plan().slots.map(s=>s.teacherId)).toEqual([teacher.id]);
   delete covering.classInUid;
   const partial=plan();
-  expect(partial).toMatchObject({coveredCount:2,complete:false});
-  expect(partial.slots.map(s=>s.teacherId)).toEqual([teacher.id,matching.id,""]);
+  expect(partial).toMatchObject({coveredCount:1,primaryCount:1,teacherCount:1,complete:false});
   expect(getFixedSchedulePlans(data,student.id,intent).some(p=>p.primaryTeacherId===covering.id)).toBe(false);
   data.classInAccounts=[];
   expect(getFixedSchedulePlans(data,student.id,intent)).toEqual([]);

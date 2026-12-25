@@ -289,6 +289,12 @@ export function scanMissingCheckInAlerts(
           : nowMs >= startMs
             ? `今日首节课 ${firstLesson.time}-${firstLessonEnd} 已开课，尚未检测到上班打卡，请尽快完成打卡。`
             : `今日首节课 ${firstLesson.time}-${firstLessonEnd} 即将开始，尚未检测到上班打卡，请尽快完成打卡。`;
+      const reminderBodyEn =
+        status.phase === "missed"
+          ? `Today's first lesson (${firstLesson.time}-${firstLessonEnd}) has ended without a clock-in record. Please contact Ops or TM.`
+          : nowMs >= startMs
+            ? `Today's first lesson (${firstLesson.time}-${firstLessonEnd}) has started without a clock-in record. Please clock in as soon as possible.`
+            : `Today's first lesson (${firstLesson.time}-${firstLessonEnd}) is starting soon and no clock-in has been detected. Please clock in as soon as possible.`;
       const existingIdx = messages.findIndex(
         (item) =>
           item.relatedId === relatedId ||
@@ -300,8 +306,11 @@ export function scanMissingCheckInAlerts(
           id: `msg:${relatedId}`,
           teacherId: teacher.id,
           category: "system",
-          title: "上班打卡提醒 / Clock-in Reminder",
+          topic: "attendance",
+          title: "上班打卡提醒",
+          titleEn: "Clock-in Reminder",
           body: reminderBody,
+          bodyEn: reminderBodyEn,
           createdAt: new Date(nowMs).toISOString(),
           targetPath: "/",
           relatedId,
@@ -314,7 +323,11 @@ export function scanMissingCheckInAlerts(
         const { readAt: _ignoredReadAt, ...rest } = prev;
         messages[existingIdx] = {
           ...rest,
+          topic: "attendance",
+          title: "上班打卡提醒",
+          titleEn: "Clock-in Reminder",
           body: reminderBody,
+          bodyEn: reminderBodyEn,
           createdAt: new Date(nowMs).toISOString(),
           relatedId,
         };

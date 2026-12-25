@@ -102,6 +102,7 @@ function localizePayTitle(
       return t("payEntryCompletedLesson");
     case "NP 学员缺席":
       return t("payEntryStudentAbsent");
+    case "NP 操作失误（学员已通知）":
     case "NP CS失误（学员已通知）":
       return t("payEntryCsErrorPay");
     case "OP 固定时段":
@@ -119,10 +120,15 @@ function localizePayTitle(
     case "全勤奖":
       return t("payEntryFullAttendance");
     case "迟到或早退":
+    case "老师迟到":
+    case "老师早退":
       return t("payEntryLateDeduction");
     case "老师缺席":
+    case "老师学员缺席":
       return t("payEntryAbsentDeduction");
     case "老师取消":
+    case "老师取消24h内":
+    case "老师取消1-5天":
       return t("payEntryCancelDeduction");
     case "老师网络设备问题":
       return t("payEntryTeacherNetworkDeduction");
@@ -227,6 +233,13 @@ function formatTeacherPayBasis(
       entry.teacherUnitPrice !== undefined &&
       entry.payRatio !== undefined
     ) {
+      if (entry.payRatio === 1) {
+        const qty = formatPayNumber(entry.quantity);
+        const unitFine = formatPayNumber(entry.teacherUnitPrice);
+        return isZh
+          ? `${qty} ${unitLabel} × ${unitFine}/${unitLabel}`
+          : `${qty} ${unitLabel} × ${unitFine}/${unitLabel}`;
+      }
       const fee = formatPayNumber(entry.quantity * entry.teacherUnitPrice);
       const mult = formatPayNumber(entry.payRatio);
       return isZh ? `课时费 ${fee} × ${mult} 倍` : `Lesson fee ${fee} × ${mult}x`;

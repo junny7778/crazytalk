@@ -1,8 +1,16 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, BookOpen, Clock3, Fingerprint } from "lucide-react";
 import { useToast } from "@crazytalk/ui";
-import { checkInWindowStatus, DEMO_TODAY, formatBeijingClock, operationsNow } from "@crazytalk/shared";
+import {
+  checkInWindowStatus,
+  DEMO_TODAY,
+  formatBeijingClock,
+  isClassInCreateFailed,
+  operationsNow,
+  type Lesson,
+} from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
+import { lessonTimePhase } from "../utils";
 
 function formatCountdown(remainingMs: number): string {
   const totalSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
@@ -35,23 +43,50 @@ export function CheckInCard() {
     : checkInStatus;
 
   useEffect(() => {
-    if (liveStatus.phase !== "not_open") return;
-    const timer = window.setInterval(() => {
-      setTick((value) => value + 1);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [liveStatus.phase]);
+    if (liveStatus.phase === "not_open") {
+      const timer = window.setInterval(() => {
+        setTick((value) => value + 1);
+      }, 1000);
+      return () => window.clearInterval(timer);
+    }
+    const nextBoundary =
+      liveStatus.phase === "open"
+        ? liveStatus.alertAtMs
+        : liveStatus.phase === "overdue_open"
+          ? liveStatus.closeAtMs
+          : undefined;
+    if (!nextBoundary) return;
+    const delay = nextBoundary - operationsNow();
+    if (!Number.isFinite(delay) || delay > 86_400_000) return;
+    const timer = window.setTimeout(
+      () => setTick((value) => value + 1),
+      Math.max(0, delay) + 500,
+    );
+    return () => window.clearTimeout(timer);
+  }, [liveStatus.phase, liveStatus.alertAtMs, liveStatus.closeAtMs]);
 
   const firstLesson =
     liveStatus.firstLesson ??
-    lessons.find((item) => item.date === DEMO_TODAY && item.status !== "已取消");
+    lessons.find(
+      (item) =>
+        item.date === DEMO_TODAY &&
+        item.status !== "已取消" &&
+        !isClassInCreateFailed(item),
+    );
+
+  const isUpcomingActiveLesson = (item: Lesson) =>
+    item.status === "未开始" &&
+    !isClassInCreateFailed(item) &&
+    lessonTimePhase(item, nowMs) !== "ended";
 
   const nextTodayLesson = lessons.find(
-    (item) => item.date === DEMO_TODAY && item.status === "未开始",
+    (item) => item.date === DEMO_TODAY && isUpcomingActiveLesson(item),
   );
   const nextUpcomingLesson =
     nextTodayLesson ??
-    lessons.find((item) => item.date >= DEMO_TODAY && item.status === "未开始");
+    lessons.find(
+      (item) => item.date >= DEMO_TODAY && isUpcomingActiveLesson(item),
+    );
 
   async function handleCheckIn() {
     if (!teacher || busy) return;

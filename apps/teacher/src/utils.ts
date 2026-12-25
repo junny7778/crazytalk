@@ -64,3 +64,67 @@ export function unstartedLessonStatusMeta(
   if (phase === "ended") return { key: "lessonEndedBadge", cls: "" };
   return { key: "upcoming", cls: "info" };
 }
+
+const FEEDBACK_RATING_EN: Record<string, string> = {
+  好评: "Positive",
+  中评: "Neutral",
+  差评: "Negative",
+};
+
+const FEEDBACK_VERDICT_EN: Record<string, string> = {
+  老师有责: "Teacher responsible",
+  老师无责: "No teacher fault",
+  双方有责: "Shared responsibility",
+  核实确认: "Verified",
+  无需处理: "No action needed",
+  待核实: "Pending review",
+};
+
+const FEEDBACK_MEASURE_EN: Record<string, string> = {
+  提醒: "Reminder",
+  培训: "Training",
+  警告信: "Warning letter",
+  最后警告: "Final warning",
+  鼓励: "Encouragement",
+  表扬: "Recognition",
+  扣款: "Deduction",
+};
+
+export function localizeFeedbackRating(
+  rating: string,
+  language: "zh" | "en",
+): string {
+  if (language === "zh") return rating;
+  return FEEDBACK_RATING_EN[rating] ?? rating;
+}
+
+export function localizeFeedbackVerdict(
+  verdict: string | undefined,
+  language: "zh" | "en",
+): string {
+  if (!verdict) return "";
+  if (language === "zh") return verdict;
+  return FEEDBACK_VERDICT_EN[verdict] ?? verdict;
+}
+
+export function localizeFeedbackMeasures(
+  measures: string[] | undefined,
+  language: "zh" | "en",
+): string {
+  if (!measures?.length) return "";
+  if (language === "zh") return measures.join("、");
+  return measures.map((item) => FEEDBACK_MEASURE_EN[item] ?? item).join(", ");
+}
+
+export function formatCountUnit(
+  count: number,
+  language: "zh" | "en",
+  zhUnit: string,
+  enSingular: string,
+  enPlural: string,
+  formattedCount?: string,
+): string {
+  const display = formattedCount ?? String(count);
+  if (language === "zh") return `${display}${zhUnit}`;
+  return `${display} ${count === 1 ? enSingular : enPlural}`;
+}

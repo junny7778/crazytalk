@@ -5,6 +5,8 @@ import { scanMissingCheckInAlerts } from "./checkIn";
 import {
   resolveTeacherMessageText,
   resolveTeacherMessageTopic,
+  translateFeedbackVerdictToEn,
+  translateSystemReasonToEn,
 } from "./teacherMessageLocale";
 
 describe("老师端系统通知中英文适配", () => {
@@ -304,10 +306,16 @@ describe("老师端系统通知中英文适配", () => {
         expectedBodyPattern: /5-star review/i,
       },
       {
+        title: "家长反馈与教学鼓励",
+        body: "家长对课堂互动表现给出五星好评，请前往教学反馈查看详情。",
+        expectedTitle: "Student Feedback & Praise",
+        expectedBodyPattern: /5-star review/i,
+      },
+      {
         title: "Training Kit 必修课程更新",
         body: "《少儿自然拼读课堂互动技巧》已上线，请完成学习并通过在线测验。",
         expectedTitle: "Required Training Kit Update",
-        expectedBodyPattern: /Required Training Kit|Training Kit course/i,
+        expectedBodyPattern: /Young Learner Phonics & Classroom Interaction/i,
       },
     ];
     for (const c of cases) {
@@ -317,6 +325,29 @@ describe("老师端系统通知中英文适配", () => {
       );
       expect(en.title).toBe(c.expectedTitle);
       expect(en.body).toMatch(c.expectedBodyPattern);
+      expect(en.body).not.toMatch(/[\u4e00-\u9fff]/);
     }
+  });
+
+  it("translateSystemReasonToEn 与 translateFeedbackVerdictToEn 覆盖建课失败清理、换时间/换老师与实际反馈责任枚举", () => {
+    expect(
+      translateSystemReasonToEn("ClassIn 建课失败，取消并清理无效课节"),
+    ).toBe("ClassIn classroom creation failed; lesson cleaned up");
+    expect(translateSystemReasonToEn("同步失败清理")).toBe("Sync failure cleanup");
+    expect(translateSystemReasonToEn("换时间")).toBe("Schedule change");
+    expect(translateSystemReasonToEn("换老师")).toBe("Teacher change");
+    expect(translateFeedbackVerdictToEn("老师有责")).toBe("Teacher responsible");
+    expect(translateFeedbackVerdictToEn("老师无责")).toBe("No teacher fault");
+    expect(translateFeedbackVerdictToEn("双方有责")).toBe("Shared responsibility");
+    expect(translateFeedbackVerdictToEn("核实确认")).toBe("Verified");
+
+    const enCancel = resolveTeacherMessageText(
+      {
+        title: "课程已取消",
+        body: "Leo · 2026-10-31 10:30 课程已取消（ClassIn 建课失败，取消并清理无效课节）",
+      },
+      "en",
+    );
+    expect(enCancel.body).not.toMatch(/[\u4e00-\u9fff]/);
   });
 });

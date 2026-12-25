@@ -1458,8 +1458,11 @@ export class BusinessController {
             const lesson = result.data.lessons.find(
               (item) => item.id === command.id,
             )!;
+            delete lesson.classInCreateFailed;
             lesson.sync = "处理中";
+            lesson.syncState = "pending";
             lesson.syncReason = "等待 ClassIn 同步";
+            lesson.syncRetryable = false;
             result.message = "已加入同步队列";
           }
           applyBusinessEffects(result.data, { ...command, operator: identity.name });

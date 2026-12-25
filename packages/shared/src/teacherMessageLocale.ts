@@ -61,9 +61,17 @@ const KNOWN_REASON_EN: Record<string, string> = {
   结课: "Course completed",
   退费: "Student refund",
   老师请假: "Teacher leave",
+  "老师请假/取消": "Teacher leave / cancellation",
   老师取消课: "Teacher cancellation",
+  老师课表调整: "Teacher schedule update",
   学员请假: "Student leave",
   学员临时取消: "Student cancellation",
+  换时间: "Schedule change",
+  换老师: "Teacher change",
+  同步失败清理: "Sync failure cleanup",
+  "ClassIn 建课失败，取消并清理无效课节":
+    "ClassIn classroom creation failed; lesson cleaned up",
+  误操作: "Operational error",
   系统取消: "System cancellation",
   无原因: "No reason provided",
   未填写: "Not specified",
@@ -71,12 +79,18 @@ const KNOWN_REASON_EN: Record<string, string> = {
 
 const KNOWN_VERDICT_EN: Record<string, string> = {
   老师责任: "Teacher fault",
+  老师有责: "Teacher responsible",
   非老师责任: "Not teacher fault",
+  老师无责: "No teacher fault",
   双方责任: "Shared responsibility",
+  双方有责: "Shared responsibility",
   平台责任: "Platform responsibility",
   学员责任: "Student fault",
   无责: "No fault",
   暂不追责: "No penalty",
+  核实确认: "Verified",
+  无需处理: "No action needed",
+  待核实: "Pending review",
 };
 
 export function translateSystemReasonToEn(reason: string): string {
@@ -309,13 +323,22 @@ function translateLegacySystemBodyToEn(body: string): string {
   }
   if (
     text ===
-    "学员对课堂互动表现给出五星好评，请前往教学反馈查看详情。"
+      "学员对课堂互动表现给出五星好评，请前往教学反馈查看详情。" ||
+    text ===
+      "家长对课堂互动表现给出五星好评，请前往教学反馈查看详情。"
   ) {
     return "A student gave your class interaction a 5-star review. View details in Feedback.";
   }
   m = text.match(/^《(.+?)》已上线，请完成学习并通过在线测验。$/);
   if (m) {
-    return `A new required Training Kit course ("${m[1]}") is now available. Please review the materials and pass the quiz.`;
+    const knownCourseEn: Record<string, string> = {
+      少儿自然拼读课堂互动技巧: "Young Learner Phonics & Classroom Interaction",
+      "教学 SOP 与课堂打卡规范": "Teaching SOP & Daily Check-In Guide",
+    };
+    const courseName = knownCourseEn[m[1]] ?? (/[\u4e00-\u9fff]/.test(m[1]) ? "" : m[1]);
+    return courseName
+      ? `A new required Training Kit course ("${courseName}") is now available. Please review the materials and pass the quiz.`
+      : "A new required Training Kit course is now available. Please review the materials and pass the quiz.";
   }
 
   return body;

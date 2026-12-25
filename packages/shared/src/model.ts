@@ -461,6 +461,7 @@ export const lessonSchema = z.object({
   sync: z.enum(["已同步", "处理中", "未同步"]),
   syncReason: z.string(),
   classInPreviousSlot: z.object({date:z.string(),time:z.string(),duration:z.number(),teacherId:z.string()}).optional(),
+  classInCreateFailed: z.boolean().optional(),
   syncState: z.enum(["pending", "completed", "failed", "uncertain", "blocked"]).optional(),
   syncRetryable: z.boolean().optional(),
   material: z.string(),
@@ -615,6 +616,7 @@ export const feedbackSchema = z.object({
   tmResult: z.string().default(""),
   tmDate: z.string().default(""),
   tmNote: z.string().default(""),
+  payrollRuleComplaint: z.boolean().optional(),
   screenshots: feedbackScreenshotsSchema.default([]),
   followUps: z.array(feedbackFollowUpSchema).default([]),
   entrySource: z.enum(["cs", "classin"]).optional(),
@@ -1248,6 +1250,30 @@ export const stateSchema = z.object({
 export type Student = z.infer<typeof studentSchema>;
 export type Teacher = z.infer<typeof teacherSchema>;
 export type Lesson = z.infer<typeof lessonSchema>;
+const CLASSIN_START_TIME_PAST_RE =
+  /ClassIn (?:v2 code|errno) 120\b|开课时间至少一分钟以后/;
+export function isClassInStartTimePastError(reason?: string | null): boolean {
+  return Boolean(reason && CLASSIN_START_TIME_PAST_RE.test(reason));
+}
+export function isClassInCreateFailed(
+  lesson: Pick<
+    Lesson,
+    | "status"
+    | "syncState"
+    | "classInCreateFailed"
+    | "classInPreviousSlot"
+    | "classInAttendanceReceived"
+    | "teacherIn"
+    | "studentIn"
+  >,
+): boolean {
+  if (lesson.status === "已取消") return false;
+  if (lesson.classInAttendanceReceived || lesson.teacherIn || lesson.studentIn) {
+    return false;
+  }
+  if (lesson.classInCreateFailed) return true;
+  return lesson.syncState === "failed" && !lesson.classInPreviousSlot;
+}
 export function canSubmitLessonReport(lesson: Lesson): boolean {
   return (
     (lesson.date <= DEMO_TODAY && ["待确认", "已完成", "缺席"].includes(lesson.status))

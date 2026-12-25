@@ -11,7 +11,7 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ToastProvider } from "@crazytalk/ui";
-import { createSeed, permissionGroups, permissionLabels, superAdminRole, type Command } from "@crazytalk/shared";
+import { createSeed, defaultPayRules, permissionGroups, permissionLabels, superAdminRole, type Command } from "@crazytalk/shared";
 import { halfMonthStatement, transition } from "@crazytalk/shared";
 import HalfMonthPayroll from "../pages/operations/HalfMonthPayroll";
 
@@ -1260,6 +1260,113 @@ it("工资单详情页支持在待确认与已确认状态导出单人完整明�
     const confirmedRows = context.exportCsv.mock.lastCall![1] as (string | number)[][];
     expect(confirmedRows).toHaveLength(3);
     expect(confirmedRows[1][4]).toBe("已确认");
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it("固定金额扣款与 NP 学员缺席不误标锁定价，且兼容历史 50% 比例快照说明", () => {
+  const now = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.parse("2026-10-31T18:00:00+08:00"));
+  const { data, teacher, lesson } = statementFixture();
+  teacher.payMode = "NP";
+  teacher.rate = 180;
+  teacher.officeRate = 60;
+  data.halfMonthPayroll = [];
+  data.lessons = [
+    {
+      ...lesson,
+      id: "fix-absent",
+      teacherId: teacher.id,
+      date: "2026-10-28",
+      time: "19:00",
+      duration: 25,
+      plannedUnits: 1,
+      status: "缺席",
+      attendance: "老师缺席",
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "19:00",
+      studentOut: "19:25",
+      teacherAttendance: ["缺席"],
+      studentAttendance: ["正常"],
+      classInAttendanceReceived: true,
+      incident: undefined,
+      outcome: { code: "in_teacher_absent", source: "manual" },
+    },
+    {
+      ...lesson,
+      id: "fix-stu-absent",
+      teacherId: teacher.id,
+      date: "2026-10-29",
+      time: "19:00",
+      duration: 25,
+      plannedUnits: 1,
+      status: "缺席",
+      attendance: "学员缺席",
+      teacherIn: "19:00",
+      teacherOut: "19:25",
+      studentIn: "",
+      studentOut: "",
+      teacherAttendance: ["正常"],
+      studentAttendance: ["缺席"],
+      classInAttendanceReceived: true,
+      incident: undefined,
+      outcome: { code: "in_student_absent", source: "manual" },
+    },
+  ];
+  try {
+    const detail = openLessonStatement(data);
+    // Neither fixed-amount penalty (200 vs rate 180) nor fixed NP student absent (50 vs 180, SO 0 vs 60) should be tagged "锁定价"
+    expect(detail.queryByText("锁定价")).toBeNull();
+    expect(detail.queryByText(/部分明细按课程确认或发生时锁定的历史单价计薪/)).toBeNull();
+    expect(detail.getByText(/课中-学员缺席，NP 固定计薪 ₱50\/课时（SO 不计薪）/)).toBeTruthy();
+    expect(detail.getByText("老师缺席扣款")).toBeTruthy();
+    expect(detail.getByText("学员缺席课酬")).toBeTruthy();
+
+    // Historical confirmed snapshot with legacy 50% student-absent ratio must NOT claim "NP 固定计薪...（SO 不计薪）"
+    cleanup();
+    const { data: legacyData, teacher: legacyTeacher } = statementFixture();
+    legacyTeacher.payMode = "NP";
+    legacyTeacher.rate = 250;
+    legacyTeacher.officeRate = 60;
+    legacyData.halfMonthPayroll = [
+      {
+        teacherId: legacyTeacher.id,
+        period: "2026-10-2",
+        status: "已确认",
+        adjustments: [],
+        snapshot: {
+          name: legacyTeacher.name,
+          so: legacyTeacher.so,
+          mode: "NP",
+          teacherRate: 250,
+          officeRate: 60,
+          rules: defaultPayRules,
+          rows: [
+            {
+              category: "底薪",
+              key: "lesson:legacy-stu-absent",
+              date: "2026-10-29",
+              title: "NP 学员缺席",
+              detail: "1 课时 × 老师 ₱250 / SO ₱60 × 50%",
+              source: "legacy-stu-absent",
+              teacher: 125,
+              office: 30,
+              quantity: 1,
+              quantityUnit: "课时",
+              teacherUnitPrice: 250,
+              officeUnitPrice: 60,
+              payRatio: 0.5,
+            },
+          ],
+        },
+      },
+    ];
+    const legacyDetail = openLessonStatement(legacyData);
+    expect(legacyDetail.getByText(/按历史口径 50% 计薪/)).toBeTruthy();
+    expect(legacyDetail.queryByText(/SO 不计薪/)).toBeNull();
   } finally {
     now.mockRestore();
   }

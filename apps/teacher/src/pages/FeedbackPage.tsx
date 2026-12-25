@@ -2,9 +2,15 @@ import { Avatar } from "@crazytalk/ui";
 import { MessageSquareText } from "lucide-react";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SubpageShell } from "../layouts/H5Layouts";
+import {
+  localizeFeedbackMeasures,
+  localizeFeedbackRating,
+  localizeFeedbackVerdict,
+} from "../utils";
 
 export function FeedbackPage() {
-  const { data, teacher, students, feedback, go, t } = useTeacherPortal();
+  const { data, teacher, students, feedback, language, go, t } =
+    useTeacherPortal();
 
   const positive = feedback.filter((item) => item.rating === "好评");
   const improvement = feedback.filter((item) => item.rating === "差评");
@@ -37,9 +43,25 @@ export function FeedbackPage() {
                 a.type === "扣款" &&
                 a.status === "已确认",
             );
+            const hasPayslipComplaintRow = (data.halfMonthPayroll ?? []).some(
+              (record) =>
+                record.teacherId === teacher?.id &&
+                record.status !== "待确认" &&
+                record.snapshot?.rows.some(
+                  (row) =>
+                    row.key === `complaint:${item.id}` ||
+                    row.key === `serious:${item.id}`,
+                ),
+            );
             const isPayrollRuleComplaint =
-              item.rating === "差评" && item.tmResult === "处理成功";
-            const summaryLine = [item.verdict, item.measures?.join("、")]
+              item.rating === "差评" &&
+              (item.tmResult === "处理成功" ||
+                Boolean(item.payrollRuleComplaint) ||
+                hasPayslipComplaintRow);
+            const summaryLine = [
+              localizeFeedbackVerdict(item.verdict, language),
+              localizeFeedbackMeasures(item.measures, language),
+            ]
               .filter(Boolean)
               .join(" · ");
 
@@ -64,7 +86,7 @@ export function FeedbackPage() {
                           : "info"
                     }`}
                   >
-                    {item.rating}
+                    {localizeFeedbackRating(item.rating, language)}
                   </span>
                 </div>
 

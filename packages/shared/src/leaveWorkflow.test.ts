@@ -1371,4 +1371,90 @@ describe("Teacher leave / specific-lesson cancel dual-track workflow", () => {
       expect(scopedEst.totalPabAtRisk).toBe(1200); // 2 periods * 600
     }
   });
+
+  it("estimateTeacherLeaveImpact excludes already-started/ended lessons today and lessons already covered by leaveFlag", () => {
+    const { data, teacher, student } = makeOpTeacherState();
+    const baseLesson = data.lessons[0];
+    const now = Date.parse("2026-12-14T15:00:00+08:00");
+    data.lessons = [
+      // Earlier today (already ended, awaiting ClassIn attendance -> still status "未开始")
+      {
+        ...baseLesson,
+        id: "past-today",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-12-14",
+        time: "09:00",
+        duration: 25,
+        plannedUnits: 1,
+        status: "未开始",
+        leaveFlag: false,
+      },
+      // Currently in progress (started at 15:00 -> stamp <= now)
+      {
+        ...baseLesson,
+        id: "started-now",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-12-14",
+        time: "15:00",
+        duration: 25,
+        plannedUnits: 1,
+        status: "未开始",
+        leaveFlag: false,
+      },
+      // Future today, but already marked leaveFlag: true
+      {
+        ...baseLesson,
+        id: "already-on-leave",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-12-14",
+        time: "18:00",
+        duration: 25,
+        plannedUnits: 1,
+        status: "未开始",
+        leaveFlag: true,
+      },
+      // Future today, eligible -> 1 unit, <=24h -> 100 PHP
+      {
+        ...baseLesson,
+        id: "future-eligible",
+        studentId: student.id,
+        teacherId: teacher.id,
+        date: "2026-12-14",
+        time: "20:00",
+        duration: 25,
+        plannedUnits: 1,
+        status: "未开始",
+        leaveFlag: false,
+      },
+    ];
+
+    const rangeEst = estimateTeacherLeaveImpact(
+      data,
+      teacher,
+      { mode: "time_range", start: "2026-12-14T00:00:00", end: "2026-12-14T23:59:59" },
+      now,
+    );
+    expect(rangeEst).toMatchObject({
+      ready: true,
+      lessonCount: 1,
+      totalUnits: 1,
+      totalFine: 100,
+    });
+
+    const lessonsEst = estimateTeacherLeaveImpact(
+      data,
+      teacher,
+      { mode: "lessons", lessonIds: ["past-today", "started-now", "already-on-leave", "future-eligible"] },
+      now,
+    );
+    expect(lessonsEst).toMatchObject({
+      ready: true,
+      lessonCount: 1,
+      totalUnits: 1,
+      totalFine: 100,
+    });
+  });
 });

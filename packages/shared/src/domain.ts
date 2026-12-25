@@ -81,7 +81,7 @@ import {
   getStudentCancelEntitlement,
   refundMemberIds,
 } from "./packageBalances";
-import {accountAvatarSchema, studentSurveyAnswers} from "./model";
+import {accountAvatarSchema, isClassInCreateFailed, studentSurveyAnswers} from "./model";
 import { getScheduleCredits, scheduleUnits } from "./scheduleCredits";
 import {
   formatMaterialProgress,
@@ -255,10 +255,15 @@ export function canChangeStudentLesson(
   lesson: Lesson,
   nowMs = schedulingNow(),
 ) {
+  if (
+    !student ||
+    ["停课", "结课", "退费"].includes(student.status) ||
+    lesson.status !== "未开始"
+  ) {
+    return false;
+  }
+  if (isClassInCreateFailed(lesson)) return true;
   return (
-    !!student &&
-    !["停课", "结课", "退费"].includes(student.status) &&
-    lesson.status === "未开始" &&
     lesson.date >= DEMO_TODAY &&
     !isLessonInClassInChangeLockWindow(lesson, nowMs)
   );
@@ -2020,22 +2025,29 @@ export function transition(
         l.incident?.minutes ??
         (isLate ? l.classInTeacherLateMinutes : l.classInTeacherEarlyMinutes) ??
         l.classInTeacherExceptionMinutes;
-      delete l.classInTeacherLateMinutes;
-      delete l.classInTeacherEarlyMinutes;
-      if (resolvedMinutes !== undefined) {
+      if (opts.source === "manual") {
+        delete l.classInTeacherLateMinutes;
+        delete l.classInTeacherEarlyMinutes;
+        if (resolvedMinutes !== undefined) {
+          l.classInTeacherExceptionMinutes = resolvedMinutes;
+          if (isLate) l.classInTeacherLateMinutes = resolvedMinutes;
+          else l.classInTeacherEarlyMinutes = resolvedMinutes;
+        } else {
+          delete l.classInTeacherExceptionMinutes;
+        }
+        l.incident = {
+          reason: opts.incidentReason || meta.uiLabel,
+          minutes: resolvedMinutes,
+          note: trimmedReason,
+          at: recordedAt,
+          operator,
+        };
+      } else if (
+        resolvedMinutes !== undefined &&
+        l.classInTeacherExceptionMinutes === undefined
+      ) {
         l.classInTeacherExceptionMinutes = resolvedMinutes;
-        if (isLate) l.classInTeacherLateMinutes = resolvedMinutes;
-        else l.classInTeacherEarlyMinutes = resolvedMinutes;
-      } else {
-        delete l.classInTeacherExceptionMinutes;
       }
-      l.incident = {
-        reason: opts.incidentReason || meta.uiLabel,
-        minutes: resolvedMinutes,
-        note: trimmedReason,
-        at: recordedAt,
-        operator,
-      };
     } else if (code === "in_teacher_absent") {
       shouldDeduct = false;
       (l.attendanceFinal ??= {}).老师 = true;
@@ -2046,15 +2058,17 @@ export function transition(
       if (!l.studentAttendance?.length || l.studentAttendance.includes("缺席")) {
         l.studentAttendance = ["正常"];
       }
-      delete l.classInTeacherExceptionMinutes;
-      delete l.classInTeacherLateMinutes;
-      delete l.classInTeacherEarlyMinutes;
-      l.incident = {
-        reason: opts.incidentReason || "老师缺席",
-        note: trimmedReason,
-        at: recordedAt,
-        operator,
-      };
+      if (opts.source === "manual") {
+        delete l.classInTeacherExceptionMinutes;
+        delete l.classInTeacherLateMinutes;
+        delete l.classInTeacherEarlyMinutes;
+        l.incident = {
+          reason: opts.incidentReason || "老师缺席",
+          note: trimmedReason,
+          at: recordedAt,
+          operator,
+        };
+      }
     } else if (code === "in_student_absent" || code === "in_both_absent") {
       const isBoth = code === "in_both_absent";
       (l.attendanceFinal ??= {}).老师 = true;
@@ -2066,13 +2080,17 @@ export function transition(
         l.teacherAttendance = ["缺席"];
       } else if (
         !l.teacherAttendance?.length ||
-        l.teacherAttendance.some((t) => t === "缺席" || t === "迟到" || t === "早退")
+        (opts.source === "manual"
+          ? l.teacherAttendance.some((t) => t === "缺席" || t === "迟到" || t === "早退")
+          : l.teacherAttendance.includes("缺席"))
       ) {
         l.teacherAttendance = ["正常"];
       }
-      delete l.classInTeacherExceptionMinutes;
-      delete l.classInTeacherLateMinutes;
-      delete l.classInTeacherEarlyMinutes;
+      if (opts.source === "manual") {
+        delete l.classInTeacherExceptionMinutes;
+        delete l.classInTeacherLateMinutes;
+        delete l.classInTeacherEarlyMinutes;
+      }
       l.absenceNotice = "已送达";
       if (
         opts.waiverMode === "entitlement" ||
@@ -2091,12 +2109,14 @@ export function transition(
       } else if (opts.deduct === false && opts.waiverMode !== "none") {
         shouldDeduct = false;
       }
-      l.incident = {
-        reason: opts.incidentReason || (isBoth ? "老师学员缺席" : "学员缺席"),
-        note: trimmedReason,
-        at: recordedAt,
-        operator,
-      };
+      if (opts.source === "manual") {
+        l.incident = {
+          reason: opts.incidentReason || (isBoth ? "老师学员缺席" : "学员缺席"),
+          note: trimmedReason,
+          at: recordedAt,
+          operator,
+        };
+      }
     } else {
       // in_teacher_network | in_teacher_material | completed_student_network | post_error_*
       if (
@@ -2180,6 +2200,70 @@ export function transition(
     l.absenceNotifications[person] ??= at;
     if (person === "学员") l.absenceNotice = "已送达";
   }
+  function canDeductLessonUnits(l: Lesson, targetUnits: number): boolean {
+    if (!Number.isFinite(targetUnits) || targetUnits <= 0) return false;
+    const previousUnits = l.deducted ? (l.confirmedUnits ?? 0) : 0;
+    const needed = Math.round((targetUnits - previousUnits) * 1e8) / 1e8;
+    if (needed <= 0) return true;
+    const s = student(l.studentId);
+    migratePackageBalances(data);
+    if (l.orderId) {
+      const order = data.orders?.find((o) => o.id === l.orderId);
+      return Boolean(
+        order && Math.round((order.balance - needed) * 1e8) / 1e8 >= 0,
+      );
+    }
+    if (accountBalanceAlignmentIssue(data, s.id)) return false;
+    const packages = (data.orders ?? []).filter((item) =>
+      item.studentIds.includes(s.id),
+    );
+    if (packages.length > 1) return false;
+    if (packages.length === 1) {
+      return Math.round((packages[0].balance - needed) * 1e8) / 1e8 >= 0;
+    }
+    return Math.round((s.balance - needed) * 1e8) / 1e8 >= 0;
+  }
+  function finalizeAbsentLessonBySystem(
+    l: Lesson,
+    code: "in_student_absent" | "in_both_absent",
+  ) {
+    // 绝不发放老师缺席补偿课时（如之前曾判老师单缺席，收回补偿）
+    syncTeacherAbsenceCompensation(l, false);
+    const alreadySame = l.status === "已完成" && l.outcome?.code === code;
+    const targetUnits =
+      l.confirmedUnits ?? l.plannedUnits ?? scheduleUnits(l.duration) ?? 1;
+    if (!canDeductLessonUnits(l, targetUnits)) {
+      if (l.status === "未开始" || l.status === "已完成") l.status = "待确认";
+      if (l.outcome?.code === "in_teacher_absent") delete l.outcome;
+      l.autoSettlementPaused = false;
+      return;
+    }
+    deduct(l, true, targetUnits);
+    rememberLessonPay(data, l, recordedAt);
+    l.status = "已完成";
+    l.autoSettlementPaused = true;
+    const label = LESSON_OUTCOME_META[code].uiLabel;
+    const reasonText = `收到 ClassIn 最终考勤，系统自动判定为「${label}」并按默认规则扣课`;
+    l.outcome = {
+      code,
+      source: command.operator === "ClassIn 回调" ? "system" : "manual",
+      note: reasonText,
+      updatedAt: recordedAt,
+      updatedBy: command.operator || "系统",
+    };
+    const s = student(l.studentId);
+    if (s.status === "待排课") s.status = "在读";
+    s.lastLesson = l.date;
+    if (!alreadySame) {
+      event(
+        "确认上课",
+        [l.date + " " + l.time, "扣课", label, reasonText].join(" · "),
+        l.studentId,
+        l.teacherId,
+        { relatedType: "lesson", relatedId: l.id },
+      );
+    }
+  }
   function confirmAbsence(l: Lesson, person: "学员" | "老师") {
     (l.attendanceFinal ??= {})[person] = true;
     l.autoSettlementPaused = true;
@@ -2190,10 +2274,8 @@ export function transition(
         l.studentAttendance?.includes("缺席") || l.attendance === "学员缺席";
       l.attendance = "老师缺席";
       if (studentAlsoAbsent) {
-        // 师生双缺席：需核实是否使用学员套餐免扣权益，且不发放老师缺席补偿课时
-        syncTeacherAbsenceCompensation(l, false);
-        if (l.status === "未开始" || l.status === "已完成") l.status = "待确认";
-        if (l.outcome?.code === "in_teacher_absent") delete l.outcome;
+        // 师生双缺席：系统直接判定并按默认规则扣课（不发放老师缺席补偿），人工后续可更正免扣
+        finalizeAbsentLessonBySystem(l, "in_both_absent");
         return;
       }
       deduct(l, false);
@@ -2215,11 +2297,10 @@ export function transition(
         l.teacherAttendance?.includes("缺席") || l.attendance === "老师缺席";
       l.attendance = teacherAlsoAbsent ? "老师缺席" : "学员缺席";
       if (teacherAlsoAbsent) {
-        syncTeacherAbsenceCompensation(l, false);
-        if (l.outcome?.code === "in_teacher_absent") delete l.outcome;
-        l.status = "待确认";
-      } else if (l.status === "未开始") {
-        l.status = "待确认";
+        finalizeAbsentLessonBySystem(l, "in_both_absent");
+      } else {
+        // 学员缺席：系统直接判定并按默认规则扣课，人工后续可更正使用套餐免扣或特批免扣
+        finalizeAbsentLessonBySystem(l, "in_student_absent");
       }
     }
   }
@@ -4079,11 +4160,15 @@ export function transition(
       if (!command.reason.trim()) throw new Error("请选择取消原因");
       const isClassInInboundCancel =
         command.operator === "ClassIn 同步" && !command.operatorAccountId;
+      const isCreateFailedCleanup = isClassInCreateFailed(l);
       if (!isClassInInboundCancel) {
         if (l.status !== "未开始") {
           throw new Error("只能取消尚未开始的课程；已开课或已结束课程请改用「异常登记」或更正结果");
         }
-        if (isLessonInClassInChangeLockWindow(l, schedulingNow())) {
+        if (
+          !isCreateFailedCleanup &&
+          isLessonInClassInChangeLockWindow(l, schedulingNow())
+        ) {
           throw new Error(lessonChangeLockMessage("cancel"));
         }
       }
@@ -4092,7 +4177,7 @@ export function transition(
         l,
         {
           ...command,
-          strictWithin3h: !isClassInInboundCancel,
+          strictWithin3h: !isClassInInboundCancel && !isCreateFailedCleanup,
         },
       );
       l.status = "已取消";
@@ -4222,7 +4307,7 @@ export function transition(
           undefined,
           {
             titleEn: "Batch Lessons Cancelled",
-            bodyEn: `${cancelledStudent.name} · ${sorted.length} lesson(s) cancelled (${slotsTextEn}, ${dateRangeEn})${cancelReasonEn ? ` (${cancelReasonEn})` : ""}.`,
+            bodyEn: `${cancelledStudent.name} · ${sorted.length} ${sorted.length === 1 ? "lesson" : "lessons"} cancelled (${slotsTextEn}, ${dateRangeEn})${cancelReasonEn ? ` (${cancelReasonEn})` : ""}.`,
           },
         );
       }
@@ -4409,8 +4494,14 @@ export function transition(
             incidentReason:
               command.conclusion || LESSON_OUTCOME_META[targetCode].subLabel,
             networkOutcome: command.networkOutcome,
-            source: command.operator === "系统自动扣课" ? "system" : "manual",
-            preserveNote: command.operator === "系统自动扣课",
+            source:
+              command.operator === "系统自动扣课" ||
+              command.operator === "系统自动判定"
+                ? "system"
+                : "manual",
+            preserveNote:
+              command.operator === "系统自动扣课" ||
+              command.operator === "系统自动判定",
           });
           if (isPreCancelOutcomeCode(applied.code)) {
             event(
@@ -4501,7 +4592,11 @@ export function transition(
               : undefined;
         l.outcome = {
           code: inferredCode,
-          source: command.operator === "系统自动扣课" ? "system" : "manual",
+          source:
+            command.operator === "系统自动扣课" ||
+            command.operator === "系统自动判定"
+              ? "system"
+              : "manual",
           ...(resolvedMinutes !== undefined ? { minutes: resolvedMinutes } : {}),
           ...(waived ? { waived: true } : {}),
           ...(waiverType ? { waiverType } : {}),
@@ -4512,7 +4607,10 @@ export function transition(
           updatedBy: command.operator || "教务",
         };
         syncTeacherAbsenceCompensation(l, inferredCode === "in_teacher_absent");
-        if (command.operator !== "系统自动扣课") {
+        if (
+          command.operator !== "系统自动扣课" &&
+          command.operator !== "系统自动判定"
+        ) {
           l.note = `${command.reason}${waiverSummary}`;
         }
         const s = student(l.studentId);
@@ -4690,8 +4788,11 @@ export function transition(
     }
     case "lesson.retry": {
       const l = lesson(command.id);
+      delete l.classInCreateFailed;
       l.sync = "已同步";
+      l.syncState = "completed";
       l.syncReason = "";
+      l.syncRetryable = false;
       event("更新课程", "课程已更新到 ClassIn", l.studentId, l.teacherId);
       message = "课程已更新";
       break;
@@ -5298,6 +5399,9 @@ export function transition(
           }
         }
       }
+      const beforeCurrentAvailability = found
+        ? JSON.stringify([found.availability, found.availabilitySource])
+        : "";
       parsedTeacher.data.teacherNumber = found?.teacherNumber || newTeacherNumber(data.teachers);
       if (found) {
         const previousName = found.name;
@@ -5339,25 +5443,57 @@ export function transition(
             l.conflict = false;
           }
         }
-        const pruneEffectiveDate =
+        const afterCurrentAvailability = JSON.stringify([
+          parsedTeacher.data.availability,
+          parsedTeacher.data.availabilitySource,
+        ]);
+        const currentAvailabilityChanged =
+          !found ||
+          beforeCurrentAvailability !== afterCurrentAvailability ||
+          Boolean(command.clearPendingSchedule);
+        const pendingEffectiveDate =
           parsedTeacher.data.pendingSchedule?.effectiveDate &&
           parsedTeacher.data.pendingSchedule.effectiveDate > DEMO_TODAY
             ? parsedTeacher.data.pendingSchedule.effectiveDate
-            : DEMO_TODAY;
-        const pruned = pruneSlotLocksAfterAvailabilityChange(
-          data.teacherSlotLocks ?? [],
-          parsedTeacher.data,
-          pruneEffectiveDate,
-        );
-        if (pruned.prunedSlots.length > 0) {
-          data.teacherSlotLocks = pruned.locks;
+            : undefined;
+        let nextLocks = data.teacherSlotLocks ?? [];
+        const prunedSlotsMap = new Map<string, { date: string; time: string }>();
+        let pruneEffectiveDate = DEMO_TODAY;
+        if (currentAvailabilityChanged) {
+          const immediatePruned = pruneSlotLocksAfterAvailabilityChange(
+            nextLocks,
+            parsedTeacher.data,
+            DEMO_TODAY,
+          );
+          nextLocks = immediatePruned.locks;
+          for (const slot of immediatePruned.prunedSlots) {
+            prunedSlotsMap.set(`${slot.date}|${slot.time}`, slot);
+          }
+        }
+        if (pendingEffectiveDate) {
+          const pendingPruned = pruneSlotLocksAfterAvailabilityChange(
+            nextLocks,
+            parsedTeacher.data,
+            pendingEffectiveDate,
+          );
+          nextLocks = pendingPruned.locks;
+          if (prunedSlotsMap.size === 0 && pendingPruned.prunedSlots.length > 0) {
+            pruneEffectiveDate = pendingEffectiveDate;
+          }
+          for (const slot of pendingPruned.prunedSlots) {
+            prunedSlotsMap.set(`${slot.date}|${slot.time}`, slot);
+          }
+        }
+        const allPrunedSlots = [...prunedSlotsMap.values()];
+        if (allPrunedSlots.length > 0) {
+          data.teacherSlotLocks = nextLocks;
           data.teacherSlotLockLogs = [
             {
               id: id(),
               teacherId: parsedTeacher.data.id,
               action: "availability_cleanup",
               applyFollowing: true,
-              slots: pruned.prunedSlots,
+              slots: allPrunedSlots,
               note: `老师可上课时间自 ${pruneEffectiveDate} 起调整，自动清理落出开放范围的锁课记录`,
               operator: command.operator || "管理员",
               operatorAccountId: command.operatorAccountId,
@@ -6882,28 +7018,22 @@ export function transition(
           item.period === period,
       );
       if (existing) {
-        existing.tutorName = t.name;
-        existing.office = t.so;
-        existing.cutoffLabel = cutoffLabel;
-        existing.content = trimmedContent;
-        existing.wordCount = wordCount;
-        existing.updatedAt = recordedAt;
-      } else {
-        const record: StudentFeedback = {
-          id: id(),
-          studentId: s.id,
-          teacherId: t.id,
-          tutorName: t.name,
-          office: t.so,
-          period,
-          cutoffLabel,
-          content: trimmedContent,
-          wordCount,
-          submittedAt: recordedAt,
-          updatedAt: recordedAt,
-        };
-        data.studentFeedbacks.unshift(record);
+        throw new Error("本期学员反馈已提交，不可重复提交或修改");
       }
+      const record: StudentFeedback = {
+        id: id(),
+        studentId: s.id,
+        teacherId: t.id,
+        tutorName: t.name,
+        office: t.so,
+        period,
+        cutoffLabel,
+        content: trimmedContent,
+        wordCount,
+        submittedAt: recordedAt,
+        updatedAt: recordedAt,
+      };
+      data.studentFeedbacks.unshift(record);
       event(
         "提交学员学习反馈",
         `${t.name} 提交 ${s.name} ${cutoffLabel} 学习情况反馈（${wordCount} 词）`,
@@ -6911,7 +7041,7 @@ export function transition(
         t.id,
         { relatedType: "student", relatedId: s.id },
       );
-      message = existing ? "Student feedback updated" : "Student feedback submitted";
+      message = "Student feedback submitted";
       break;
     }
     case "account.avatar.update": {
@@ -7130,6 +7260,7 @@ export function transition(
       "credit.deduct",
       "order.buy",
       "order.join",
+      "lesson.attendance",
       "lesson.resolve",
       "lesson.correct",
       "lesson.cancel",

@@ -18,9 +18,11 @@ import type { TrainingMaterial } from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SheetDetailShell, SubpageShell } from "../layouts/H5Layouts";
 import { TrainingMaterialViewer } from "../components/TrainingMaterialViewer";
+import { formatCountUnit } from "../utils";
 
 export function TrainingListPage() {
-  const { trainingCourses, trainingAttempts, go, t } = useTeacherPortal();
+  const { trainingCourses, trainingAttempts, language, go, t } =
+    useTeacherPortal();
 
   const requiredCourses = trainingCourses.filter((c) => c.required);
   const optionalCourses = trainingCourses.filter((c) => !c.required);
@@ -82,8 +84,13 @@ export function TrainingListPage() {
                 </span>
                 <h3>{course.title}</h3>
                 <small className="th5-muted">
-                  {course.questions.length}
-                  {t("questionsUnit")}
+                  {formatCountUnit(
+                    course.questions.length,
+                    language,
+                    t("questionsUnit"),
+                    "question",
+                    "questions",
+                  )}
                 </small>
               </div>
               <ChevronRight size={16} />
@@ -125,8 +132,13 @@ export function TrainingListPage() {
                     </span>
                     <h3>{course.title}</h3>
                     <small className="th5-muted">
-                      {course.questions.length}
-                      {t("questionsUnit")}
+                      {formatCountUnit(
+                        course.questions.length,
+                        language,
+                        t("questionsUnit"),
+                        "question",
+                        "questions",
+                      )}
                     </small>
                   </div>
                   <ChevronRight size={16} />
@@ -146,6 +158,7 @@ export function TrainingDetailPage() {
     teacher,
     trainingCourses,
     trainingAttempts,
+    language,
     act,
     t,
   } = useTeacherPortal();
@@ -314,8 +327,13 @@ export function TrainingDetailPage() {
           <div className="th5-sectionhead">
             <h2>{t("trainingQuizTitle")}</h2>
             <small>
-              {course.questions.length}
-              {t("questionsShort")}
+              {formatCountUnit(
+                course.questions.length,
+                language,
+                t("questionsShort"),
+                "question",
+                "questions",
+              )}
             </small>
           </div>
 

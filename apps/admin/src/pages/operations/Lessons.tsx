@@ -72,6 +72,7 @@ import "./operations.css";
 
 const PENDING_SUB_STATUSES = [
   "等待回传",
+  "未建课堂",
   "数据缺失",
   "账号待关联",
   "待核实",
@@ -402,11 +403,11 @@ export default function Lessons() {
                   <strong>{value}</strong>
                   <span>节</span>
                 </div>
-                {sub && <small className="muted" style={{ display: "block", marginTop: 4 }}>{sub}</small>}
               </div>
               <span className="lesson-summary-icon">
                 <Icon size={22} strokeWidth={1.7} aria-hidden="true" />
               </span>
+              {sub && <small className="lesson-summary-sub">{sub}</small>}
             </article>
           ))}
         </div>
@@ -432,7 +433,9 @@ export default function Lessons() {
                 ? `截至 ${deliveryMonth} 的销课记录 · 已交付 ${filtered.reduce((sum, l) => sum + l.duration / 25, 0)} 课时`
                 : params.get("student")
                   ? `学生：${student(filteredStudentId || "")?.name || "未知学生"}`
-                  : `看板筛选：${params.get("from") || ""} 至 ${params.get("to") || ""}`}{" "}
+                  : params.get("from") || params.get("to")
+                    ? `看板筛选：${params.get("from") || "不限"} 至 ${params.get("to") || "不限"}`
+                    : "当前筛选"}{" "}
               · {params.get("project") || "全部项目"}
               {weekdayFilter ? ` · ${WEEKDAY_SHORT[Number(weekdayFilter)]}` : ""}
               {timeSlotFilter ? ` · ${timeSlotLabel(timeSlotFilter)}` : ""} ·{" "}

@@ -746,6 +746,16 @@ th:last-child {
   font-size: 12px;
   color: var(--ct-gray-500);
 }
+.pagination > span {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.pagination .ct-select-trigger {
+  width: auto;
+  min-height: 32px;
+  height: 32px;
+  flex-shrink: 0;
+}
 .pagination button {
   border: 1px solid var(--ct-gray-200);
   height: 32px;

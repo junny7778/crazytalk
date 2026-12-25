@@ -6,11 +6,13 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider } from "@crazytalk/shared/react";
 import {
+  configureBusinessClock,
   DEMO_TODAY,
   demoRepository,
   feedbackPeriodForDate,
   isTeacherAbsent,
   isTeacherStudentAbsent,
+  resetBusinessClock,
 } from "@crazytalk/shared";
 import { useState, type ReactNode } from "react";
 import TeacherApp from "../App";
@@ -1790,5 +1792,226 @@ describe("Teacher H5 Portal V2", () => {
     expect(screen.getByText("Category: Leave & Approvals")).toBeTruthy();
     expect(screen.getByText("Leave Approved")).toBeTruthy();
     expect(screen.queryByText("New Lesson Scheduled")).toBeNull();
+  });
+
+  it("课表页英文单数展示 1 lesson，且请假选课列表过滤今日已开课及已请假课次", async () => {
+    configureBusinessClock(Date.parse(`${DEMO_TODAY}T18:00:00+08:00`));
+    try {
+      const state = structuredClone(demoRepository.read());
+      state.language = "en";
+      const tina = state.teachers.find((t) => t.id === "t1")!;
+      const student = state.students.find((s) => s.teacherId === tina.id) ?? state.students[0];
+      const base = state.lessons[0]!;
+      state.lessons = [
+        // Earlier today -> already ended, still status "未开始" -> must NOT appear in leave picker or estimate
+        {
+          ...base,
+          id: "today-past-unstarted",
+          studentId: student.id,
+          teacherId: tina.id,
+          date: DEMO_TODAY,
+          time: "10:00",
+          duration: 25,
+          plannedUnits: 1,
+          status: "未开始",
+          leaveFlag: false,
+        },
+        // Future today, already on leave -> must NOT appear in leave picker or estimate
+        {
+          ...base,
+          id: "today-already-leave",
+          studentId: student.id,
+          teacherId: tina.id,
+          date: DEMO_TODAY,
+          time: "19:00",
+          duration: 25,
+          plannedUnits: 1,
+          status: "未开始",
+          leaveFlag: true,
+        },
+        // Future today, eligible -> 1 lesson, 1 unit -> 100 PHP
+        {
+          ...base,
+          id: "today-future-eligible",
+          studentId: student.id,
+          teacherId: tina.id,
+          date: DEMO_TODAY,
+          time: "20:00",
+          duration: 25,
+          plannedUnits: 1,
+          status: "未开始",
+          leaveFlag: false,
+        },
+      ];
+      localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+      demoRepository.refresh();
+
+      // 1. Check Attendance leave modal excludes past & leaveFlag lessons and shows singular "1 unit (1 lesson)"
+      mountTeacher("/me/attendance?tab=leave");
+      fireEvent.click(screen.getByRole("button", { name: "Request leave / cancel lessons" }));
+      const modal = await screen.findByRole("dialog", { name: "Request leave / cancel" });
+      fireEvent.change(within(modal).getByLabelText("Start date"), {
+        target: { value: DEMO_TODAY },
+      });
+      expect(modal.textContent).toContain("1 unit (1 lesson)");
+      expect(modal.textContent).toContain("100 PHP");
+
+      // Switch to Select lessons mode -> only 20:00 should appear, NOT 10:00 or 19:00
+      fireEvent.click(within(modal).getByRole("tab", { name: "Select lessons" }));
+      expect(modal.textContent).toContain("20:00");
+      expect(modal.textContent).not.toContain("10:00");
+      expect(modal.textContent).not.toContain("19:00");
+      cleanup();
+
+      // 2. SchedulePage EN singular "1 lesson"
+      state.lessons = [state.lessons[2]];
+      localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+      demoRepository.refresh();
+      mountTeacher("/schedule");
+      expect(screen.getByText("1 lesson")).toBeTruthy();
+      expect(screen.queryByText("1 lessons")).toBeNull();
+    } finally {
+      resetBusinessClock();
+    }
+  });
+
+  it("建课失败的过期上午课不误触发老师 Missed 打卡，列表显示 Ended 且打卡后下一节课指向真正未开始课节", async () => {
+    const today = "2026-12-25";
+    const nowMs = Date.parse(`${today}T14:20:00+08:00`);
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(nowMs);
+    configureBusinessClock(nowMs);
+    try {
+      const state = structuredClone(demoRepository.read());
+      state.language = "en";
+      const tina = state.teachers.find((t) => t.id === "t1")!;
+      const student = state.students.find((s) => s.teacherId === tina.id) ?? state.students[0]!;
+      const base = state.lessons[0]!;
+      state.teacherCheckIns = [];
+      state.lessons = [
+        {
+          ...base,
+          id: "failed-morning-1030",
+          studentId: student.id,
+          teacherId: tina.id,
+          date: today,
+          time: "10:30",
+          duration: 25,
+          status: "未开始",
+          sync: "未同步",
+          syncState: "failed",
+          syncReason: "ClassIn v2 code 120: 开课时间至少一分钟以后",
+          classInAttendanceReceived: false,
+          teacherIn: "",
+          studentIn: "",
+          leaveFlag: false,
+        },
+        {
+          ...base,
+          id: "real-afternoon-1500",
+          studentId: student.id,
+          teacherId: tina.id,
+          date: today,
+          time: "15:00",
+          duration: 25,
+          status: "未开始",
+          sync: "已同步",
+          syncState: "completed",
+          syncReason: "",
+          leaveFlag: false,
+        },
+      ];
+      localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+      demoRepository.refresh();
+
+      mountTeacher("/");
+      // 打卡卡片应以 15:00 为首节课并处于可打卡态（Open），而非 10:30 Missed
+      const hero = screen.getByRole("region");
+      expect(within(hero).getByText("15:00")).toBeTruthy();
+      expect(within(hero).queryByText("Missed")).toBeNull();
+
+      // 今日课程列表：10:30 过点显示 Ended（不显示 Upcoming），15:00 显示 Upcoming
+      const timeline = document.querySelector(".th5-timeline") as HTMLElement;
+      expect(timeline.textContent).toContain("Ended");
+      expect(timeline.textContent).toContain("Upcoming");
+
+      // 完成打卡后，顶部“下一节课”卡片应指向 15:00（跳过过期且建课失败的 10:30）
+      fireEvent.click(within(hero).getByRole("button", { name: /Check in/i }));
+      await waitFor(() => {
+        expect(within(hero).getByText("15:00")).toBeTruthy();
+        expect(within(hero).queryByText("10:30")).toBeNull();
+      });
+    } finally {
+      nowSpy.mockRestore();
+      resetBusinessClock();
+    }
+  });
+
+  it("英文模式密码规则、薪资/培训单复数、未来生效课表预告及反馈切期零脏写均符合预期", async () => {
+    const state = structuredClone(demoRepository.read());
+    state.language = "en";
+    const t1 = state.teachers.find((t) => t.id === "t1")!;
+    t1.pendingSchedule = {
+      effectiveDate: "2026-12-01",
+      slots: [{ day: 1, start: "10:00", end: "12:00" }],
+    };
+    state.trainingCourses = [
+      {
+        ...state.trainingCourses[0]!,
+        id: "tk-single-q",
+        active: true,
+        required: true,
+        title: "Single Question Course",
+        questions: [state.trainingCourses[0]!.questions[0]!],
+      },
+    ];
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    // 1. AvailabilityPage shows Upcoming schedule section for future pendingSchedule
+    mountTeacher("/me/availability");
+    expect(screen.getByText("Upcoming schedule")).toBeTruthy();
+    expect(screen.getByText("Effective 2026-12-01")).toBeTruthy();
+    cleanup();
+
+    // 2. AccountPage EN password modal renders English hint & English validation error
+    mountTeacher("/me/account");
+    fireEvent.click(screen.getByRole("button", { name: "Change password" }));
+    expect(screen.getByText(/8–16 characters/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("须同时包含");
+    fireEvent.change(screen.getByLabelText("New password"), { target: { value: "weak" } });
+    fireEvent.change(screen.getByLabelText("Confirm password"), { target: { value: "weak" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save password" }));
+    expect(screen.getByText("Password must be 8–16 characters.")).toBeTruthy();
+    cleanup();
+
+    // 3. TrainingListPage renders "1 question" (singular), not "1 questions"
+    mountTeacher("/me/training");
+    expect(screen.getByText("1 question")).toBeTruthy();
+    expect(screen.queryByText("1 questions")).toBeNull();
+    cleanup();
+
+    // 4. PayPage EN renders "1 item" (singular), not "1 items"
+    demoRepository.initializeDemoSamples();
+    demoRepository.execute({ type: "language.set", language: "en" });
+    mountTeacher("/me/pay");
+    expect(document.body.textContent).not.toContain("1 items");
+    expect(document.body.textContent).toContain("1 item");
+    cleanup();
+
+    // 5. StudentFeedbackPage switching periods does not write old period text into new period draftKey
+    const student = state.students.find((s) => s.teacherId === "t1") ?? state.students[0]!;
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    mountTeacher(`/students/${student.id}/feedback?period=2026-10-2`);
+    const textarea = screen.getByRole("textbox");
+    fireEvent.change(textarea, { target: { value: "DRAFT_OCT_2_ONLY" } });
+    setItemSpy.mockClear();
+
+    const radios = screen.getAllByRole("radio");
+    fireEvent.click(radios[0]!);
+    const leakedWrites = setItemSpy.mock.calls.filter(
+      ([key, val]) => String(key).startsWith("ct-teacher-sf-draft:") && val === "DRAFT_OCT_2_ONLY",
+    );
+    expect(leakedWrites).toHaveLength(0);
+    setItemSpy.mockRestore();
   });
 });

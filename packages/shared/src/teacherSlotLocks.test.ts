@@ -26,13 +26,16 @@ import {
 } from "./teacherFixedExpansion";
 import {
   applyLockSlots,
+  applyRelockSlots,
   applyUnlockAssignSlots,
   applyReleaseSlots,
   evaluateTeacherSlotLock,
+  listAssignableAccountsForTeacher,
   nextActiveSlotLockOccurrence,
   resolveTeacherSlotLock,
   summarizeTeacherSlotLocks,
   TEACHER_SLOT_LOCK_PERMISSION,
+  validateSlotLockAssignee,
 } from "./teacherSlotLocks";
 
 function makeSlotLockTestState() {
@@ -935,5 +938,279 @@ describe("Cross-module integration: scheduling engines, teacher.save cleanup, sc
     expect(
       summarizeTeacherSlotLocks([expiredBounded], "t1", "2026-12-25").hasAny,
     ).toBe(false);
+  });
+
+  it("preserves previously relocked single dates inside an assigned series when locking earlier open dates with applyFollowing", () => {
+    let seq = 1;
+    const createId = () => `pres-${seq++}`;
+
+    // Start with assigned series [2027-01-04, ∞) Monday 19:00 -> CS-A
+    let locks = applyLockSlots([], {
+      teacherId: "t1",
+      slots: [{ date: "2027-01-04", time: "19:00" }],
+      applyFollowing: true,
+      note: "series lock",
+      operator: "Admin",
+      at: "2026-12-25T10:00:00+08:00",
+      createId,
+    }).locks;
+    locks = applyUnlockAssignSlots(locks, {
+      teacherId: "t1",
+      slots: [{ date: "2027-01-04", time: "19:00" }],
+      applyFollowing: true,
+      mode: "unlock",
+      assignedToAccountId: "u3",
+      assignedToName: "Roma",
+      note: "assign Roma",
+      operator: "Admin",
+      at: "2026-12-25T10:01:00+08:00",
+      createId,
+    }).locks;
+
+    // Relock single date 2027-01-11 inside the assigned series
+    locks = applyRelockSlots(locks, {
+      teacherId: "t1",
+      slots: [{ date: "2027-01-11", time: "19:00" }],
+      applyFollowing: false,
+      note: "reclaim Jan 11",
+      operator: "Admin",
+      at: "2026-12-25T10:02:00+08:00",
+      createId,
+    }).locks;
+    expect(resolveTeacherSlotLock(locks, "t1", "2027-01-11", "19:00").status).toBe("locked");
+
+    // Lock earlier open date 2026-12-28 with applyFollowing: true
+    locks = applyLockSlots(locks, {
+      teacherId: "t1",
+      slots: [{ date: "2026-12-28", time: "19:00" }],
+      applyFollowing: true,
+      note: "lock from Dec 28",
+      operator: "Admin",
+      at: "2026-12-25T10:03:00+08:00",
+      createId,
+    }).locks;
+
+    // Dec 28 locked, Jan 04 still assigned to Roma, Jan 11 MUST remain locked (never reverted to assigned!), Jan 18 still assigned
+    expect(resolveTeacherSlotLock(locks, "t1", "2026-12-28", "19:00").status).toBe("locked");
+    expect(resolveTeacherSlotLock(locks, "t1", "2027-01-04", "19:00").status).toBe("assigned");
+    expect(resolveTeacherSlotLock(locks, "t1", "2027-01-11", "19:00").status).toBe("locked");
+    expect(resolveTeacherSlotLock(locks, "t1", "2027-01-18", "19:00").status).toBe("assigned");
+  });
+
+  it("rejects external channel and SOA accounts from slot lock assignment even if role has schedule.create", () => {
+    const ctx = makeSlotLockTestState();
+    ctx.state.roles.push(
+      {
+        id: "custom_channel",
+        name: "自定义渠道",
+        description: "",
+        scope: "本渠道",
+        permissions: ["schedule.view", "schedule.create"],
+      },
+      {
+        id: "custom_soa",
+        name: "自定义SOA",
+        description: "",
+        scope: "本SO",
+        permissions: ["schedule.view", "schedule.create"],
+      },
+    );
+    ctx.state.accounts.push(
+      {
+        id: "acc-ch",
+        name: "渠道专员",
+        phone: "13900001111",
+        roleId: "custom_channel",
+        scope: "本渠道",
+        channels: ["渠道A"],
+        enabled: true,
+      },
+      {
+        id: "acc-soa",
+        name: "SOA专员",
+        phone: "13900002222",
+        roleId: "custom_soa",
+        scope: "本SO",
+        so: "SO1",
+        enabled: true,
+      },
+    );
+
+    const chCheck = validateSlotLockAssignee(ctx.state, ctx.teacher, "acc-ch");
+    const soaCheck = validateSlotLockAssignee(ctx.state, ctx.teacher, "acc-soa");
+    expect(chCheck.ok).toBe(false);
+    expect(soaCheck.ok).toBe(false);
+    const assignableIds = listAssignableAccountsForTeacher(ctx.state, ctx.teacher).map((a) => a.id);
+    expect(assignableIds).not.toContain("acc-ch");
+    expect(assignableIds).not.toContain("acc-soa");
+  });
+
+  it("rejects no-op reassign to the same account even when applyFollowing is true, while allowing mixed reassign", () => {
+    const ctx = makeSlotLockTestState();
+    let next = transition(ctx.state, {
+      type: "teacherSlotLock.lock",
+      teacherId: ctx.teacher.id,
+      slots: [
+        { date: "2026-12-26", time: "19:00" },
+        { date: "2026-12-26", time: "19:30" },
+      ],
+      applyFollowing: true,
+      operator: ctx.adminAcc.name,
+      operatorAccountId: ctx.adminAcc.id,
+    }).data;
+    next = transition(next, {
+      type: "teacherSlotLock.unlockAssign",
+      teacherId: ctx.teacher.id,
+      slots: [{ date: "2026-12-26", time: "19:00" }],
+      applyFollowing: true,
+      mode: "unlock",
+      assignedToAccountId: ctx.csWang.id,
+      operator: ctx.adminAcc.name,
+      operatorAccountId: ctx.adminAcc.id,
+    }).data;
+    next = transition(next, {
+      type: "teacherSlotLock.unlockAssign",
+      teacherId: ctx.teacher.id,
+      slots: [{ date: "2026-12-26", time: "19:30" }],
+      applyFollowing: true,
+      mode: "unlock",
+      assignedToAccountId: ctx.csLi.id,
+      operator: ctx.adminAcc.name,
+      operatorAccountId: ctx.adminAcc.id,
+    }).data;
+
+    const logsBefore = next.teacherSlotLockLogs.length;
+    expect(() =>
+      transition(next, {
+        type: "teacherSlotLock.unlockAssign",
+        teacherId: ctx.teacher.id,
+        slots: [{ date: "2026-12-26", time: "19:00" }],
+        applyFollowing: true,
+        mode: "reassign",
+        assignedToAccountId: ctx.csWang.id,
+        operator: ctx.adminAcc.name,
+        operatorAccountId: ctx.adminAcc.id,
+      }),
+    ).toThrow("无需重复改派");
+    expect(next.teacherSlotLockLogs.length).toBe(logsBefore);
+
+    // Mixed selection (CS-A + CS-B -> CS-A) is allowed and reassigns CS-B's series cleanly
+    const mixed = transition(next, {
+      type: "teacherSlotLock.unlockAssign",
+      teacherId: ctx.teacher.id,
+      slots: [
+        { date: "2026-12-26", time: "19:00" },
+        { date: "2026-12-26", time: "19:30" },
+      ],
+      applyFollowing: true,
+      mode: "reassign",
+      assignedToAccountId: ctx.csWang.id,
+      operator: ctx.adminAcc.name,
+      operatorAccountId: ctx.adminAcc.id,
+    }).data;
+    const resolved1930 = resolveTeacherSlotLock(
+      mixed.teacherSlotLocks,
+      ctx.teacher.id,
+      "2027-01-02",
+      "19:30",
+    );
+    expect(resolved1930.status).toBe("assigned");
+    if (resolved1930.status === "assigned") {
+      expect(resolved1930.assignedToAccountId).toBe(ctx.csWang.id);
+    }
+  });
+
+  it("prunes immediate availability shrink locks even when teacher already has a future pendingSchedule", () => {
+    const ctx = makeSlotLockTestState();
+    // 1. Schedule a future pendingSchedule starting 2027-02-01 (still includes Saturday 19:00)
+    let next = transition(ctx.state, {
+      type: "teacher.save",
+      teacher: {
+        ...ctx.teacher,
+        availability: [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+          day,
+          start: "18:00",
+          end: "20:00",
+        })),
+      },
+      scheduleEffectiveDate: "2027-02-01",
+      operator: ctx.adminAcc.name,
+      operatorAccountId: ctx.adminAcc.id,
+    }).data;
+    expect(next.teachers.find((t) => t.id === ctx.teacher.id)?.pendingSchedule?.effectiveDate).toBe("2027-02-01");
+
+    // 2. Lock a single slot on 2026-12-26 20:00 (before pendingSchedule)
+    next = transition(next, {
+      type: "teacherSlotLock.lock",
+      teacherId: ctx.teacher.id,
+      slots: [{ date: "2026-12-26", time: "20:00" }],
+      applyFollowing: false,
+      operator: ctx.adminAcc.name,
+      operatorAccountId: ctx.adminAcc.id,
+    }).data;
+    expect(resolveTeacherSlotLock(next.teacherSlotLocks, ctx.teacher.id, "2026-12-26", "20:00").status).toBe("locked");
+
+    // 3. Immediately shrink current availability to end at 19:30 (closing 20:00 from DEMO_TODAY)
+    const savedTeacher = next.teachers.find((t) => t.id === ctx.teacher.id)!;
+    const afterShrink = transition(next, {
+      type: "teacher.save",
+      teacher: {
+        ...savedTeacher,
+        availability: [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+          day,
+          start: "18:00",
+          end: "19:30",
+        })),
+      },
+      operator: ctx.adminAcc.name,
+      operatorAccountId: ctx.adminAcc.id,
+    }).data;
+    expect(
+      resolveTeacherSlotLock(afterShrink.teacherSlotLocks, ctx.teacher.id, "2026-12-26", "20:00").status,
+    ).toBe("open");
+  });
+
+  it("uses proper English singular/plural in batch cancel teacher notifications", () => {
+    const ctx = makeSlotLockTestState();
+    const scheduled = transition(ctx.state, {
+      type: "lesson.schedule",
+      studentId: ctx.student.id,
+      teacherId: ctx.teacher.id,
+      slots: [
+        { date: "2026-12-27", time: "19:00" },
+        { date: "2026-12-28", time: "19:00" },
+        { date: "2026-12-29", time: "19:00" },
+      ],
+      duration: 25,
+      kind: "临时课",
+      material: ctx.material.name,
+      operator: ctx.csWang.name,
+      operatorAccountId: ctx.csWang.id,
+    }).data;
+    const [l1, l2, l3] = scheduled.lessons;
+
+    const oneCancelled = transition(scheduled, {
+      type: "lesson.cancelBatch",
+      ids: [l1!.id],
+      kind: "换时间",
+      responsibility: "学员",
+      reason: "换时间",
+      operator: ctx.csWang.name,
+      operatorAccountId: ctx.csWang.id,
+    }).data;
+    expect(oneCancelled.teacherMessages[0]?.bodyEn).toContain("1 lesson cancelled");
+    expect(oneCancelled.teacherMessages[0]?.bodyEn).not.toContain("lesson(s)");
+
+    const twoCancelled = transition(oneCancelled, {
+      type: "lesson.cancelBatch",
+      ids: [l2!.id, l3!.id],
+      kind: "换时间",
+      responsibility: "学员",
+      reason: "换时间",
+      operator: ctx.csWang.name,
+      operatorAccountId: ctx.csWang.id,
+    }).data;
+    expect(twoCancelled.teacherMessages[0]?.bodyEn).toContain("2 lessons cancelled");
+    expect(twoCancelled.teacherMessages[0]?.bodyEn).not.toContain("lesson(s)");
   });
 });

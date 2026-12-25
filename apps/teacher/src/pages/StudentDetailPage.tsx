@@ -20,6 +20,7 @@ import {
   shortMonthDay,
   StudentLessonRow,
 } from "./StudentSubpages";
+import { formatCountUnit, localizeFeedbackRating } from "../utils";
 
 const STUDENT_STATUS_META = {
   在读: { key: "statusActive", cls: "good" },
@@ -232,8 +233,13 @@ export function StudentDetailPage() {
         <div className="th5-profile-metric">
           <span>{t("profileTaughtLabel")}</span>
           <strong>
-            {taughtCount}
-            {t("lessonsShortUnit")}
+            {formatCountUnit(
+              taughtCount,
+              language,
+              t("lessonsShortUnit"),
+              "lesson",
+              "lessons",
+            )}
           </strong>
         </div>
         {nextLesson ? (
@@ -315,8 +321,13 @@ export function StudentDetailPage() {
           </button>
         ) : orderedLessons.length > 0 ? (
           <span className="th5-profile-sec-meta">
-            {orderedLessons.length}
-            {t("lessonsShortUnit")}
+            {formatCountUnit(
+              orderedLessons.length,
+              language,
+              t("lessonsShortUnit"),
+              "lesson",
+              "lessons",
+            )}
           </span>
         ) : null}
       </div>
@@ -428,7 +439,7 @@ export function StudentDetailPage() {
                         : "info"
                   }`}
                 >
-                  {fb.rating}
+                  {localizeFeedbackRating(fb.rating, language)}
                 </span>
                 <small className="th5-muted">{fb.date}</small>
               </div>

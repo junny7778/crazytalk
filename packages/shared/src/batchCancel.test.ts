@@ -132,7 +132,7 @@ describe("批量取消课程 (lesson.cancelBatch)", () => {
     });
     expect(next.teacherMessages![0].body).toContain("4 节课程");
     expect(next.teacherMessages![0].body).toContain("周五 19:00");
-    expect(next.teacherMessages![0].bodyEn).toContain("4 lesson(s) cancelled");
+    expect(next.teacherMessages![0].bodyEn).toContain("4 lessons cancelled");
   });
 
   it("自动识别并跳过不可取消课次（距开课 < 3h、已完课、已取消、停课学员）", () => {

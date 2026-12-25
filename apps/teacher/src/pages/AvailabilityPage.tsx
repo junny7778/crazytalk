@@ -1,4 +1,5 @@
 import { CircleAlert, Clock3, Coffee } from "lucide-react";
+import { DEMO_TODAY, type AvailabilitySlot } from "@crazytalk/shared";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SubpageShell } from "../layouts/H5Layouts";
 
@@ -19,21 +20,17 @@ const ORDERED_DAYS: {
 export function AvailabilityPage() {
   const { teacher, t } = useTeacherPortal();
   const slots = teacher?.availability ?? [];
+  const pendingSchedule =
+    teacher?.pendingSchedule &&
+    teacher.pendingSchedule.effectiveDate > DEMO_TODAY
+      ? teacher.pendingSchedule
+      : undefined;
 
-  return (
-    <SubpageShell title={t("availabilityTitle")} fallback="/me">
-      <div className="th5-notice th5-withicon">
-        <CircleAlert size={18} />
-        <span>{t("availabilityNotice")}</span>
-      </div>
-
-      <div className="th5-sectionhead">
-        <h2>{t("weeklyHoursHeading")}</h2>
-      </div>
-
+  function renderScheduleCard(scheduleSlots: AvailabilitySlot[]) {
+    return (
       <div className="th5-card">
         {ORDERED_DAYS.map(({ day, short, labelKey }) => {
-          const daySlots = slots
+          const daySlots = scheduleSlots
             .filter((slot) => slot.day === day)
             .slice()
             .sort((a, b) => a.start.localeCompare(b.start));
@@ -55,6 +52,35 @@ export function AvailabilityPage() {
           );
         })}
       </div>
+    );
+  }
+
+  return (
+    <SubpageShell title={t("availabilityTitle")} fallback="/me">
+      <div className="th5-notice th5-withicon">
+        <CircleAlert size={18} />
+        <span>{t("availabilityNotice")}</span>
+      </div>
+
+      <div className="th5-sectionhead">
+        <h2>{t("weeklyHoursHeading")}</h2>
+      </div>
+
+      {renderScheduleCard(slots)}
+
+      {pendingSchedule ? (
+        <>
+          <div className="th5-sectionhead">
+            <h2>{t("upcomingScheduleHeading")}</h2>
+            <small>
+              {t("upcomingScheduleEffectivePrefix")}
+              {pendingSchedule.effectiveDate}
+              {t("upcomingScheduleEffectiveSuffix")}
+            </small>
+          </div>
+          {renderScheduleCard(pendingSchedule.slots)}
+        </>
+      ) : null}
     </SubpageShell>
   );
 }

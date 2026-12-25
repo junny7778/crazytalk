@@ -297,6 +297,8 @@ export default function Settings() {
               (p) =>
                 p !== "schedule.view" &&
                 p !== "schedule.create" &&
+                p !== "schedule.override_booking_rules" &&
+                p !== "schedule.slot_lock_manage" &&
                 p !== "schedule.export",
             )
           : keys.filter((p) => !p.startsWith(module + "."));

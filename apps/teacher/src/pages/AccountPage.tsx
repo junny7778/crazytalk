@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { ChevronRight, KeyRound, LogOut } from "lucide-react";
-import { accountPasswordHint, accountPasswordSchema } from "@crazytalk/shared";
+import {
+  accountPasswordHint,
+  accountPasswordHintEn,
+  validateAccountPassword,
+} from "@crazytalk/shared";
 import { businessMode, businessRequest } from "@crazytalk/shared/react";
 import { Avatar, useToast } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
@@ -8,7 +12,7 @@ import { SubpageShell } from "../layouts/H5Layouts";
 import { H5SheetModal } from "../components/H5SheetModal";
 
 export function AccountPage() {
-  const { teacher, t } = useTeacherPortal();
+  const { teacher, language, t } = useTeacherPortal();
   const toast = useToast();
 
   const [pwdOpen, setPwdOpen] = useState(false);
@@ -26,9 +30,9 @@ export function AccountPage() {
       setPwdError(t("passwordMismatch"));
       return;
     }
-    const parsed = accountPasswordSchema.safeParse(nextPwd);
-    if (!parsed.success) {
-      setPwdError(parsed.error.issues[0]?.message || accountPasswordHint);
+    const validationError = validateAccountPassword(nextPwd, language);
+    if (validationError) {
+      setPwdError(validationError);
       return;
     }
     setBusy(true);
@@ -160,7 +164,9 @@ export function AccountPage() {
               required
             />
           </label>
-          <p className="th5-formhint">{accountPasswordHint}</p>
+          <p className="th5-formhint">
+            {language === "en" ? accountPasswordHintEn : accountPasswordHint}
+          </p>
 
           <label className="th5-field">
             <span>{t("confirmPasswordLabel")}</span>

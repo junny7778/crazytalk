@@ -248,14 +248,28 @@ describe("约课时间规则引擎与权限配置", () => {
     expect(adminRes.data.events[0]?.content).toContain("管理员特批突破约课限制");
     expect(adminRes.data.teacherMessages[0]?.title).toContain("临近加课");
 
-    // 距离开课仅剩 1 秒（22:59:59 约 23:00）：未到开课时间，管理员仍可特批
-    configureBusinessClock(Date.parse("2026-12-24T22:59:59+08:00"));
-    const lastSecRes = transition(state, {
+    // 距离开课 2 分 01 秒（22:57:59 约 23:00）：大于 2 分钟硬红线，管理员可特批
+    configureBusinessClock(Date.parse("2026-12-24T22:57:59+08:00"));
+    const nearBoundaryRes = transition(state, {
       ...adminBaseCommand,
       overrideBookingRules: true,
     });
-    expect(lastSecRes.data.lessons).toHaveLength(1);
-    expect(lastSecRes.data.lessons[0]?.bookingRuleMeta?.overrideWithin30m).toBe(true);
+    expect(nearBoundaryRes.data.lessons).toHaveLength(1);
+    expect(nearBoundaryRes.data.lessons[0]?.bookingRuleMeta?.overrideWithin30m).toBe(true);
+
+    // 距开课 ≤ 2 分钟（ClassIn 要求至少 1 分钟以后，系统预留 2 分钟安全缓冲）：管理员也绝对禁止
+    for (const iso of [
+      "2026-12-24T22:58:00+08:00",
+      "2026-12-24T22:59:59+08:00",
+    ]) {
+      configureBusinessClock(Date.parse(iso));
+      expect(() =>
+        transition(state, {
+          ...adminBaseCommand,
+          overrideBookingRules: true,
+        }),
+      ).toThrow(/距开课不足 2 分钟，ClassIn 无法建课，不可约课/);
+    }
 
     // 正好到开课时间（23:00:00 约 23:00）与已过去时间（23:01:00）：管理员也绝对禁止
     for (const iso of [
@@ -731,5 +745,43 @@ describe("约课时间规则引擎与权限配置", () => {
         (l) => l.teacherId === teacherBId && l.time === "12:00",
       ),
     ).toBe(true);
+  });
+
+  it("建课失败（未建课堂）课节不计入当日首节课，不影响规则 3 判定与非管理员 teacherFirstLessonTimes", () => {
+    const { state, teacherId, opsIdentity } = makeBaseState();
+    addActiveLesson(state, teacherId, "other-student", "2026-12-25", "11:00", "未开始");
+    addActiveLesson(state, teacherId, "other-student", "2026-12-25", "09:30", "未开始");
+    Object.assign(state.lessons[state.lessons.length - 1]!, {
+      sync: "未同步",
+      syncState: "failed",
+      syncReason: "ClassIn v2 code 120: 开课时间至少一分钟以后",
+      classInCreateFailed: true,
+    });
+
+    const nowMs = Date.parse("2026-12-24T19:00:00+08:00");
+    configureBusinessClock(nowMs);
+
+    // 10:00 早于真正首节课 11:00（建课失败的 09:30 被忽略），因此触发 preFirstLesson 且首节显示 11:00
+    const singleEval = evaluateBookingTimeRule(state, {
+      teacherId,
+      date: "2026-12-25",
+      time: "10:00",
+      nowMs,
+      canOverride: false,
+    });
+    expect(singleEval.preFirstLesson).toBe(true);
+    expect(singleEval.firstLessonTime).toBe("11:00");
+
+    const batchEval = evaluateBookingTimeRulesForSlots(
+      state,
+      [{ teacherId, date: "2026-12-25", time: "10:00" }],
+      { nowMs, canOverride: false },
+    );
+    expect(batchEval.blockedItems).toHaveLength(1);
+    expect(batchEval.blockedItems[0]?.evaluation.firstLessonTime).toBe("11:00");
+
+    // 非管理员 scopeState 生成的 teacherFirstLessonTimes 同样忽略建课失败课节
+    const scopedOps = scopeState(state, opsIdentity);
+    expect(scopedOps.teacherFirstLessonTimes?.[`${teacherId}|2026-12-25`]).toBe("11:00");
   });
 });

@@ -1,15 +1,18 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   addDays,
+  bookingSlotStartMs,
   DEMO_TODAY,
   evaluateTeacherSlotLock,
   isAvailable,
   resolveEffectiveActorAccountId,
+  schedulingNow,
   type DemoState,
 } from "@crazytalk/shared";
 import { useDemo } from "@crazytalk/shared/react";
 import { Avatar, Badge, Button, useToast } from "@crazytalk/ui";
 import { ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import "./teacher-fixed-free-view.css";
 
 const weekDayLabels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 const clock = (minutes: number) =>
@@ -34,7 +37,15 @@ export default function TeacherFixedFreeView({
   const toast = useToast();
   const { roleId, accountId } = useDemo();
   const actorAccountId = resolveEffectiveActorAccountId(data, roleId, accountId);
-  const [week, setWeek] = useState(() => mondayOf(DEMO_TODAY));
+  const minWeek = mondayOf(DEMO_TODAY);
+  const [week, setWeek] = useState(() => minWeek);
+  const canGoPrevWeek = week > minWeek;
+  const [nowMs, setNowMs] = useState(schedulingNow);
+  useEffect(() => {
+    setNowMs(schedulingNow());
+    const timer = window.setInterval(() => setNowMs(schedulingNow()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const teacher = data.teachers.find((t) => t.id === teacherId);
   const days = useMemo(
     () => Array.from({ length: 7 }, (_, i) => addDays(week, i)),
@@ -62,6 +73,9 @@ export default function TeacherFixedFreeView({
       const contiguous: [number, number][] = [];
       for (let m = minH * 60; m < maxH * 60; m += 30) {
         const time = clock(m);
+        if (date < DEMO_TODAY || bookingSlotStartMs(date, time) <= nowMs) {
+          continue;
+        }
         const fixedFree = [0, 1, 2, 3].every((w) => {
           const occurrence = addDays(date, w * 7);
           return (
@@ -103,7 +117,7 @@ export default function TeacherFixedFreeView({
     });
 
     return { startHour: minH, endHour: maxH, slotsByDay: map, summaryLines: lines };
-  }, [data, teacher, teacherId, days, actorAccountId]);
+  }, [data, teacher, teacherId, days, actorAccountId, nowMs]);
 
   if (!teacher) return null;
   const totalSlots = [...slotsByDay.values()].reduce((sum, set) => sum + set.size, 0);
@@ -139,7 +153,10 @@ export default function TeacherFixedFreeView({
             size="sm"
             variant="ghost"
             aria-label="上一周"
-            onClick={() => setWeek(addDays(week, -7))}
+            disabled={!canGoPrevWeek}
+            onClick={() => {
+              if (canGoPrevWeek) setWeek(addDays(week, -7));
+            }}
           >
             <ChevronLeft size={16} />
           </Button>

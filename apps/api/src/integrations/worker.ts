@@ -8,7 +8,10 @@ import { loadClassInConfiguration } from "./credentials";
 import { z } from "zod";
 import { database, lockBusiness, readState, readStateReadOnly, writeState, runBusinessTransaction, type Transaction } from "../store";
 import { ClassInApiError, ClassInClient, ClassInUncertainError, ClassInTransportError } from "./classin";
-import { lessonSchema } from "../../../../packages/shared/src/model";
+import {
+  isClassInStartTimePastError,
+  lessonSchema,
+} from "../../../../packages/shared/src/model";
 
 export async function processClassInJob(clientFactory = async () => new ClassInClient(await loadClassInConfiguration())) {
   await database.$transaction(async lock => {
@@ -124,6 +127,8 @@ async function executeSingleJob(
   let failure: string | null = null;
   let uncertain = false;
   let definiteNotApplied = false;
+  let hasClassId = false;
+  let nonRetryableTimePast = false;
   let retryAt: Date | null = null;
   let currentStep = "";
   const completedSteps = z.object({completedSteps:z.array(z.string()).optional()}).parse(job.payload).completedSteps ?? [];
@@ -171,6 +176,7 @@ async function executeSingleJob(
       return;
     }
     let mapping = await database.classInLesson.upsert({ where: { lessonId: lesson.id }, create: { lessonId: lesson.id }, update: {} });
+    hasClassId = Boolean(mapping.classId);
     if (job.operation === "cancel") {
       if (!mapping.courseId || !mapping.classId) {
         const history = await database.classInJob.findMany({ where: { lessonId: lesson.id, id: { not: job.id } } });
@@ -230,6 +236,7 @@ async function executeSingleJob(
         const result = z.object({ classId: z.union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive()]).transform(String), activityId: z.union([z.string().regex(/^[1-9]\d*$/),z.number().int().positive()]).transform(String) }).safeParse(response);
         if (!result.success) throw new ClassInUncertainError("建课节已返回成功，但课节 ID 无法解析，请核对外部记录");
         mapping = await database.classInLesson.update({ where: { lessonId: lesson.id }, data: { classId: result.data.classId, activityId: result.data.activityId } });
+        hasClassId = true;
       }
       await database.classInLesson.update({ where: { lessonId: lesson.id }, data: { teacherUid, studentUid: student.uid } });
     }
@@ -244,6 +251,10 @@ async function executeSingleJob(
       definiteNotApplied = true;
     }
     failure = error instanceof Error ? error.message : "ClassIn 同步失败";
+    nonRetryableTimePast =
+      job.operation === "create" &&
+      ((error instanceof ClassInApiError && error.code === 120) ||
+        isClassInStartTimePastError(failure));
   }
   await runBusinessTransaction(async tx => {
     await lockBusiness(tx);
@@ -255,11 +266,25 @@ async function executeSingleJob(
     let nextLessons = before.lessons;
     if (target && !newer && sameIntent) {
       const lesson = structuredClone(target);
-      if (!failure) delete lesson.classInPreviousSlot;
+      if (!failure) {
+        delete lesson.classInPreviousSlot;
+        delete lesson.classInCreateFailed;
+      } else if (
+        job.operation === "create" &&
+        !retryAt &&
+        !uncertain &&
+        !hasClassId
+      ) {
+        lesson.classInCreateFailed = true;
+      }
       lesson.sync = retryAt ? "处理中" : failure ? "未同步" : "已同步";
       lesson.syncReason = retryAt ? "正在处理" : failure || "";
       lesson.syncState = retryAt ? "pending" : uncertain ? "uncertain" : failure ? "failed" : "completed";
-      lesson.syncRetryable = !retryAt && !!failure && (!uncertain || currentStep === "course.create");
+      lesson.syncRetryable =
+        !retryAt &&
+        !!failure &&
+        !nonRetryableTimePast &&
+        (!uncertain || currentStep === "course.create");
       nextLessons = before.lessons.map(item => item.id === lesson.id ? lesson : item);
     }
     const hasRebooking = before.tasks.some(t => t.rebooking);
@@ -292,6 +317,22 @@ export async function retryClassInLesson(lessonId: string, tx: Transaction) {
   // Only addCourse documents returning the existing ID for the same unique identity.
   if (unknown.some(job => z.object({ classinStep: z.string().optional() }).parse(job.payload).classinStep !== "course.create"))
     throw new Error("外部请求结果尚未核实，请先核对 ClassIn 课程记录");
+  const candidates = await tx.classInJob.findMany({
+    where: { lessonId, status: { in: ["failed", "blocked", "uncertain"] } },
+  });
+  if (!candidates.length) {
+    throw new Error("没有可重试的同步任务，请先核对同步状态");
+  }
+  if (
+    candidates.every(
+      (job) =>
+        job.operation === "create" && isClassInStartTimePastError(job.error),
+    )
+  ) {
+    throw new Error(
+      "该课节开课时间已过（ClassIn 拒绝建课），无法重试同步，请取消该课节后重新排课",
+    );
+  }
   const result = await tx.classInJob.updateMany({
     where: { lessonId, status: { in: ["failed", "blocked", "uncertain"] } },
     data: { status: "pending", error: null },

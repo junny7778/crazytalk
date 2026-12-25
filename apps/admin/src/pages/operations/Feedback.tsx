@@ -1284,7 +1284,7 @@ export default function Feedback() {
           )}
           {tab !== "actions" ? (
             <Panel>
-              <div className="record-list-tools">
+              <div className="record-list-tools feedback-list-tools">
                 <SearchInput
                   value={query}
                   onChange={(value) => update("q", value)}

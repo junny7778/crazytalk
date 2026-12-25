@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { CalendarDays, ChevronRight, FileText, Image as ImageIcon, Users } from "lucide-react";
 import {
@@ -6,6 +6,7 @@ import {
   formatFeedbackDateShort,
   isTeacherAbsent,
   isTeacherStudentAbsent,
+  operationsNow,
   requiresPostClassPhoto,
   type Lesson,
   type Report,
@@ -23,13 +24,15 @@ export function shortMonthDay(dateStr: string): string {
 export function shortWeekday(dateStr: string, language: Language): string {
   return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
     weekday: "short",
-  }).format(new Date(`${dateStr}T12:00:00`));
+    timeZone: "UTC",
+  }).format(new Date(`${dateStr}T12:00:00Z`));
 }
 
 function getLessonStatusMeta(
   lesson: Lesson,
   reports: Report[],
   studentCancelMinutes: number,
+  nowMs: number,
 ): { key: TextKey; cls: string } {
   if (isTeacherStudentAbsent(lesson, studentCancelMinutes)) {
     return { key: "studentAbsent", cls: "warn" };
@@ -67,7 +70,7 @@ function getLessonStatusMeta(
   if (lesson.leaveFlag) {
     return { key: "teacherLeaveBadge", cls: "warn" };
   }
-  return unstartedLessonStatusMeta(lesson);
+  return unstartedLessonStatusMeta(lesson, nowMs);
 }
 
 export function StudentLessonRow({
@@ -87,7 +90,29 @@ export function StudentLessonRow({
   t: (key: TextKey) => string;
   onSelect: () => void;
 }) {
-  const meta = getLessonStatusMeta(lesson, reports, studentCancelMinutes);
+  const [nowTick, setNowTick] = useState(0);
+
+  useEffect(() => {
+    if (lesson.status !== "未开始" || lesson.leaveFlag) return;
+    const nowMs = operationsNow();
+    const startMs = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`);
+    if (!Number.isFinite(startMs)) return;
+    const endMs = startMs + lesson.duration * 60_000;
+    const nextBoundary =
+      nowMs < startMs ? startMs : nowMs < endMs ? endMs : null;
+    if (nextBoundary === null) return;
+    const delay = nextBoundary - nowMs;
+    if (!Number.isFinite(delay) || delay <= 0 || delay > 86_400_000) return;
+    const timer = window.setTimeout(() => setNowTick((n) => n + 1), delay + 500);
+    return () => window.clearTimeout(timer);
+  }, [lesson.id, lesson.status, lesson.leaveFlag, lesson.date, lesson.time, lesson.duration, nowTick]);
+
+  const meta = getLessonStatusMeta(
+    lesson,
+    reports,
+    studentCancelMinutes,
+    operationsNow(),
+  );
   return (
     <button
       type="button"

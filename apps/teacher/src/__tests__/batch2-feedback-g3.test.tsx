@@ -83,4 +83,52 @@ describe("Batch 2 G3 Teacher FeedbackPage", () => {
     expect(link.textContent?.trim()).toBe("查看对应薪资 ›");
     expect(document.body.textContent).not.toContain("₱50");
   });
+
+  it("真实业务模式裁剪 tmResult 后仍展示差评薪资跳转入口，且英文模式正确翻译评分、责权与处理措施", () => {
+    demoRepository.execute({ type: "language.set", language: "en" });
+    const state = demoRepository.read();
+    const teacher = state.teachers[0];
+    const student = state.students[0];
+    state.feedback = [
+      {
+        ...state.feedback[0],
+        id: "fb-g3-biz-en",
+        date: "2026-12-07",
+        studentId: student.id,
+        teacherId: teacher.id,
+        owner: "",
+        content: "Audio issue",
+        rating: "差评",
+        categories: [],
+        followUps: [],
+        verdict: "老师无责",
+        measures: ["提醒"],
+        tmResult: "",
+        payrollRuleComplaint: true,
+        tmDate: "",
+        status: "已完成",
+      },
+    ];
+    state.actions = [];
+
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <DemoProvider>
+          <MemoryRouter initialEntries={["/me/feedback"]}>
+            <TeacherPortalProvider basePath="">
+              <FeedbackPage />
+            </TeacherPortalProvider>
+          </MemoryRouter>
+        </DemoProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: /View linked payslip/ })).toBeTruthy();
+    expect(document.body.textContent).toContain("Negative");
+    expect(document.body.textContent).toContain("No teacher fault · Reminder");
+    expect(document.body.textContent).not.toContain("差评");
+    expect(document.body.textContent).not.toContain("老师无责");
+  });
 });

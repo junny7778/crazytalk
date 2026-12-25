@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSeed } from "../../../../packages/shared/src/seed";
 import type { DemoState, Lesson } from "../../../../packages/shared/src/model";
 import { ClassInApiError } from "./classin";
-import { processClassInJob } from "./worker";
+import { commandOperationResultFromJobs, resumeCommandOperation } from "./operation-result";
+import { processClassInJob, retryClassInLesson } from "./worker";
 
 const { mockDb, stateRef } = vi.hoisted(() => {
   const stateRef: {
@@ -40,6 +41,10 @@ const { mockDb, stateRef } = vi.hoisted(() => {
       }
       if (k === "id" && v && typeof v === "object" && "not" in v) {
         if (job.id === (v as { not: string }).not) return false;
+        continue;
+      }
+      if (k === "id" && v && typeof v === "object" && "in" in v) {
+        if (!(v as { in: string[] }).in.includes(job.id)) return false;
         continue;
       }
       if (k === "createdAt" && v && typeof v === "object" && "gt" in v) {
@@ -347,5 +352,161 @@ describe("S1: ClassIn 建课明确失败后取消课次与后续换老师闭环"
     expect(jobs[1].status).toBe("completed");
     expect(stateRef.state!.lessons[0].sync).toBe("已同步");
     expect(stateRef.state!.lessons[0].syncState).toBe("completed");
+  });
+
+  it("lesson.create 返回 ClassIn v2 code 120（开课时间已过）时标记 classInCreateFailed 且不可重试，取消后本地直接完结", async () => {
+    const lesson = setupLesson("未开始");
+    const jobs: JobRow[] = stateRef.jobs;
+    jobs.push({
+      id: "job-create-120",
+      operationId: "op-create-120",
+      lessonId: lesson.id,
+      classLocalId: null,
+      operation: "create",
+      status: "pending",
+      attempts: 0,
+      retryAt: null,
+      createdAt: new Date("2026-12-25T04:14:06Z"),
+      error: null,
+      payload: { ...lesson },
+    });
+
+    const cancelLesson = vi.fn();
+    const clientFactory = async () =>
+      ({
+        callV2: async () => {
+          throw new ClassInApiError(120, "ClassIn v2 code 120: 开课时间至少一分钟以后");
+        },
+        cancelLesson,
+      }) as never;
+
+    await processClassInJob(clientFactory);
+    expect(jobs[0].status).toBe("failed");
+    expect(jobs[0].error).toBe("ClassIn v2 code 120: 开课时间至少一分钟以后");
+    expect((jobs[0].payload as { verification?: { outcome: string } }).verification).toEqual({
+      outcome: "not-applied",
+    });
+    expect(stateRef.state!.lessons[0].syncState).toBe("failed");
+    expect(stateRef.state!.lessons[0].classInCreateFailed).toBe(true);
+    expect(stateRef.state!.lessons[0].syncRetryable).toBe(false);
+
+    // 不允许对 code 120 失败建课盲目重试
+    await expect(retryClassInLesson(lesson.id, mockDb as never)).rejects.toThrow(
+      /开课时间已过.*取消该课节后重新排课/,
+    );
+
+    // 取消清理后，cancel 任务识别 neverCreated 本地直接完结并清除 classInCreateFailed
+    stateRef.state!.lessons[0] = { ...stateRef.state!.lessons[0], status: "已取消" };
+    jobs[0].status = "superseded";
+    jobs.push({
+      id: "job-cancel-120",
+      operationId: "op-cancel-120",
+      lessonId: lesson.id,
+      classLocalId: null,
+      operation: "cancel",
+      status: "pending",
+      attempts: 0,
+      retryAt: null,
+      createdAt: new Date("2026-12-25T08:00:00Z"),
+      error: null,
+      payload: { ...stateRef.state!.lessons[0] },
+    });
+
+    await processClassInJob(clientFactory);
+    expect(cancelLesson).not.toHaveBeenCalled();
+    expect(jobs[1].status).toBe("completed");
+    expect(stateRef.state!.lessons[0].sync).toBe("已同步");
+    expect(stateRef.state!.lessons[0].syncState).toBe("completed");
+    expect(stateRef.state!.lessons[0].classInCreateFailed).toBeUndefined();
+  });
+
+  it("commandOperationResultFromJobs 对 code 120 建课失败返回 retryable:false，resumeCommandOperation 拦截 code 120 并在可重试时清除 classInCreateFailed", async () => {
+    const lesson = setupLesson("未开始");
+    const cmdRecord = {
+      id: "op-sched-120",
+      accountId: "u1",
+      command: {
+        type: "lesson.schedule",
+        studentId: lesson.studentId,
+        teacherId: lesson.teacherId,
+        slots: [{ date: lesson.date, time: lesson.time }],
+        duration: lesson.duration,
+        kind: lesson.kind,
+        material: lesson.material,
+      },
+      message: "排课完成",
+      createdAt: new Date("2026-12-25T04:14:00Z"),
+    };
+
+    const res120 = commandOperationResultFromJobs(
+      cmdRecord as never,
+      stateRef.state!,
+      [
+        {
+          operation: "create",
+          status: "failed",
+          error: "ClassIn v2 code 120: 开课时间至少一分钟以后",
+          lessonId: lesson.id,
+        },
+      ],
+    );
+    expect(res120.status).toBe("failed");
+    expect(res120.retryable).toBe(false);
+    expect(res120.message).toContain("开课时间已过");
+
+    stateRef.jobs.push({
+      id: "job-120-blocked",
+      operationId: "op-sched-120",
+      lessonId: lesson.id,
+      classLocalId: null,
+      operation: "create",
+      status: "failed",
+      attempts: 1,
+      retryAt: null,
+      createdAt: new Date("2026-12-25T04:14:00Z"),
+      error: "ClassIn v2 code 120: 开课时间至少一分钟以后",
+      payload: { ...stateRef.state!.lessons[0] },
+    });
+    await expect(
+      resumeCommandOperation(
+        mockDb as never,
+        cmdRecord as never,
+        stateRef.state!,
+        { accountId: "u1", roleId: "admin", name: "管理员" },
+      ),
+    ).rejects.toThrow(/开课时间已过/);
+
+    // 临时网络错误导致的 failed 建课任务可续传，且续传时必须清除 classInCreateFailed
+    stateRef.jobs.length = 0;
+    stateRef.state!.lessons[0] = {
+      ...stateRef.state!.lessons[0],
+      sync: "未同步",
+      syncState: "failed",
+      syncRetryable: true,
+      classInCreateFailed: true,
+    };
+    stateRef.jobs.push({
+      id: "job-retryable-create",
+      operationId: "op-sched-retry",
+      lessonId: lesson.id,
+      classLocalId: null,
+      operation: "create",
+      status: "failed",
+      attempts: 1,
+      retryAt: null,
+      createdAt: new Date("2026-12-25T05:00:00Z"),
+      error: "ClassIn HTTP 502",
+      payload: { ...stateRef.state!.lessons[0] },
+    });
+    const retryCmd = { ...cmdRecord, id: "op-sched-retry" };
+    await resumeCommandOperation(
+      mockDb as never,
+      retryCmd as never,
+      stateRef.state!,
+      { accountId: "u1", roleId: "admin", name: "管理员" },
+    );
+    expect(stateRef.state!.lessons[0].classInCreateFailed).toBeUndefined();
+    expect(stateRef.state!.lessons[0].syncState).toBe("pending");
+    expect(stateRef.jobs[0].status).toBe("pending");
   });
 });

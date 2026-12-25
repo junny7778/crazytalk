@@ -1849,6 +1849,31 @@ function formatPayRatio(row: PayEntry): ReactNode {
   return formatPayRatioText(row);
 }
 
+function isFixedUnitFineRow(row: PayEntry): boolean {
+  return (
+    row.category === "扣款" &&
+    row.quantityUnit === "课时" &&
+    (row.detail.includes("/ 课时") || row.payRatio === 1)
+  );
+}
+
+function isFixedNpAbsentRow(row: PayEntry): boolean {
+  if (
+    row.category !== "底薪" ||
+    (row.title !== "NP 学员缺席" &&
+      row.title !== "NP 操作失误（学员已通知）" &&
+      row.title !== "NP CS失误（学员已通知）")
+  ) {
+    return false;
+  }
+  if (row.detail.includes("SO 不计薪")) return true;
+  return (
+    row.payRatio === 1 &&
+    row.office === 0 &&
+    (row.officeUnitPrice === undefined || row.officeUnitPrice === 0)
+  );
+}
+
 function formatLedgerNote(
   row: PayEntry,
   lesson: DemoState["lessons"][number] | undefined,
@@ -1874,20 +1899,30 @@ function formatLedgerNote(
       return locked ? "正常完课，按当日锁定单价计薪" : "正常完课，全额计薪";
     }
     if (row.title === "NP 学员缺席") {
-      const unitPay =
-        row.teacherUnitPrice !== undefined
-          ? `₱${roundPay(row.teacherUnitPrice)}/课时`
-          : "固定课酬";
       const prefix =
         lesson?.status === "已取消"
           ? "学员临近取消（历史快照）"
           : "课中-学员缺席";
+      if (!isFixedNpAbsentRow(row)) {
+        const pct =
+          row.payRatio !== undefined ? `${roundPay(row.payRatio * 100)}%` : "历史比例";
+        return `${prefix}，按历史口径 ${pct} 计薪`;
+      }
+      const unitPay =
+        row.teacherUnitPrice !== undefined
+          ? `₱${roundPay(row.teacherUnitPrice)}/课时`
+          : "固定课酬";
       return `${prefix}，NP 固定计薪 ${unitPay}（SO 不计薪）`;
     }
     if (
       row.title === "NP 操作失误（学员已通知）" ||
       row.title === "NP CS失误（学员已通知）"
     ) {
+      if (!isFixedNpAbsentRow(row)) {
+        const pct =
+          row.payRatio !== undefined ? `${roundPay(row.payRatio * 100)}%` : "历史比例";
+        return `课后操作失误（学员已通知），按历史口径 ${pct} 计薪`;
+      }
       const unitPay =
         row.teacherUnitPrice !== undefined
           ? `₱${roundPay(row.teacherUnitPrice)}/课时`
@@ -2010,6 +2045,15 @@ function amountFormulaLines(row: PayEntry): string[] {
   if (row.quantity === undefined || !row.quantityUnit) return [];
   const lines: string[] = [];
   if (row.category === "底薪") {
+    if (isFixedNpAbsentRow(row)) {
+      if (row.teacherUnitPrice !== undefined) {
+        lines.push(
+          `老师：${row.quantity} ${row.quantityUnit} × ${payNumber(row.teacherUnitPrice)} / 课时（固定课酬）= ${signedPayNumber(row.teacher)}`,
+        );
+      }
+      lines.push("SO：不计薪 = 0");
+      return lines;
+    }
     if (entryAmountPending(row, "teacher")) {
       lines.push("老师：单价待核");
     } else if (row.teacherUnitPrice !== undefined) {
@@ -2031,7 +2075,12 @@ function amountFormulaLines(row: PayEntry): string[] {
     return lines;
   }
   if (row.category === "扣款") {
-    if (row.title === "迟到或早退" && row.teacherUnitPrice !== undefined) {
+    if (
+      (row.title === "迟到或早退" ||
+        row.title === "老师迟到" ||
+        row.title === "老师早退") &&
+      row.teacherUnitPrice !== undefined
+    ) {
       const capMatch = row.detail.match(/单节上限\s*₱?([\d.]+)/);
       lines.push(
         `老师：${row.quantity} ${row.quantityUnit} × ${payNumber(row.teacherUnitPrice)} / 分钟${capMatch ? `（单节上限 ${capMatch[1]}）` : ""} = ${signedPayNumber(row.teacher)}`,
@@ -2042,14 +2091,23 @@ function amountFormulaLines(row: PayEntry): string[] {
       );
     } else if (
       (row.title === "老师缺席" ||
+        row.title === "老师学员缺席" ||
         row.title === "老师取消" ||
+        row.title === "老师取消24h内" ||
+        row.title === "老师取消1-5天" ||
         row.title === "老师网络设备问题") &&
       !entryAmountPending(row, "teacher") &&
       row.teacherUnitPrice !== undefined
     ) {
-      lines.push(
-        `老师：${row.quantity} ${row.quantityUnit} × ${payNumber(row.teacherUnitPrice)} × ${roundPay(Math.abs(row.payRatio ?? 1))} 倍 = ${signedPayNumber(row.teacher)}`,
-      );
+      if (isFixedUnitFineRow(row)) {
+        lines.push(
+          `老师：${row.quantity} ${row.quantityUnit} × ${payNumber(row.teacherUnitPrice)} / 课时（固定标准）= ${signedPayNumber(row.teacher)}`,
+        );
+      } else {
+        lines.push(
+          `老师：${row.quantity} ${row.quantityUnit} × ${payNumber(row.teacherUnitPrice)} × ${roundPay(Math.abs(row.payRatio ?? 1))} 倍 = ${signedPayNumber(row.teacher)}`,
+        );
+      }
     }
     return lines;
   }
@@ -2184,6 +2242,7 @@ function isEntryLockedTeacherRate(
   lesson: DemoState["lessons"][number] | undefined,
 ) {
   if (row.teacherUnitPrice === undefined || statement.teacherRate <= 0) return false;
+  if (isFixedUnitFineRow(row) || isFixedNpAbsentRow(row)) return false;
   if (row.quantityUnit === "课时" && row.teacherUnitPrice !== statement.teacherRate) return true;
   if (row.key.startsWith("complaint:") && lesson) {
     const lockedRate =
@@ -2198,6 +2257,7 @@ function isEntryLockedOfficeRate(
   statement: ReturnType<typeof halfMonthStatement>,
   row: PayEntry,
 ) {
+  if (isFixedNpAbsentRow(row)) return false;
   return (
     row.officeUnitPrice !== undefined &&
     statement.officeRate !== undefined &&

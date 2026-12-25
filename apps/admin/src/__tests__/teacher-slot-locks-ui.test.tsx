@@ -239,14 +239,16 @@ describe("Teacher slot locks admin UI workflow", () => {
     });
     expect(assignedBtn.textContent).toContain(csWang.name);
 
-    // 3. Reassign to CS小李 via active table quick action
+    // 3. Reassign to CS小李 via active table quick action (series row pre-checks applyFollowing)
     fireEvent.click(await screen.findByRole("button", { name: "改派" }));
     const reassignDialog = await screen.findByRole("dialog", {
       name: "改派锁课分配人员",
     });
     fireEvent.click(within(reassignDialog).getByRole("combobox"));
     fireEvent.click(await screen.findByRole("option", { name: new RegExp(csLi.name) }));
-    fireEvent.click(within(reassignDialog).getByLabelText(/同步改派后续同一时段/));
+    expect(
+      (within(reassignDialog).getByLabelText(/同步改派后续同一时段/) as HTMLInputElement).checked,
+    ).toBe(true);
     fireEvent.click(
       within(reassignDialog).getByRole("button", { name: "确认改派" }),
     );
@@ -255,12 +257,14 @@ describe("Teacher slot locks admin UI workflow", () => {
       name: new RegExp(`2026-12-26 19:00 已分配给 ${csLi.name}`),
     });
 
-    // 4. Relock (cancel assignment) via table action
+    // 4. Relock (cancel assignment) via table action (series row pre-checks applyFollowing)
     fireEvent.click(await screen.findByRole("button", { name: "收回重锁" }));
     const relockDialog = await screen.findByRole("dialog", {
       name: "取消分配并重新锁课",
     });
-    fireEvent.click(within(relockDialog).getByLabelText(/同步收回后续同一时段/));
+    expect(
+      (within(relockDialog).getByLabelText(/同步收回后续同一时段/) as HTMLInputElement).checked,
+    ).toBe(true);
     fireEvent.click(
       within(relockDialog).getByRole("button", { name: "确认重新锁课" }),
     );
@@ -449,5 +453,62 @@ describe("Teacher slot locks admin UI workflow", () => {
     expect(lockPermCheckbox.checked).toBe(false);
     fireEvent.click(lockPermCheckbox);
     expect(lockPermCheckbox.checked).toBe(true);
+  });
+
+  it("excludes past days & passed slots in TeacherFixedFreeView and aligns Teachers/ScheduleOverview lock counts with TeacherSlotLockPanel", async () => {
+    const { d, teacher } = seedSlotLockUiScenario();
+    // Enable morning slot 09:00 so 2026-12-25 09:00 is passed at 10:00 while 19:00 is future
+    teacher.availability = [0, 1, 2, 3, 4, 5, 6].map((day) => ({
+      day,
+      start: "09:00",
+      end: "20:00",
+    }));
+
+    // 1. TeacherFixedFreeView on Friday 2026-12-25 10:00: Mon-Thu (12-21..12-24) and 12-25 09:00 are NOT open, and 上一周 is disabled
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DemoProvider>
+          <RoleBootstrap roleId="admin" accountId="u1" />
+          <ToastProvider>
+            <TeacherFixedFreeView data={d} teacherId={teacher.id} />
+          </ToastProvider>
+        </DemoProvider>
+      </QueryClientProvider>,
+    );
+    expect(
+      (await screen.findByRole("button", { name: "上一周" })).hasAttribute("disabled"),
+    ).toBe(true);
+    expect(
+      screen.getByLabelText("2026-12-24 19:00 不可固定").className,
+    ).toContain("is-closed");
+    expect(
+      screen.getByLabelText("2026-12-25 09:00 不可固定").className,
+    ).toContain("is-closed");
+    expect(
+      screen.getByLabelText("2026-12-25 19:00 可固定预约").className,
+    ).toContain("is-open");
+    cleanup();
+
+    // 2. A single lock earlier today (2026-12-25 09:00) is expired at 10:00 -> Teachers subtab header must NOT show 已锁 1
+    d.teacherSlotLocks = [
+      {
+        id: "expired-today-0900",
+        teacherId: teacher.id,
+        kind: "single",
+        date: "2026-12-25",
+        day: 5,
+        time: "09:00",
+        status: "locked",
+        lockedAt: "2026-12-24T10:00:00+08:00",
+        lockedBy: "管理员",
+        lockNote: "",
+        assignNote: "",
+        updatedAt: "2026-12-24T10:00:00+08:00",
+      },
+    ];
+    mountApp(`/teachers/${teacher.id}?tab=availability&subtab=locks`, "admin");
+    const locksSubtab = await screen.findByRole("tab", { name: /锁课与解锁分配/ });
+    expect(locksSubtab.textContent).toBe("锁课与解锁分配");
+    expect(screen.getByText("已锁定 0 项")).toBeTruthy();
   });
 });

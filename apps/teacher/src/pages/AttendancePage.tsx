@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { CalendarDays, CircleAlert } from "lucide-react";
-import { DatePicker, TimePicker } from "@crazytalk/ui";
+import { DatePicker, TimePicker, useToast } from "@crazytalk/ui";
 import {
   DEMO_TODAY,
   deriveLeaveWindowFromLessons,
@@ -12,6 +12,7 @@ import {
   isEffectiveLeave,
   isTeacherAbsent,
   personAttendance,
+  schedulingNow,
   type Leave,
   type TeacherLeaveImpactTier,
 } from "@crazytalk/shared";
@@ -43,6 +44,7 @@ export function AttendancePage() {
     t,
     lessonEndClock,
   } = useTeacherPortal();
+  const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const routeTab = searchParams.get("tab");
   const resolvedRouteTab: AttendanceTab | null =
@@ -123,8 +125,13 @@ export function AttendancePage() {
       isEffectiveLeave(lv) &&
       (lv.start.startsWith(month) || lv.end.startsWith(month)),
   ).length;
+  const nowMs = schedulingNow();
   const upcomingLessons = lessons.filter(
-    (l) => l.date >= DEMO_TODAY && l.status === "未开始",
+    (l) =>
+      l.date >= DEMO_TODAY &&
+      l.status === "未开始" &&
+      !l.leaveFlag &&
+      Date.parse(`${l.date}T${l.time}:00+08:00`) > nowMs,
   );
   const startBound = startDate
     ? `${startDate}T${normalizeTimeClock(startTime, "00:00:00")}`
@@ -138,7 +145,16 @@ export function AttendancePage() {
     leaveMode === "lessons"
       ? { mode: "lessons", lessonIds: selectedLessonIds }
       : { mode: "time_range", start: startBound, end: endBound },
+    nowMs,
   );
+
+  function formatLeaveUnits(units: number): string {
+    return `${units}${units === 1 ? t("leaveUnitSingularSuffix") : t("leaveUnitsSuffix")}`;
+  }
+
+  function formatLeaveLessonsParens(count: number): string {
+    return `${t("leaveLessonsParensPre")}${count}${count === 1 ? t("leaveLessonSingularParensPost") : t("leaveLessonsParensPost")}`;
+  }
 
   function formatPayPeriodLabel(period: string): string {
     const ym = period.slice(0, 7);
@@ -156,9 +172,9 @@ export function AttendancePage() {
           ? t("leaveTier1To5d")
           : t("leaveTierGt5d");
     if (tier.unitFine <= 0) {
-      return `${tierName} ${tier.units}${t("leaveUnitsSuffix")}${language === "zh" ? "（" : " ("}${t("leaveTierNoFine")}${language === "zh" ? "）" : ")"}`;
+      return `${tierName} ${formatLeaveUnits(tier.units)}${language === "zh" ? "（" : " ("}${t("leaveTierNoFine")}${language === "zh" ? "）" : ")"}`;
     }
-    return `${tierName} ${tier.units}${t("leaveUnitsSuffix")} × ₱${tier.unitFine}`;
+    return `${tierName} ${formatLeaveUnits(tier.units)} × ₱${tier.unitFine}`;
   }
 
   const affectedPeriodsLabel = leaveEstimate.affectedPeriods
@@ -250,6 +266,10 @@ export function AttendancePage() {
     setWithdrawingId(id);
     try {
       await act({ type: "leave.withdraw", id });
+    } catch (error) {
+      toast(error instanceof Error ? error.message : t("retry"), {
+        tone: "error",
+      });
     } finally {
       setWithdrawingId(null);
     }
@@ -707,11 +727,8 @@ export function AttendancePage() {
                 <CircleAlert size={16} aria-hidden="true" />
                 <strong>
                   {t("leaveEstimateHeadlinePrefix")}
-                  {leaveEstimate.totalUnits}
-                  {t("leaveUnitsSuffix")}
-                  {t("leaveLessonsParensPre")}
-                  {leaveEstimate.lessonCount}
-                  {t("leaveLessonsParensPost")}
+                  {formatLeaveUnits(leaveEstimate.totalUnits)}
+                  {formatLeaveLessonsParens(leaveEstimate.lessonCount)}
                   {t("leaveEstimateHeadlineFine")}
                   <span
                     className={
@@ -788,11 +805,8 @@ export function AttendancePage() {
             <div className="th5-leave-confirm-row">
               <span>{t("leaveEstimateUnitsLabel")}</span>
               <strong>
-                {leaveEstimate.totalUnits}
-                {t("leaveUnitsSuffix")}
-                {t("leaveLessonsParensPre")}
-                {leaveEstimate.lessonCount}
-                {t("leaveLessonsParensPost")}
+                {formatLeaveUnits(leaveEstimate.totalUnits)}
+                {formatLeaveLessonsParens(leaveEstimate.lessonCount)}
               </strong>
             </div>
             <div className="th5-leave-confirm-row">

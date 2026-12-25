@@ -1,5 +1,5 @@
 import { operationsNow } from "./clock";
-import { addDays, type DemoState, type Feedback, type Lesson, type Teacher } from "./model";
+import { addDays, schedulingNow, type DemoState, type Feedback, type Lesson, type Teacher } from "./model";
 import {
   defaultPayRules,
   type HalfMonthCommand,
@@ -332,7 +332,7 @@ export function estimateTeacherLeaveImpact(
   params:
     | { mode: "time_range"; start: string; end: string }
     | { mode: "lessons"; lessonIds: string[] },
-  now = operationsNow(),
+  now = schedulingNow(),
 ): TeacherLeaveImpactEstimate {
   const baseRules = data.teacherLeavePenaltyPolicy
     ? { ...defaultPayRules, ...data.teacherLeavePenaltyPolicy }
@@ -363,7 +363,12 @@ export function estimateTeacherLeaveImpact(
     const idSet = new Set(params.lessonIds.filter(Boolean));
     if (!idSet.size) return empty;
     impacted = data.lessons.filter(
-      (l) => l.teacherId === teacher.id && l.status === "未开始" && idSet.has(l.id),
+      (l) =>
+        l.teacherId === teacher.id &&
+        l.status === "未开始" &&
+        !l.leaveFlag &&
+        stamp(l) > now &&
+        idSet.has(l.id),
     );
     if (!impacted.length) return empty;
     const window = deriveLeaveWindowFromLessons(impacted);
@@ -381,6 +386,8 @@ export function estimateTeacherLeaveImpact(
       (l) =>
         l.teacherId === teacher.id &&
         l.status === "未开始" &&
+        !l.leaveFlag &&
+        stamp(l) > now &&
         overlapsLeave(l.date, l.time, l.duration, params.start, params.end),
     );
     affectedPeriods = halfMonthPeriodsInRange(params.start, params.end);
@@ -775,7 +782,10 @@ function calculateStatement(
     if (l.deducted && l.confirmedUnits && l.confirmedUnits !== agreedUnits) {
       const reviewed = l.outcome || l.incident || !l.classInAttendanceReceived || data.events.some(event =>
         event.relatedType === "lesson" && event.relatedId === l.id &&
-        (event.type === "更正结果" || (event.type === "确认上课" && event.operator !== "系统自动扣课")));
+        (event.type === "更正结果" ||
+          (event.type === "确认上课" &&
+            event.operator !== "系统自动扣课" &&
+            event.operator !== "系统自动判定")));
       if (reviewed) agreedUnits = l.confirmedUnits;
     }
     const units = scheduleUnits(l.duration, agreedUnits);

@@ -1,6 +1,14 @@
 import { findFirstActiveLesson } from "./checkIn";
-import { addDays, schedulingNow, type DemoState, type Lesson } from "./model";
+import {
+  addDays,
+  isClassInCreateFailed,
+  schedulingNow,
+  type DemoState,
+  type Lesson,
+} from "./model";
 
+export const BOOKING_MIN_LEAD_MINUTES = 2;
+export const BOOKING_MIN_LEAD_MS = BOOKING_MIN_LEAD_MINUTES * 60_000;
 export const BOOKING_CUTOFF_MINUTES = 30;
 export const BOOKING_CUTOFF_MS = BOOKING_CUTOFF_MINUTES * 60_000;
 export const BOOKING_NEAR_TERM_MINUTES = 120;
@@ -59,7 +67,7 @@ export function formatBookingLeadTime(leadMinutes: number): string {
 }
 
 export type BookingTimeRuleEvaluation = {
-  /** Absolute block (already started or in the past, leadMs <= 0) — blocked even for admins. */
+  /** Absolute block (already started, in the past, or within ClassIn min lead cutoff <= 2 min) — blocked even for admins. */
   pastBlocked: boolean;
   /** Rule 1: 0 < leadMs <= 30 min */
   within30m: boolean;
@@ -122,10 +130,13 @@ export function evaluateBookingTimeRule(
 
   const leadMs = startMs - nowMs;
   const leadMinutes = leadMs / 60_000;
-  const pastBlocked = leadMs <= 0;
+  const pastBlocked = leadMs <= BOOKING_MIN_LEAD_MS;
 
   if (pastBlocked) {
-    const blockReason = "已到或已过上课时间，不可约课";
+    const blockReason =
+      leadMs <= 0
+        ? "已到或已过上课时间，不可约课"
+        : `距开课不足 ${BOOKING_MIN_LEAD_MINUTES} 分钟，ClassIn 无法建课，不可约课`;
     return {
       pastBlocked: true,
       within30m: false,
@@ -262,7 +273,7 @@ export function buildFirstActiveLessonTimeMap(
     }
   }
   for (const lesson of lessons) {
-    if (lesson.status === "已取消") continue;
+    if (lesson.status === "已取消" || isClassInCreateFailed(lesson)) continue;
     const key = `${lesson.teacherId}|${lesson.date}`;
     const existing = map.get(key);
     if (!existing || lesson.time < existing) {

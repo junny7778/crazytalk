@@ -78,11 +78,6 @@ export function StudentFeedbackPage() {
     setContent(draftKey ? readString(draftKey, "") : "");
   }, [period, existingRecord?.id, existingRecord?.updatedAt, draftKey]);
 
-  useEffect(() => {
-    if (!draftKey || existingRecord) return;
-    writeString(draftKey, content);
-  }, [draftKey, existingRecord, content]);
-
   if (!student) {
     return (
       <SubpageShell title={t("studentFeedbackPageTitle")} fallback="/students">
@@ -286,7 +281,11 @@ export function StudentFeedbackPage() {
                 value={content}
                 disabled={saving}
                 onChange={(e) => {
-                  setContent(e.target.value);
+                  const nextValue = e.target.value;
+                  setContent(nextValue);
+                  if (draftKey && !existingRecord) {
+                    writeString(draftKey, nextValue);
+                  }
                   if (formError) setFormError("");
                 }}
                 placeholder={t("studentFeedbackTextareaPlaceholder")}

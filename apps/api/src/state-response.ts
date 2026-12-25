@@ -355,6 +355,9 @@ export function tryBuildScopedDelta(
             tmResult: "",
             tmDate: "",
             tmNote: "",
+            ...(row.rating === "差评" && row.tmResult === "处理成功"
+              ? { payrollRuleComplaint: true }
+              : {}),
             screenshots: [],
             followUps: [],
           };

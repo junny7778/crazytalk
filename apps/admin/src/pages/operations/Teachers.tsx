@@ -70,6 +70,7 @@ import {
   suggestConflictFreeEffectiveDate,
   availabilitySummary,
   pruneSlotLocksAfterAvailabilityChange,
+  schedulingNow,
   summarizeTeacherSlotLocks,
   type Teacher,
 } from "@crazytalk/shared";
@@ -496,6 +497,7 @@ export default function Teachers() {
           data.teacherSlotLocks,
           t.id,
           DEMO_TODAY,
+          schedulingNow(),
         );
         return (
           <div className="stack-xs">
@@ -775,7 +777,12 @@ export default function Teachers() {
       (so === "全部 SO" || t.so === so) &&
       (!teamFilter || (teamFilter === "__unassigned__" ? !t.team : t.team === teamFilter)) &&
       (!lockFilter ||
-        summarizeTeacherSlotLocks(data.teacherSlotLocks, t.id, DEMO_TODAY).hasAny) &&
+        summarizeTeacherSlotLocks(
+          data.teacherSlotLocks,
+          t.id,
+          DEMO_TODAY,
+          schedulingNow(),
+        ).hasAny) &&
       `${t.name} ${t.teacherNumber} ${t.so}`.toLowerCase().includes(q.toLowerCase()),
   );
   const listPage = useListPage(filtered);
@@ -1290,6 +1297,7 @@ export default function Teachers() {
                   data.teacherSlotLocks,
                   teacher.id,
                   DEMO_TODAY,
+                  schedulingNow(),
                 );
                 const lockTabLabel = teacherLockSummary.hasAny
                   ? `锁课与解锁分配（已锁 ${teacherLockSummary.lockedCount} · 已分 ${teacherLockSummary.assignedCount}）`

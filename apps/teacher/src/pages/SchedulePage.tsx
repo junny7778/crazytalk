@@ -48,6 +48,9 @@ export function SchedulePage() {
       timeZone: "UTC",
     }).format(new Date(`${dateStr}T12:00:00Z`));
 
+  const formatLessonsCount = (count: number) =>
+    `${count}${count === 1 ? t("lessonsCountSingularSuffix") : t("lessonsCountSuffix")}`;
+
   return (
     <TabShell title={t("scheduleTitle")}>
       {mode === "month" ? (
@@ -90,8 +93,7 @@ export function SchedulePage() {
             <div className="th5-grow">
               <strong>{dateHeadline(selectedDate)}</strong>
               <p className="th5-sub">
-                {activeDayLessonsCount}
-                {t("lessonsCountSuffix")}
+                {formatLessonsCount(activeDayLessonsCount)}
                 {cancelledDayLessonsCount > 0
                   ? `${t("cancelledCountNotePre")}${cancelledDayLessonsCount}${t("cancelledCountNotePost")}`
                   : ""}
@@ -139,10 +141,7 @@ export function SchedulePage() {
 
           <div className="th5-sectionhead">
             <h2>{t("scheduleLessonsHeading")}</h2>
-            <small>
-              {dayLessons.length}
-              {t("lessonsCountSuffix")}
-            </small>
+            <small>{formatLessonsCount(dayLessons.length)}</small>
           </div>
 
           <LessonTimeline

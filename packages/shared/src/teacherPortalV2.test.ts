@@ -13,6 +13,7 @@ import {
 } from "./lessonAttendance";
 import { canAutoSettleLesson } from "./autoLessonSettlement";
 import { assertCommandAccess, scopeState } from "./access";
+import { accountPasswordHintEn, validateAccountPassword } from "./accountPassword";
 import { applyHalfMonthCommand } from "./halfMonthPayroll";
 import { buildCutoffOptions, isFutureFeedbackPeriod } from "./studentFeedback";
 
@@ -383,23 +384,26 @@ describe("老师端 V2 核心业务闭环", () => {
       wordCount: 82,
     });
 
-    // 3. Re-saving the same (teacherId, studentId, period) updates/overwrites in place without duplicate
+    // 3. Re-saving the same (teacherId, studentId, period) is rejected to match read-only lock after submission
     const ninety = Array.from({ length: 90 }, (_, i) => `term${i + 1}`).join(" ");
-    const savedTwice = transition(savedOnce, {
-      type: "studentFeedback.save",
-      feedback: {
-        studentId: student.id,
-        teacherId: t1.id,
-        period: "2026-10-2",
-        content: ninety,
-      },
-    }).data;
+    expect(() =>
+      transition(savedOnce, {
+        type: "studentFeedback.save",
+        feedback: {
+          studentId: student.id,
+          teacherId: t1.id,
+          period: "2026-10-2",
+          content: ninety,
+        },
+      }),
+    ).toThrow(/不可重复提交或修改/);
+    const savedTwice = savedOnce;
     const matches = savedTwice.studentFeedbacks.filter(
       (item) => item.teacherId === t1.id && item.studentId === student.id && item.period === "2026-10-2",
     );
     expect(matches).toHaveLength(1);
     expect(matches[0].id).toBe(created!.id);
-    expect(matches[0].wordCount).toBe(90);
+    expect(matches[0].wordCount).toBe(82);
 
     // 4. Permission boundary & scopeState isolation
     savedTwice.accounts.push({
@@ -548,5 +552,55 @@ describe("老师端 V2 核心业务闭环", () => {
     expect(sameDayAlerts2).toHaveLength(1);
     expect(sameDayAlerts2[0]!.relatedId).toBe(`checkin-alert:${teacher.id}:${date}:l-earlier`);
     expect(sameDayAlerts2[0]!.body).toContain("17:00-17:25 已结束");
+  });
+
+  it("scopeState 脱敏老师端 feedback.tmResult 时仍保留差评薪资规则标识 payrollRuleComplaint，且密码校验支持英文提示", () => {
+    const state = createSeed();
+    const teacher = state.teachers[0]!;
+    const student = state.students[0]!;
+    state.accounts.push({
+      id: "acc-t1-scope",
+      name: teacher.name,
+      phone: teacher.phone,
+      roleId: "teacher",
+      scope: "本人",
+      enabled: true,
+    });
+    state.feedback = [
+      {
+        ...state.feedback[0]!,
+        id: "fb-neg-confirmed",
+        studentId: student.id,
+        teacherId: teacher.id,
+        rating: "差评",
+        status: "已完成",
+        tmResult: "处理成功",
+      },
+      {
+        ...state.feedback[0]!,
+        id: "fb-pos-confirmed",
+        studentId: student.id,
+        teacherId: teacher.id,
+        rating: "好评",
+        status: "已完成",
+        tmResult: "处理成功",
+      },
+    ];
+    const scoped = scopeState(state, {
+      accountId: "acc-t1-scope",
+      roleId: "teacher",
+      teacherId: teacher.id,
+      name: teacher.name,
+    });
+    const neg = scoped.feedback.find((f) => f.id === "fb-neg-confirmed");
+    const pos = scoped.feedback.find((f) => f.id === "fb-pos-confirmed");
+    expect(neg?.tmResult).toBe("");
+    expect(neg?.payrollRuleComplaint).toBe(true);
+    expect(pos?.tmResult).toBe("");
+    expect(pos?.payrollRuleComplaint).toBeUndefined();
+
+    expect(validateAccountPassword("short", "en")).toContain("8–16");
+    expect(validateAccountPassword("abcdefgh", "en")).toBe(accountPasswordHintEn);
+    expect(validateAccountPassword("Abcd1234!", "en")).toBeNull();
   });
 });

@@ -1,5 +1,13 @@
 import { operationsNow } from "./clock";
-import { canSubmitLessonReport, type DemoState, type Lesson, type Report, type ServiceTask } from "./model";
+import {
+  canSubmitLessonReport,
+  isClassInCreateFailed,
+  isClassInStartTimePastError,
+  type DemoState,
+  type Lesson,
+  type Report,
+  type ServiceTask,
+} from "./model";
 import {
   deriveAttendanceOutcomeCode,
   isCompletedOutcomeCode,
@@ -101,7 +109,7 @@ export function lessonAttendanceBlocker(
   reports?: Report[],
   studentCancelMinutes = 30,
 ):
-  { category: "等待" | "待核"; title: string; detail: string; dataStatus?: "等待回传" | "数据缺失"; nextChangeAt?: number } | undefined {
+  { category: "等待" | "待核"; title: string; detail: string; dataStatus?: "等待回传" | "数据缺失" | "未建课堂"; nextChangeAt?: number } | undefined {
   const start = Date.parse(l.date + "T" + l.time + ":00+08:00");
   const end = start + l.duration * 60000;
   if (l.status !== "已取消" && now < end) {
@@ -118,6 +126,16 @@ export function lessonAttendanceBlocker(
   }
   if (l.status === "已取消") return;
   if (l.status === "已完成" && (l.outcome || l.incident)) return;
+  if (isClassInCreateFailed(l)) {
+    return {
+      category: "待核",
+      title: "ClassIn 建课失败",
+      dataStatus: "未建课堂",
+      detail: isClassInStartTimePastError(l.syncReason)
+        ? "ClassIn 建课失败（开课时间已过），未生成外部课堂，不会收到考勤回传；请取消该课节后重新排课"
+        : "ClassIn 建课失败，未生成外部课堂，不会收到考勤回传；请前往同步管理核查或取消重排",
+    };
+  }
   if (l.classInAttendanceIssue) {
     return { category: "待核", title: "课程考勤待核", dataStatus: /缺少|数据缺失/.test(l.classInAttendanceIssue) ? "数据缺失" : undefined, detail: l.classInAttendanceIssue };
   }
@@ -213,6 +231,7 @@ export function isAwaitingAttendanceReceipt(lesson: Lesson): boolean {
   return (
     lesson.status === "待确认" &&
     lesson.attendance === "正常" &&
+    !isClassInCreateFailed(lesson) &&
     !lesson.classInAttendanceReceived &&
     !lesson.teacherIn &&
     !lesson.studentIn
@@ -241,6 +260,12 @@ export function pendingConfirmationReasons(
   }
   if (lesson.attendance === "无数据") {
     reasons.push("未收到 ClassIn 考勤数据，请核实本节上课情况");
+  } else if (isClassInCreateFailed(lesson)) {
+    reasons.push(
+      isClassInStartTimePastError(lesson.syncReason)
+        ? "ClassIn 建课失败（开课时间已过），未生成外部课堂，不会收到考勤回传；请取消该课节后重新排课"
+        : "ClassIn 建课失败，未生成外部课堂，不会收到考勤回传；请前往同步管理核查或取消重排",
+    );
   } else if (!lesson.classInAttendanceReceived && abnormalTags.length === 0) {
     reasons.push("尚未收到 ClassIn 课后考勤回传，收到正常考勤后将自动完课");
   } else if (

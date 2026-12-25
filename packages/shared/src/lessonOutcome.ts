@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { operationsNow } from "./clock";
-import type { Lesson, ServiceTask } from "./model";
+import { isClassInCreateFailed, type Lesson, type ServiceTask } from "./model";
 
 export const LESSON_PRIMARY_STATUSES = [
   "待上课",
@@ -709,6 +709,13 @@ export function mapCancelKindToCategory(
       : "student_leave";
   }
   if (responsibility === "老师") return "teacher_leave";
+  if (
+    responsibility === "平台" ||
+    trimmed === "同步失败清理" ||
+    trimmed === "误操作"
+  ) {
+    return "student_leave";
+  }
   if (leadMinutes !== undefined && leadMinutes !== null && leadMinutes < 180) {
     return "student_cancel";
   }
@@ -805,6 +812,15 @@ export function deriveCancelOutcome(
           ? "pre_teacher_leave_gt_5d"
           : "pre_teacher_cancel_24h";
     return { code, category: teacherCategory };
+  }
+
+  if (params.responsibility === "平台") {
+    return {
+      code: "pre_student_cancel_gt_3h",
+      category: CS_BUSINESS_ADJUST_CATEGORIES.includes(category)
+        ? category
+        : "student_leave",
+    };
   }
 
   if (CS_BUSINESS_ADJUST_CATEGORIES.includes(category)) {
@@ -1324,6 +1340,8 @@ export function resolveLessonOutcome(
           : "数据异常";
       } else if (lesson.attendance === "无数据") {
         pendingSubLabel = "数据缺失";
+      } else if (isClassInCreateFailed(lesson)) {
+        pendingSubLabel = "未建课堂";
       } else if (!lesson.classInAttendanceReceived && !lesson.incident) {
         const deadline = halfMonthAttendanceDeadline(lesson.date);
         pendingSubLabel = now < deadline ? "等待回传" : "数据缺失";
@@ -1364,6 +1382,8 @@ export function resolveLessonOutcome(
         : "数据异常";
     } else if (lesson.attendance === "无数据") {
       pendingSubLabel = "数据缺失";
+    } else if (isClassInCreateFailed(lesson)) {
+      pendingSubLabel = "未建课堂";
     } else if (
       !lesson.classInAttendanceReceived &&
       !lesson.incident &&

@@ -266,4 +266,187 @@ describe("正常课程自动扣课", () => {
       before2 - 1,
     );
   });
+
+  it("老师严重早退、学员缺席、师生双缺席支持系统直接判定，并支持后续人工更正（含免扣退回与补偿）", () => {
+    const base = createSeed();
+    const student = base.students[0];
+    const teacher = base.teachers[0];
+    const order = {
+      id: "ord-auto-anom",
+      date: "2026-10-01",
+      kind: "新购" as const,
+      units: 72,
+      balance: 72,
+      channel: "",
+      project: "",
+      studentIds: [student.id],
+    };
+    base.orders = [order];
+    base.credits = [
+      {
+        id: "cr-buy-auto-anom",
+        studentId: student.id,
+        date: "2026-10-01",
+        type: "新购",
+        units: 72,
+        balance: 72,
+        orderId: order.id,
+        note: "新购 72 课时",
+        operator: "教务",
+      },
+    ];
+    base.packageBalanceVersion = 2;
+    student.balance = 72;
+    const tpl = {
+      ...base.lessons[0],
+      studentId: student.id,
+      teacherId: teacher.id,
+      orderId: order.id,
+      date: "2026-11-05",
+      duration: 25,
+      plannedUnits: 1,
+      confirmedUnits: undefined,
+      deducted: false,
+      status: "待确认" as const,
+      attendance: "正常" as const,
+      classInAttendanceReceived: true,
+      autoSettlementPaused: false,
+      incident: undefined,
+      outcome: undefined,
+    };
+
+    base.lessons = [
+      // 1. 老师严重早退 6 分钟：不扣课
+      {
+        ...tpl,
+        id: "auto-severe-early",
+        time: "14:00",
+        teacherIn: "14:00",
+        teacherOut: "14:19",
+        studentIn: "14:00",
+        studentOut: "14:25",
+        teacherAttendance: ["早退"],
+        studentAttendance: ["正常"],
+        classInTeacherEarlySeconds: 360,
+        classInTeacherEarlyMinutes: 6,
+        classInTeacherExceptionMinutes: 6,
+      },
+      // 2. 学员缺席（含课中未到堂告警且 studentIn 为空）：默认扣 1 课时
+      {
+        ...tpl,
+        id: "auto-stu-absent",
+        time: "15:00",
+        teacherIn: "15:00",
+        teacherOut: "15:15",
+        studentIn: "",
+        studentOut: "",
+        teacherAttendance: ["正常"],
+        studentAttendance: ["缺席"],
+        attendanceMessages: { 学员: "2026-11-05T07:01:01.000Z" },
+      },
+      // 3. 师生双缺席（含双方课中未到堂告警）：默认扣 1 课时且不发放老师缺席补偿
+      {
+        ...tpl,
+        id: "auto-both-absent",
+        time: "16:00",
+        teacherIn: "",
+        teacherOut: "",
+        studentIn: "",
+        studentOut: "",
+        teacherAttendance: ["缺席"],
+        studentAttendance: ["缺席"],
+        attendanceMessages: {
+          老师: "2026-11-05T08:01:01.000Z",
+          学员: "2026-11-05T08:01:01.000Z",
+        },
+      },
+      // 4. 撤销暂停后不自动判定
+      {
+        ...tpl,
+        id: "auto-paused-absent",
+        time: "17:00",
+        teacherIn: "17:00",
+        teacherOut: "17:15",
+        studentIn: "",
+        studentOut: "",
+        teacherAttendance: ["正常"],
+        studentAttendance: ["缺席"],
+        autoSettlementPaused: true,
+      },
+    ];
+
+    const settled = autoSettleLessons(base, now);
+    expect(settled.lessons.find((l) => l.id === "auto-severe-early")).toMatchObject({
+      status: "已完成",
+      deducted: false,
+      outcome: expect.objectContaining({
+        code: "in_teacher_early",
+        source: "system",
+        minutes: 6,
+      }),
+    });
+    expect(settled.lessons.find((l) => l.id === "auto-stu-absent")).toMatchObject({
+      status: "已完成",
+      deducted: true,
+      confirmedUnits: 1,
+      outcome: expect.objectContaining({
+        code: "in_student_absent",
+        source: "system",
+      }),
+    });
+    const bothSettled = settled.lessons.find((l) => l.id === "auto-both-absent")!;
+    expect(bothSettled).toMatchObject({
+      status: "已完成",
+      deducted: true,
+      confirmedUnits: 1,
+      outcome: expect.objectContaining({
+        code: "in_both_absent",
+        source: "system",
+      }),
+    });
+    expect(bothSettled.outcome?.compensatedUnits).toBeUndefined();
+    expect(settled.lessons.find((l) => l.id === "auto-paused-absent")?.status).toBe("待确认");
+    // 72 - 1(学员缺席) - 1(双缺席) = 70
+    expect(settled.orders?.find((o) => o.id === order.id)?.balance).toBe(70);
+
+    // 后续人工更正：学员缺席改为使用套餐免扣权益 -> 退回 1 课时（70 -> 71）
+    const waivedStu = transition(settled, {
+      type: "lesson.correct",
+      id: "auto-stu-absent",
+      outcomeCode: "in_student_absent",
+      deduct: false,
+      waiverMode: "entitlement",
+      reason: "学员首次突发情况，改用新购免扣权益",
+    }).data;
+    expect(waivedStu.lessons.find((l) => l.id === "auto-stu-absent")).toMatchObject({
+      status: "已完成",
+      deducted: false,
+      outcome: expect.objectContaining({
+        code: "in_student_absent",
+        source: "manual",
+        waived: true,
+        waiverType: "entitlement",
+      }),
+    });
+    expect(waivedStu.orders?.find((o) => o.id === order.id)?.balance).toBe(71);
+
+    // 后续人工更正：双缺席改判老师缺席 -> 退回所扣 1 课时并自动补偿 +1 课时（71 -> 73）
+    const correctedBoth = transition(waivedStu, {
+      type: "lesson.correct",
+      id: "auto-both-absent",
+      outcomeCode: "in_teacher_absent",
+      deduct: false,
+      reason: "核实为老师未进教室导致学员退出",
+    }).data;
+    expect(correctedBoth.lessons.find((l) => l.id === "auto-both-absent")).toMatchObject({
+      status: "已完成",
+      deducted: false,
+      outcome: expect.objectContaining({
+        code: "in_teacher_absent",
+        source: "manual",
+        compensatedUnits: 1,
+      }),
+    });
+    expect(correctedBoth.orders?.find((o) => o.id === order.id)?.balance).toBe(73);
+  });
 });

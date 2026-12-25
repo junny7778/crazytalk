@@ -3,6 +3,7 @@ import {
   DEMO_TODAY,
   getScheduleCredits,
   schedulingBookingIssue,
+  schedulingNow,
   summarizeTeacherSlotLocks,
   TEACHER_SLOT_LOCK_PERMISSION,
   teacherSchedulingAccountIssue,
@@ -86,6 +87,7 @@ export function ScheduleOverview({
                     data.teacherSlotLocks,
                     teacher.id,
                     DEMO_TODAY,
+                    schedulingNow(),
                   );
                   return (
                     <>

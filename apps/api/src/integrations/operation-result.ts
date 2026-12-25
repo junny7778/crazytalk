@@ -5,7 +5,10 @@ import {
   type BusinessIdentity,
 } from "../../../../packages/shared/src/access";
 import { parseCommand } from "../../../../packages/shared/src/commandSchema";
-import type { DemoState } from "../../../../packages/shared/src/model";
+import {
+  isClassInStartTimePastError,
+  type DemoState,
+} from "../../../../packages/shared/src/model";
 import { writeState, type Transaction } from "../store";
 
 export function operationFailure(type: string, reason: string) {
@@ -45,7 +48,12 @@ export function operationFailure(type: string, reason: string) {
 export function commandOperationResultFromJobs(
   command: AppliedCommand,
   state: DemoState,
-  jobs: { status: string; error: string | null; lessonId: string | null }[],
+  jobs: {
+    operation?: string;
+    status: string;
+    error: string | null;
+    lessonId: string | null;
+  }[],
 ) {
   const type = z.object({ type: z.string() }).parse(command.command).type;
   const change = state.students.find(
@@ -63,13 +71,27 @@ export function commandOperationResultFromJobs(
       ? failures.map(job => state.lessons.find(lesson => lesson.id === job.lessonId))
           .flatMap(lesson => lesson ? [`${lesson.date} ${lesson.time}`] : [])
       : [];
+    const nonRetryableTimePast =
+      !change?.error &&
+      failures.length > 0 &&
+      failures.every(
+        (j) =>
+          (j.operation === "create" ||
+            (!j.operation && type === "lesson.schedule")) &&
+          isClassInStartTimePastError(j.error),
+      );
     return {
       status: "failed",
-      message: operationFailure(
-        type,
-        change?.error || failed!.error || "请联系管理员",
-      ) + (affected.length ? ` 待核对课次：${affected.join("、")}` : ""),
-      retryable: !jobs.some((j) => ["uncertain", "blocked"].includes(j.status)),
+      message:
+        (nonRetryableTimePast
+          ? "部分课程开课时间已过（ClassIn 拒绝建课），无法重试同步，请取消该课节后重新排课。"
+          : operationFailure(
+              type,
+              change?.error || failed!.error || "请联系管理员",
+            )) + (affected.length ? ` 待核对课次：${affected.join("、")}` : ""),
+      retryable:
+        !nonRetryableTimePast &&
+        !jobs.some((j) => ["uncertain", "blocked"].includes(j.status)),
     };
   }
   if (jobs.some((j) => j.status === "superseded"))
@@ -123,15 +145,24 @@ export async function resumeCommandOperation(
   const unfinished = await tx.classInJob.findMany({
     where: { operationId: command.id, status: "failed" },
   });
+  const retryableJobs = unfinished.filter(
+    (j) => !(j.operation === "create" && isClassInStartTimePastError(j.error)),
+  );
+  if (unfinished.length > 0 && retryableJobs.length === 0) {
+    throw new Error(
+      "该课节开课时间已过（ClassIn 拒绝建课），无法重试同步，请取消该课节后重新排课",
+    );
+  }
   const unfinishedLessonIds = new Set(
-    unfinished.map((j) => j.lessonId).filter((id): id is string => !!id),
+    retryableJobs.map((j) => j.lessonId).filter((id): id is string => !!id),
   );
   const nextState: DemoState = {
     ...state,
     lessons: state.lessons.map((l) => {
       if (!unfinishedLessonIds.has(l.id)) return l;
+      const { classInCreateFailed: _ignored, ...rest } = l;
       return {
-        ...l,
+        ...rest,
         sync: "处理中",
         syncState: "pending",
         syncReason: "正在处理",
@@ -145,9 +176,11 @@ export async function resumeCommandOperation(
       return copy;
     }),
   };
-  await tx.classInJob.updateMany({
-    where: { operationId: command.id, status: "failed" },
-    data: { status: "pending", retryAt: null, error: null },
-  });
+  if (retryableJobs.length > 0) {
+    await tx.classInJob.updateMany({
+      where: { id: { in: retryableJobs.map((j) => j.id) } },
+      data: { status: "pending", retryAt: null, error: null },
+    });
+  }
   await writeState(tx, nextState, state);
 }

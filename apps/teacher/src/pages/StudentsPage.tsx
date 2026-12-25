@@ -10,6 +10,7 @@ import {
 import { Avatar } from "@crazytalk/ui";
 import { useTeacherPortal } from "../context/TeacherContext";
 import { TabShell } from "../layouts/H5Layouts";
+import { formatCountUnit } from "../utils";
 
 const rowTones = ["th5-peach", "th5-lav", "th5-mint", "th5-sand"] as const;
 
@@ -149,8 +150,13 @@ export function StudentsPage() {
                     </div>
                     <p className="th5-sub">{student.material}</p>
                     <p className="th5-caption">
-                      {completedCount}
-                      {t("lessonsCompletedCount")}
+                      {formatCountUnit(
+                        completedCount,
+                        language,
+                        t("lessonsCompletedCount"),
+                        "lesson taught",
+                        "lessons taught",
+                      )}
                       {lastDateText
                         ? ` · ${t("lastLessonPrefix")}${lastDateText}`
                         : ""}

@@ -461,16 +461,39 @@ describe("最终确认单 V3 · 三级课程状态、固定 PHP 薪资、3h 拦�
     ]);
     expect(bySrc("t-severe-early")).toEqual([]);
 
-    // 自动完结扣课：完课-*（含老师迟到/轻微早退/学员迟到/学员早退）自动完结，课中-老师早退(>=5分)不自动扣课
+    // 自动判定：完课-*（含老师迟到/轻微早退/学员迟到/学员早退）自动完结扣课；课中-老师早退(>=5分)系统直接判定不扣课，后续人工可更正
     const autoNow = Date.parse("2026-10-10T00:00:00+08:00");
     expect(canAutoSettleLesson(data.lessons[0], autoNow)).toBe(true);
     expect(canAutoSettleLesson(data.lessons[1], autoNow)).toBe(true);
-    expect(canAutoSettleLesson(data.lessons[3], autoNow)).toBe(false);
+    expect(canAutoSettleLesson(data.lessons[3], autoNow)).toBe(true);
     const settled = autoSettleLessons(data, autoNow);
     expect(settled.lessons.find((l) => l.id === "t-late-and-mild-early")?.outcome?.code).toBe("completed_teacher_late");
     expect(settled.lessons.find((l) => l.id === "t-mild-early-cap")?.outcome?.code).toBe("completed_teacher_early");
-    expect(settled.lessons.find((l) => l.id === "t-severe-early")?.status).toBe("待确认");
-    expect(settled.lessons.find((l) => l.id === "t-severe-early")?.deducted).toBe(false);
+    expect(settled.lessons.find((l) => l.id === "t-severe-early")).toMatchObject({
+      status: "已完成",
+      deducted: false,
+      outcome: expect.objectContaining({
+        code: "in_teacher_early",
+        source: "system",
+        minutes: 5,
+      }),
+    });
+
+    // 人工后续更正系统自动判定的课中-老师早退 -> 正常完课并补扣课时
+    const correctedEarly = transition(settled, {
+      type: "lesson.correct",
+      id: "t-severe-early",
+      outcomeCode: "completed",
+      deduct: true,
+      units: 1,
+      reason: "核实后为系统计时偏差，更正为正常完课",
+    }).data;
+    expect(correctedEarly.lessons.find((l) => l.id === "t-severe-early")).toMatchObject({
+      status: "已完成",
+      deducted: true,
+      confirmedUnits: 1,
+      outcome: expect.objectContaining({ code: "completed", source: "manual" }),
+    });
   });
 
   it("4. 老师缺席自动补偿与更正冲回、老师网络问题改为返还 1 课时、三方共用 1 套餐 1 次免扣池", () => {

@@ -349,10 +349,11 @@ export default function TeacherSlotLockPanel({ teacher }: { teacher: Teacher }) 
     kind: LockModalKind,
     slots: { date: string; time: string }[],
     defaultAssignee = "",
+    defaultApplyFollowing = false,
   ) {
     setModalKind(kind);
     setModalSlots(slots);
-    setApplyFollowing(false);
+    setApplyFollowing(defaultApplyFollowing);
     setNote("");
     if (kind === "unlock" || kind === "reassign") {
       const initial =
@@ -927,7 +928,14 @@ export default function TeacherSlotLockPanel({ teacher }: { teacher: Teacher }) 
                                 <Button
                                   size="xs"
                                   variant="primary"
-                                  onClick={() => openModal("unlock", [anchor])}
+                                  onClick={() =>
+                                    openModal(
+                                      "unlock",
+                                      [anchor],
+                                      "",
+                                      lock.kind === "series",
+                                    )
+                                  }
                                 >
                                   解锁分配
                                 </Button>
@@ -941,6 +949,7 @@ export default function TeacherSlotLockPanel({ teacher }: { teacher: Teacher }) 
                                       "reassign",
                                       [anchor],
                                       lock.assignedToAccountId,
+                                      lock.kind === "series",
                                     )
                                   }
                                 >
@@ -951,7 +960,14 @@ export default function TeacherSlotLockPanel({ teacher }: { teacher: Teacher }) 
                                 <Button
                                   size="xs"
                                   variant="ghost"
-                                  onClick={() => openModal("relock", [anchor])}
+                                  onClick={() =>
+                                    openModal(
+                                      "relock",
+                                      [anchor],
+                                      "",
+                                      lock.kind === "series",
+                                    )
+                                  }
                                 >
                                   收回重锁
                                 </Button>
@@ -959,7 +975,14 @@ export default function TeacherSlotLockPanel({ teacher }: { teacher: Teacher }) 
                               <Button
                                 size="xs"
                                 variant="ghost"
-                                onClick={() => openModal("release", [anchor])}
+                                onClick={() =>
+                                  openModal(
+                                    "release",
+                                    [anchor],
+                                    "",
+                                    lock.kind === "series",
+                                  )
+                                }
                               >
                                 释放公开
                               </Button>

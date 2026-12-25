@@ -1,6 +1,7 @@
 import { isRegularTime, isScheduleDate } from "./availability";
 import {
   addDays,
+  isExternalScope,
   isTeacherAccount,
   type Account,
   type DemoState,
@@ -135,6 +136,9 @@ export function validateSlotLockAssignee(
     return { ok: false, error: `${account.name} 没有排课权限，无法承接解锁课节` };
   }
   const role = state.roles.find((r) => r.id === account.roleId);
+  if (isExternalScope(account, role)) {
+    return { ok: false, error: "渠道方或 SOA 外部账号不可承接老师锁定时段" };
+  }
   const effectiveScope = account.scope || role?.scope || "";
   const isUnrestricted = account.roleId === "admin" || effectiveScope === "全部";
   if (
@@ -598,6 +602,7 @@ export function applyLockSlots(
     for (const { day, time, startDate } of trackStart.values()) {
       const preservedAssignedSeries: TeacherSlotLock[] = [];
       const releasedSingleDates: string[] = [];
+      const lockedSingles: TeacherSlotLock[] = [];
       const kept: TeacherSlotLock[] = [];
 
       for (const lock of next) {
@@ -626,8 +631,10 @@ export function applyLockSlots(
               });
             } else if (lock.status === "released") {
               releasedSingleDates.push(lock.date);
+            } else if (lock.status === "locked") {
+              lockedSingles.push(lock);
             }
-            // Drop released & locked singles >= startDate (covered by new locked series or re-added below)
+            // Drop released & locked singles >= startDate (covered by new locked series or preserved under assigned series below)
           } else {
             kept.push(lock);
           }
@@ -721,11 +728,25 @@ export function applyLockSlots(
 
       // If startDate or any previously released (open) date >= startDate sits under a preserved assigned series,
       // add a single locked override (or preserve released if booked) so open dates never revert back to assigned.
+      // Likewise preserve any existing single locked override inside a preserved assigned series so locking earlier
+      // dates never accidentally unlocks a previously relocked future occurrence back to assigned.
       if (preservedAssignedSeries.length) {
         const openDatesToHandle = new Set<string>([
           startDate,
           ...releasedSingleDates,
         ]);
+        for (const singleLock of lockedSingles) {
+          if (!singleLock.date || openDatesToHandle.has(singleLock.date)) continue;
+          const coveredByAssigned = preservedAssignedSeries.some(
+            (assignedSeries) =>
+              (!assignedSeries.effectiveFrom ||
+                singleLock.date! >= assignedSeries.effectiveFrom) &&
+              (!assignedSeries.effectiveUntil ||
+                singleLock.date! < assignedSeries.effectiveUntil),
+          );
+          if (!coveredByAssigned || bookedDateSet.has(singleLock.date)) continue;
+          kept.push(singleLock);
+        }
         for (const targetDate of openDatesToHandle) {
           const coveredByAssigned = preservedAssignedSeries.some(
             (assignedSeries) =>
@@ -870,7 +891,6 @@ export function applyUnlockAssignSlots(
 
   if (
     params.mode === "reassign" &&
-    !params.applyFollowing &&
     anchorStates.every(
       (item) =>
         item.resolved.status === "assigned" &&
@@ -1061,6 +1081,7 @@ export function applyUnlockAssignSlots(
     }
 
     for (const { day, time, sourceId, startDate } of groups.values()) {
+      if (sourceId === params.assignedToAccountId) continue;
       const updated: TeacherSlotLock[] = [];
       for (const lock of next) {
         if (lock.teacherId !== params.teacherId || lock.time !== time) {

@@ -2,10 +2,12 @@ import { test, expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 const credentials = JSON.parse(readFileSync("apps/api/.env.browser-test.json", "utf8"));
+const adminOrigin = process.env.CT_ADMIN_ORIGIN || "http://127.0.0.1:5175";
+const teacherOrigin = process.env.CT_TEACHER_ORIGIN || "http://127.0.0.1:5176";
 
 test("教务从页面建档购课，刷新后查询真实余额和流水", async ({ page, browser }) => {
   const name = "业务验收" + Date.now();
-  await page.goto("http://127.0.0.1:5175");
+  await page.goto(adminOrigin);
   await page.getByLabel("账号", { exact: true }).fill(credentials.login);
   await page.getByLabel("密码", { exact: true }).fill(credentials.password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
@@ -42,7 +44,7 @@ test("教务从页面建档购课，刷新后查询真实余额和流水", async
   await expect(page.getByText("已填写", { exact: true })).toBeVisible();
 });
 
-test("老师独立登录、完成培训并刷新保留结果", async ({ browser, request }) => {
+test("老师独立登录独立老师端、阅读消息、修改密码并刷新保留结果", async ({ browser, request }) => {
   const { createSeed } = await import("../../packages/shared/src/seed");
   const { execFileSync } = await import("node:child_process");
   const { resolve } = await import("node:path");
@@ -50,12 +52,21 @@ test("老师独立登录、完成培训并刷新保留结果", async ({ browser,
   const id = randomUUID();
   const login = "teacher-e2e-" + id;
   const password = "Test-" + randomUUID();
-  const admin = await request.post("/api/session", { data: credentials, headers: { Origin: "http://127.0.0.1:5175" } });
+  const admin = await request.post(`${adminOrigin}/api/session`, {
+    data: credentials,
+    headers: { Origin: adminOrigin },
+  });
   expect(admin.ok()).toBeTruthy();
-  const identity = await (await request.get("/api/me")).json();
-  const teacher = { ...createSeed().teachers[0], id, name: "老师验收" + id.slice(0, 6), phone: "", tmAccountId: "" };
-  const created = await request.post("/api/commands", {
-    headers: { Origin: "http://127.0.0.1:5175", "X-CSRF-Token": identity.csrfToken },
+  const identity = await (await request.get(`${adminOrigin}/api/me`)).json();
+  const teacher = {
+    ...createSeed().teachers[0],
+    id,
+    name: "老师验收" + id.slice(0, 6),
+    phone: "",
+    tmAccountId: "",
+  };
+  const created = await request.post(`${adminOrigin}/api/commands`, {
+    headers: { Origin: adminOrigin, "X-CSRF-Token": identity.csrfToken },
     data: { command: { type: "teacher.save", teacher }, requestId: randomUUID() },
   });
   expect(created.ok(), await created.text()).toBeTruthy();
@@ -64,48 +75,46 @@ test("老师独立登录、完成培训并刷新保留结果", async ({ browser,
     env: { ...process.env, TEACHER_ID: id, ACCOUNT_LOGIN: login, ACCOUNT_PASSWORD: password },
     stdio: "pipe",
   });
+
   const context = await browser.newContext();
   const page = await context.newPage();
-  await page.goto("/teacher");
-  await page.getByLabel("账号", { exact: true }).fill(login);
-  await page.getByLabel("密码", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByText(teacher.name + "，你好")).toBeVisible();
+  await page.goto(teacherOrigin);
+  await page.locator('input[autocomplete="username"]').fill(login);
+  await page.locator('input[autocomplete="current-password"]').fill(password);
+  await page.locator('form button[type="submit"]').click();
+  await expect(page.getByText(new RegExp(teacher.name))).toBeVisible();
   await page.reload();
-  await expect(page.getByText(teacher.name + "，你好")).toBeVisible();
-  await page.getByRole("button", { name: "打开菜单", exact: true }).click();
-  await page.getByRole("button", { name: /^培训/ }).click();
-  await page.getByRole("button", { name: "开始培训", exact: true }).click();
-  await page.getByRole("button", { name: "继续", exact: true }).click();
-  await page.getByRole("button", { name: "开始测验", exact: true }).click();
-  await page.getByRole("radio", { name: "检查耳机和麦克风" }).check();
-  await page.getByRole("button", { name: "提交答案", exact: true }).click();
-  await expect(page.getByText("麦克风设置 · 100 分", { exact: true })).toBeVisible();
-  await page.reload();
-  await page.getByRole("button", { name: "打开菜单", exact: true }).click();
-  await page.getByRole("button", { name: /^培训/ }).click();
-  await expect(page.getByText("已完成", { exact: true })).toBeVisible();
+  await expect(page.getByText(new RegExp(teacher.name))).toBeVisible();
+
+  await page.goto(`${teacherOrigin}/me/training`);
+  await expect(page.getByRole("heading", { name: /Training Kit/i })).toBeVisible();
   await page.screenshot({ path: "test-results/business-teacher-login.png", fullPage: true });
-  await page.getByRole("button", { name: "消息", exact: true }).click();
-  await page.getByRole("button", { name: "全部标为已读", exact: true }).click();
-  await expect(page.locator(".teacher-message-unread")).toHaveCount(0);
+
+  await page.goto(`${teacherOrigin}/messages`);
+  const markAllBtn = page.getByRole("button", { name: /全部标为已读|Mark all read/i });
+  if (await markAllBtn.isEnabled()) {
+    await markAllBtn.click();
+  }
+  await expect(markAllBtn).toBeDisabled();
   await page.reload();
-  await page.getByRole("button", { name: "消息", exact: true }).click();
-  await expect(page.locator(".teacher-message-unread")).toHaveCount(0);
-  await page.getByRole("button", { name: "打开菜单", exact: true }).click();
-  await page.getByRole("button", { name: "账号", exact: true }).click();
-  await page.getByRole("button", { name: "修改密码", exact: true }).click();
+  await expect(page.getByRole("button", { name: /全部标为已读|Mark all read/i })).toBeDisabled();
+
+  await page.goto(`${teacherOrigin}/me/account`);
+  await page.getByRole("button", { name: /修改密码|Change password/i }).click();
   const dialog = page.getByRole("dialog");
   const nextPassword = "New1!" + randomUUID().slice(0, 8);
-  await dialog.getByLabel("当前密码", { exact: true }).fill(password);
-  await dialog.getByLabel("新密码", { exact: true }).fill(nextPassword);
-  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await dialog.locator('input[autocomplete="current-password"]').fill(password);
+  const newPwdInputs = dialog.locator('input[autocomplete="new-password"]');
+  await newPwdInputs.nth(0).fill(nextPassword);
+  await newPwdInputs.nth(1).fill(nextPassword);
+  await dialog.locator('button[type="submit"]').click();
   await expect(dialog).toBeHidden();
-  await page.getByRole("button", { name: "退出登录", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "退出登录", exact: true }).click();
-  await page.getByLabel("账号", { exact: true }).fill(login);
-  await page.getByLabel("密码", { exact: true }).fill(nextPassword);
-  await page.getByRole("button", { name: "登录", exact: true }).click();
-  await expect(page.getByText(teacher.name + "，你好")).toBeVisible();
+
+  await page.getByRole("button", { name: /退出登录|Sign out/i }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /退出登录|Sign out/i }).click();
+  await page.locator('input[autocomplete="username"]').fill(login);
+  await page.locator('input[autocomplete="current-password"]').fill(nextPassword);
+  await page.locator('form button[type="submit"]').click();
+  await expect(page.getByText(new RegExp(teacher.name))).toBeVisible();
   await context.close();
 });

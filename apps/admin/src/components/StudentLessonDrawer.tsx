@@ -26,6 +26,7 @@ import {
   deriveStudentCancelOutcomeCode,
   deriveTeacherCancelOutcomeCode,
   isDemoClockEnabled,
+  isClassInCreateFailed,
   isLessonInClassInChangeLockWindow,
   isLessonWithin3hCutoff,
   isPreCancelOutcomeCode,
@@ -339,18 +340,39 @@ export function StudentLessonDrawer({
       : undefined;
 
   useEffect(() => {
+    const prefillCreateFailed =
+      cancelDirectly &&
+      Boolean(pickedLessonId) &&
+      Boolean(lesson && lesson.status === "未开始" && isClassInCreateFailed(lesson));
     const prefillTeacherLeave =
-      cancelDirectly && Boolean(pickedLessonId) && Boolean(matchingTeacherLeave);
+      !prefillCreateFailed &&
+      cancelDirectly &&
+      Boolean(pickedLessonId) &&
+      Boolean(matchingTeacherLeave);
     setEditing(cancelDirectly && pickedLessonId ? "cancel" : null);
-    setCancelKind(prefillTeacherLeave ? "老师请假/取消" : "学员请假");
+    setCancelKind(
+      prefillCreateFailed
+        ? "同步失败清理"
+        : prefillTeacherLeave
+          ? "老师请假/取消"
+          : "学员请假",
+    );
     setWaiverMode("none");
-    setResponsibility(prefillTeacherLeave ? "老师" : "学员");
+    setResponsibility(
+      prefillCreateFailed ? "平台" : prefillTeacherLeave ? "老师" : "学员",
+    );
     setCancelledAt("");
     setIncidentCode("in_student_absent");
     setIncidentMinutes("");
     setIncidentWaiverMode("none");
     setError("");
-    setReason(prefillTeacherLeave ? matchingTeacherLeave?.reason || "" : "");
+    setReason(
+      prefillCreateFailed
+        ? "ClassIn 建课失败，取消并清理无效课节"
+        : prefillTeacherLeave
+          ? matchingTeacherLeave?.reason || ""
+          : "",
+    );
     setUnits("");
     setDiscard(null);
     setReviewing(false);
@@ -407,13 +429,17 @@ export function StudentLessonDrawer({
                         className="sc-cancel-slot"
                         aria-label={`${item.date} ${item.time} ${tName}`}
                         onClick={() => {
+                          const cleanup =
+                            item.status === "未开始" && isClassInCreateFailed(item);
                           setPickedLessonId(item.id);
                           setEditing("cancel");
-                          setCancelKind("学员请假");
+                          setCancelKind(cleanup ? "同步失败清理" : "学员请假");
                           setWaiverMode("none");
-                          setResponsibility("学员");
+                          setResponsibility(cleanup ? "平台" : "学员");
                           setCancelledAt("");
-                          setReason("");
+                          setReason(
+                            cleanup ? "ClassIn 建课失败，取消并清理无效课节" : "",
+                          );
                           setError("");
                         }}
                       >
@@ -615,13 +641,17 @@ export function StudentLessonDrawer({
     : incidentDeduct;
 
   const overdueUnstarted = isOverdueLesson(lesson, effectiveOpsNow);
+  const isCreateFailedCleanup =
+    lesson.status === "未开始" && isClassInCreateFailed(lesson);
   const lockedByClassInWindow =
     lesson.status === "未开始" &&
     !overdueUnstarted &&
+    !isCreateFailedCleanup &&
     isLessonInClassInChangeLockWindow(lesson, nowMs);
   const within3hCutoff =
     lesson.status === "未开始" &&
     !overdueUnstarted &&
+    !isCreateFailedCleanup &&
     !lockedByClassInWindow &&
     isLessonWithin3hCutoff(lesson, nowMs);
   const isAwaitingReturn =
@@ -629,11 +659,12 @@ export function StudentLessonDrawer({
     lessonRecordAttendance(lesson, effectiveOpsNow).includes("等待回传");
   const canChange =
     can("student.reschedule") &&
-    !overdueUnstarted &&
+    (!overdueUnstarted || isCreateFailedCleanup) &&
     canChangeStudentLesson(student, lesson, nowMs);
   const canCancelIn3hWindow =
     !within3hCutoff || entitlement.remaining > 0 || canExtraWaive;
-  const canCancelLesson = canChange && canCancelIn3hWindow;
+  const canCancelLesson =
+    canChange && (isCreateFailedCleanup || canCancelIn3hWindow);
   const studentStatusBlockedChange =
     lesson.status === "未开始" &&
     !overdueUnstarted &&
@@ -696,7 +727,7 @@ export function StudentLessonDrawer({
           ? "leader_override"
           : "none";
   const cancelBlockedReason =
-    editing === "cancel" && isCancelWithin3h
+    editing === "cancel" && !isCreateFailedCleanup && isCancelWithin3h
       ? responsibility === "老师"
         ? "距离开课不足 3 小时，老师侧不允许取消课程"
         : responsibility === "平台"
@@ -734,12 +765,27 @@ export function StudentLessonDrawer({
           cancelAtIso,
         )
       : undefined;
+  const defaultCancelReason = isCreateFailedCleanup
+    ? "ClassIn 建课失败，取消并清理无效课节"
+    : matchingTeacherLeave?.reason || "";
+  const defaultCancelResponsibility = isCreateFailedCleanup
+    ? "平台"
+    : !within3hCutoff && matchingTeacherLeave
+      ? "老师"
+      : "学员";
+  const defaultCancelKind = isCreateFailedCleanup
+    ? "同步失败清理"
+    : defaultCancelResponsibility === "老师"
+      ? "老师请假/取消"
+      : within3hCutoff
+        ? "学员取消"
+        : "学员请假";
   const dirty =
     editing === "cancel"
-      ? reason !== (matchingTeacherLeave?.reason || "") ||
-        responsibility !== (matchingTeacherLeave ? "老师" : "学员") ||
+      ? reason !== defaultCancelReason ||
+        responsibility !== defaultCancelResponsibility ||
         waiverMode !== "none" ||
-        cancelKind !== (matchingTeacherLeave ? "老师请假/取消" : "学员请假")
+        cancelKind !== defaultCancelKind
       : editing === "incident"
         ? !!reason.trim() || !!incidentMinutes.trim() || incidentWaiverMode !== "none"
         : editing === "correct" &&
@@ -989,8 +1035,16 @@ export function StudentLessonDrawer({
                   disabled={!canCancelLesson}
                   onClick={() => {
                     setEditing("cancel");
-                    setReason(matchingTeacherLeave?.reason || "");
                     setError("");
+                    if (isCreateFailedCleanup) {
+                      setResponsibility("平台");
+                      setCancelKind("同步失败清理");
+                      setReason("ClassIn 建课失败，取消并清理无效课节");
+                      setWaiverMode("none");
+                      setCancelledAt("");
+                      return;
+                    }
+                    setReason(matchingTeacherLeave?.reason || "");
                     const defaultResp =
                       !within3hCutoff && matchingTeacherLeave ? "老师" : "学员";
                     setResponsibility(defaultResp);
@@ -1573,12 +1627,15 @@ export function StudentLessonDrawer({
                                 : "学员请假"
                               : value === "老师"
                                 ? "老师请假/取消"
-                                : "误操作",
+                                : "同步失败清理",
                           );
                           setWaiverMode("none");
                         }
                       }}
                     >
+                      {(isCreateFailedCleanup || responsibility === "平台") && (
+                        <option value="平台">平台 / 同步失败清理</option>
+                      )}
                       <option value="学员">CS / 学员发起</option>
                       <option value="老师">TM / 老师发起</option>
                     </Select>
@@ -1593,11 +1650,13 @@ export function StudentLessonDrawer({
                         }
                       }}
                     >
-                      {(responsibility === "学员"
-                        ? isCancelWithin3h
-                          ? ["学员取消"]
-                          : ["学员请假", "换老师", "换时间", "停课", "退费"]
-                        : ["老师请假/取消", "老师离职", "老师课表调整"]
+                      {(responsibility === "平台"
+                        ? ["同步失败清理", "误操作"]
+                        : responsibility === "学员"
+                          ? isCancelWithin3h
+                            ? ["学员取消"]
+                            : ["学员请假", "换老师", "换时间", "停课", "退费"]
+                          : ["老师请假/取消", "老师离职", "老师课表调整"]
                       ).map((v) => (
                         <option key={v} value={v}>
                           {v}

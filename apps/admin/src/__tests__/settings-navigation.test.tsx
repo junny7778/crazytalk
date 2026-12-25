@@ -1108,3 +1108,28 @@ it.each(["ops", "tm"])("%s 的 ClassIn 关联独立提交，不保存账号编�
   expect(within(row).getByText("staff@example.com")).toBeTruthy();
   expect(within(row).queryByRole("button", {name:"关联"})).toBeNull();
 });
+
+it("取消勾选查看排班时联动取消锁课与突破约课时间限制权限", async () => {
+  mount("/settings?tab=roles&role=ops");
+  await testAct(async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "编辑权限" }));
+  });
+  const viewBox = screen.getByRole("checkbox", { name: "查看排班" }) as HTMLInputElement;
+  const lockBox = screen.getByRole("checkbox", { name: "锁课与解锁管理" }) as HTMLInputElement;
+  const overrideBox = screen.getByRole("checkbox", { name: "突破约课时间限制" }) as HTMLInputElement;
+
+  await testAct(async () => {
+    if (!lockBox.checked) fireEvent.click(lockBox);
+    if (!overrideBox.checked) fireEvent.click(overrideBox);
+  });
+  expect(viewBox.checked).toBe(true);
+  expect(lockBox.checked).toBe(true);
+  expect(overrideBox.checked).toBe(true);
+
+  await testAct(async () => {
+    fireEvent.click(viewBox);
+  });
+  expect(viewBox.checked).toBe(false);
+  expect(lockBox.checked).toBe(false);
+  expect(overrideBox.checked).toBe(false);
+});

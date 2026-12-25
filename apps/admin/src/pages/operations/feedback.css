@@ -214,9 +214,13 @@
   flex-wrap: wrap;
   margin-bottom: 20px;
 }
+.record-list-tools.feedback-list-tools > .field {
+  flex: 0 1 180px;
+  min-width: 164px;
+}
 .feedback-filters {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 190px));
+  grid-template-columns: repeat(auto-fit, minmax(172px, 1fr));
   gap: 12px;
   margin-bottom: 16px;
 }
@@ -273,9 +277,11 @@
 }
 .feedback-summary-text {
   display: block;
+  min-width: 88px;
   max-width: 240px;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   margin-top: 0;
 }
 .feedback-related {

@@ -1,9 +1,10 @@
 import { operationsNow } from "./clock";
-import type {
-  DemoState,
-  Lesson,
-  TeacherCheckIn,
-  TeacherMessage,
+import {
+  isClassInCreateFailed,
+  type DemoState,
+  type Lesson,
+  type TeacherCheckIn,
+  type TeacherMessage,
 } from "./model";
 
 export type CheckInPhase =
@@ -53,7 +54,8 @@ export function findFirstActiveLesson(
       (lesson) =>
         lesson.teacherId === teacherId &&
         lesson.date === date &&
-        lesson.status !== "已取消",
+        lesson.status !== "已取消" &&
+        !isClassInCreateFailed(lesson),
     )
     .sort((a, b) => a.time.localeCompare(b.time) || a.id.localeCompare(b.id))[0];
 }

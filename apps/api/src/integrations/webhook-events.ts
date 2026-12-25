@@ -455,6 +455,24 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
         }).data;
         lesson = state.lessons.find((item) => item.id === mapping.lessonId)!;
       }
+      if (
+        !absentTargets.length &&
+        lesson.status === "待确认" &&
+        teacher.earlySec >= TEACHER_SEVERE_EARLY_SECONDS &&
+        !lesson.autoSettlementPaused
+      ) {
+        state = transition(state, {
+          type: "lesson.resolve",
+          ids: [lesson.id],
+          decision: "不扣",
+          outcomeCode: "in_teacher_early",
+          minutes: teacher.earlyMinutes,
+          reason:
+            "课程已结束且收到 ClassIn 最终考勤，按「课中-老师早退」自动判定（不扣课）",
+          operator: "系统自动判定",
+        }).data;
+        lesson = state.lessons.find((item) => item.id === mapping.lessonId)!;
+      }
       if (hasFinalPayrollAttendance(lesson)) {
         if (!state.lessonPayBasis || state.lessonPayBasis === before.lessonPayBasis) {
           state = { ...state, lessonPayBasis: state.lessonPayBasis ? { ...state.lessonPayBasis } : {} };

@@ -443,7 +443,7 @@ it.each([
   expect(data.lessons.find(l => l.id === lesson.id)?.status).toBe("未开始");
 });
 
-it("最终摘要确认学员缺席后，列表和详情展示缺席，可单独确认学员课时", async () => {
+it("暂停自动结算的学员缺席课仍支持列表和详情通过「确认学员课时」手动核定免扣", async () => {
   const data = demoRepository.read();
   const lesson = data.lessons.find(l => l.status === "待确认")!;
   Object.assign(lesson, {
@@ -452,6 +452,7 @@ it("最终摘要确认学员缺席后，列表和详情展示缺席，可单独�
     teacherIn: "19:00", teacherOut: "19:25", studentIn: "", studentOut: "",
     classInAttendanceReceived: true, classInAttendanceIssue: undefined, incident: undefined,
     attendanceFinal: {学员: true},
+    autoSettlementPaused: true,
   });
   const teacher = data.teachers.find(t => t.id === lesson.teacherId)!;
   Object.assign(teacher, { payMode: "NP", rate: 180 });
@@ -487,6 +488,30 @@ it("最终摘要确认学员缺席后，列表和详情展示缺席，可单独�
     expect(halfMonthStatement(updated, teacher, "2025-01-1").rows.filter(r => r.source === lesson.id)
       .map(r => [r.teacher, r.office])).toEqual([[50,0]]);
   });
+});
+
+it("最终摘要确认学员缺席后，系统直接判定课中异常-学员缺席并默认扣课，后续可通过「更正结果」改免扣退回课时", async () => {
+  const data = demoRepository.read();
+  const lesson = data.lessons.find(l => l.status === "待确认")!;
+  const balBefore = data.students.find(s => s.id === lesson.studentId)!.balance;
+  Object.assign(lesson, {
+    date: "2025-01-06", time: "19:00", duration: 25, plannedUnits: 1, deducted: false,
+    attendance: "正常", teacherAttendance: ["正常"], studentAttendance: ["缺席"],
+    teacherIn: "19:00", teacherOut: "19:25", studentIn: "", studentOut: "",
+    classInAttendanceReceived: true, classInAttendanceIssue: undefined, incident: undefined,
+    autoSettlementPaused: false,
+  });
+  mount("/lessons?student=" + lesson.studentId + "&from=2025-01-06&to=2025-01-06");
+  const row = within(await screen.findByRole("row", { name: "课程 " + lesson.id }));
+  expect(row.getByText("课中异常")).toBeTruthy();
+  expect(row.getAllByText("学员缺席").length).toBeGreaterThanOrEqual(1);
+  expect(row.getByText("已扣 1 课时")).toBeTruthy();
+  expect(row.queryByRole("button", { name: "确认学员课时" })).toBeNull();
+  expect(demoRepository.read().students.find(s => s.id === lesson.studentId)!.balance).toBe(balBefore - 1);
+
+  fireEvent.click(row.getByRole("button", { name: "详情" }));
+  const detail = within(screen.getByRole("dialog", { name: "课程详情" }));
+  expect(detail.getByRole("button", { name: "更正结果" })).toBeTruthy();
 });
 
 it("历史缺席归入三级状态（课中异常 / 学员缺席），按课中异常筛选展示", async () => {

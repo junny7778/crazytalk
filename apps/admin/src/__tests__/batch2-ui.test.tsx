@@ -9,6 +9,7 @@ import { ToastProvider } from "@crazytalk/ui";
 import { demoRepository } from "../../../../packages/shared/src/repository";
 import { bindSchedulingStaff } from "../../../../tests/fixtures/scheduling";
 import App from "../App";
+import Lessons from "../pages/operations/Lessons";
 import StudentCourses from "../components/StudentCourses";
 import { StudentLessonDrawer } from "../components/StudentLessonDrawer";
 import { FixedPlanCalendar } from "../components/scheduling/FixedPlanCalendar";
@@ -201,5 +202,102 @@ describe("Batch 2 UI Fixes (G3/G4/G5/G7)", () => {
     expect(drawer.getByText("同步失败")).toBeTruthy();
     expect(drawer.getByRole("link", { name: "去同步管理" }).getAttribute("href")).toContain(failedLesson.id);
     expect(drawer.getByText("ClassIn 建课失败，请重试")).toBeTruthy();
+  });
+
+  it("过点的 ClassIn code 120 建课失败课节不显示「等待回传」，且允许在前台直接清理取消（不扣课时）", async () => {
+    const data = demoRepository.read();
+    const student = data.students.find((s) => s.status === "在读") ?? data.students[0]!;
+    const lesson = data.lessons.find((l) => l.studentId === student.id)!;
+    const balanceBefore = student.balance;
+    Object.assign(lesson, {
+      date: "2026-10-31",
+      time: "10:30",
+      duration: 25,
+      status: "未开始",
+      attendance: "正常",
+      deducted: false,
+      plannedUnits: 1,
+      sync: "未同步",
+      syncState: "failed",
+      syncRetryable: false,
+      syncReason: "ClassIn v2 code 120: 开课时间至少一分钟以后",
+      classInAttendanceReceived: false,
+      teacherAttendance: undefined,
+      studentAttendance: undefined,
+      teacherIn: "",
+      teacherOut: "",
+      studentIn: "",
+      studentOut: "",
+    });
+    const overdueNow = Date.parse("2026-10-31T14:20:00+08:00");
+
+    mountAdmin(
+      `/students/${student.id}`,
+      <StudentLessonDrawer lessonId={lesson.id} now={overdueNow} onClose={vi.fn()} />,
+    );
+    const drawer = within(await screen.findByRole("dialog"));
+    expect(drawer.queryByText(/等待回传/)).toBeNull();
+    expect(drawer.getAllByText("未建课堂").length).toBeGreaterThanOrEqual(1);
+    expect(
+      drawer.getByText(/ClassIn 建课失败（开课时间已过），未生成外部课堂，不会收到考勤回传/),
+    ).toBeTruthy();
+
+    // 即使已过开课时间，建课失败课节仍显示并启用「取消课程」按钮
+    const cancelBtn = drawer.getByRole("button", { name: "取消课程" }) as HTMLButtonElement;
+    expect(cancelBtn.disabled).toBe(false);
+    fireEvent.click(cancelBtn);
+
+    // 确认清理取消：不拦截、不扣课时
+    const confirmBtn = drawer.getByRole("button", { name: "确认取消课程" }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(false);
+    fireEvent.click(confirmBtn);
+
+    const updated = demoRepository.read().lessons.find((l) => l.id === lesson.id)!;
+    expect(updated.status).toBe("已取消");
+    expect(updated.deducted).toBe(false);
+    expect(updated.outcome?.code).toBe("pre_student_cancel_gt_3h");
+    expect(demoRepository.read().students.find((s) => s.id === student.id)!.balance).toBe(
+      balanceBefore,
+    );
+  });
+
+  it("建课失败课节以 cancelDirectly 打开取消抽屉后直接关闭不误弹放弃修改提示，且上课记录无日期筛选不显示空的「看板筛选： 至」", async () => {
+    const data = demoRepository.read();
+    const student = data.students.find((s) => s.status === "在读") ?? data.students[0]!;
+    const lesson = data.lessons.find((l) => l.studentId === student.id)!;
+    Object.assign(lesson, {
+      date: "2026-10-31",
+      time: "10:30",
+      duration: 25,
+      status: "未开始",
+      sync: "未同步",
+      syncState: "failed",
+      syncRetryable: false,
+      classInCreateFailed: true,
+      syncReason: "ClassIn v2 code 120: 开课时间至少一分钟以后",
+      classInAttendanceReceived: false,
+      teacherIn: "",
+      studentIn: "",
+    });
+    const onClose = vi.fn();
+    mountAdmin(
+      `/students/${student.id}`,
+      <StudentLessonDrawer
+        lessonId={lesson.id}
+        cancelDirectly
+        now={Date.parse("2026-10-31T14:20:00+08:00")}
+        onClose={onClose}
+      />,
+    );
+    const drawer = within(await screen.findByRole("dialog"));
+    fireEvent.click(drawer.getAllByRole("button", { name: "关闭" }).at(-1)!);
+    expect(screen.queryByText("放弃本次修改？")).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    // /lessons 仅带 subStatus=未建课堂（无 from/to）时显示「当前筛选」，不出现空的「看板筛选： 至」
+    mountAdmin("/lessons?tab=confirm&status=待确认&subStatus=未建课堂", <Lessons />);
+    expect(await screen.findByText(/当前筛选\s*·\s*全部项目/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("看板筛选： 至");
   });
 });

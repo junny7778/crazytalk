@@ -91,6 +91,16 @@ async function click(name: string | RegExp) {
     fireEvent.click(screen.getByRole("button", { name }));
   });
 }
+async function confirmBookingRuleModalIfOpen() {
+  const checkbox = screen.queryByRole("checkbox", {
+    name: /我已确认通知对应 TM 和老师/,
+  });
+  if (!checkbox) return;
+  await act(async () => {
+    fireEvent.click(checkbox);
+  });
+  await click("确认继续约课");
+}
 it("自定义日历仅提供本节教材可授老师，预览不写入，确认后写入教材且不重复提交", async () => {
   const { data, done } = setup(false, ["m2"]);
   const book = screen.getByLabelText("上课教材") as HTMLInputElement;
@@ -116,6 +126,7 @@ it("自定义日历仅提供本节教材可授老师，预览不写入，确认�
   ).toContain("Power Up 3");
   expect(demoRepository.read().lessons).toHaveLength(0);
   await click("确认排课");
+  await confirmBookingRuleModalIfOpen();
   expect(done).toHaveBeenCalledOnce();
   expect(Object.keys(localStorage).filter(k=>k.startsWith("ct-custom-calendar:"))).toHaveLength(0);
   expect(demoRepository.read().lessons[0].material).toBe("Power Up 3");
@@ -155,6 +166,7 @@ it("按老师可先点日历时段，再从卡片选学员和共同教材", asyn
   fireEvent.click(secondOption);
   expect(demoRepository.read().lessons).toHaveLength(0);
   await click("确定排课");
+  await confirmBookingRuleModalIfOpen();
   expect(demoRepository.read().lessons[0].material).toBe(material);
   expect(demoRepository.read().lessons[0].studentId).toBe(data.students[1].id);
 });

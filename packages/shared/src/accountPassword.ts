@@ -3,6 +3,9 @@ import { z } from "zod";
 export const accountPasswordHint =
   "8–16 位，须同时包含大小写英文字母、数字和英文符号。";
 
+export const accountPasswordHintEn =
+  "8–16 characters, including uppercase and lowercase letters, numbers, and ASCII symbols.";
+
 export const accountPasswordSchema = z
   .string()
   .min(8, "密码长度须为 8–16 位")
@@ -12,6 +15,28 @@ export const accountPasswordSchema = z
     /^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])(?=.*[^A-Za-z0-9])/,
     accountPasswordHint,
   );
+
+export function validateAccountPassword(
+  password: string,
+  language: "zh" | "en" = "zh",
+): string | null {
+  if (language === "zh") {
+    const parsed = accountPasswordSchema.safeParse(password);
+    return parsed.success
+      ? null
+      : parsed.error.issues[0]?.message || accountPasswordHint;
+  }
+  if (password.length < 8 || password.length > 16) {
+    return "Password must be 8–16 characters.";
+  }
+  if (!/^[\x21-\x7e]+$/.test(password)) {
+    return "Password may only contain English letters, numbers, and ASCII symbols.";
+  }
+  if (!/^(?=.*[A-Z])(?=.*[a-z])(?=.*[0-9])(?=.*[^A-Za-z0-9])/.test(password)) {
+    return accountPasswordHintEn;
+  }
+  return null;
+}
 
 export const teacherLoginSchema = z
   .string()

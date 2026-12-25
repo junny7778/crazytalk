@@ -3,6 +3,7 @@ import {
   type DemoState,
   type Student,
   isChannelScope,
+  isClassInCreateFailed,
   isExternalScope,
   isOpsRole,
   isSoaScope,
@@ -1014,6 +1015,7 @@ export function scopeState(
           for (const lesson of state.lessons) {
             if (
               lesson.status === "已取消" ||
+              isClassInCreateFailed(lesson) ||
               lesson.date < todayBeijing ||
               !teacherIds.has(lesson.teacherId)
             ) {
@@ -1129,6 +1131,9 @@ export function scopeState(
               tmResult: "",
               tmDate: "",
               tmNote: "",
+              ...(item.rating === "差评" && item.tmResult === "处理成功"
+                ? { payrollRuleComplaint: true }
+                : {}),
               screenshots: [],
               followUps: [],
             }

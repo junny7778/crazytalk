@@ -1,7 +1,9 @@
+import { useEffect, useState } from "react";
 import { BookOpen, Coffee, Headphones, Lightbulb } from "lucide-react";
 import {
   isTeacherAbsent,
   isTeacherStudentAbsent,
+  operationsNow,
   requiresPostClassPhoto,
   type Lesson,
 } from "@crazytalk/shared";
@@ -31,6 +33,28 @@ export function LessonTimeline({
     t,
     lessonEndClock,
   } = useTeacherPortal();
+  const [nowTick, setNowTick] = useState(0);
+
+  useEffect(() => {
+    const nowMs = operationsNow();
+    let nextBoundary = Number.POSITIVE_INFINITY;
+    for (const lesson of items) {
+      if (lesson.status !== "未开始" || lesson.leaveFlag) continue;
+      const startMs = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`);
+      if (!Number.isFinite(startMs)) continue;
+      const endMs = startMs + lesson.duration * 60_000;
+      const candidate =
+        nowMs < startMs ? startMs : nowMs < endMs ? endMs : Number.POSITIVE_INFINITY;
+      if (candidate < nextBoundary) nextBoundary = candidate;
+    }
+    if (!Number.isFinite(nextBoundary)) return;
+    const delay = nextBoundary - nowMs;
+    if (delay <= 0 || delay > 86_400_000) return;
+    const timer = window.setTimeout(() => setNowTick((n) => n + 1), delay + 500);
+    return () => window.clearTimeout(timer);
+  }, [items, nowTick]);
+
+  const nowMs = operationsNow();
 
   if (!items.length) {
     return (
@@ -79,7 +103,7 @@ export function LessonTimeline({
     if (lesson.leaveFlag) {
       return <span className="th5-tag warn">{t("teacherLeaveBadge")}</span>;
     }
-    const meta = unstartedLessonStatusMeta(lesson);
+    const meta = unstartedLessonStatusMeta(lesson, nowMs);
     return <span className={`th5-tag ${meta.cls}`.trim()}>{t(meta.key)}</span>;
   }
 

@@ -19,6 +19,7 @@ import {
 import { useTeacherPortal } from "../context/TeacherContext";
 import { SubpageShell } from "../layouts/H5Layouts";
 import { MonthSwitcher } from "../components/MonthSwitcher";
+import { formatCountUnit } from "../utils";
 
 type CategoryFilter = "all" | "底薪" | "奖金" | "扣款" | "人工调整";
 
@@ -380,21 +381,21 @@ export function PayPage() {
         ),
       );
       if (slotCount > 0 && netUnits > 0) {
-        return `${slotCount}${t("paySlotsShort")} · ${formatPayNumber(netUnits)}${t("payUnitsShort")}`;
+        return `${formatCountUnit(slotCount, language, t("paySlotsShort"), "slot", "slots")} · ${formatCountUnit(netUnits, language, t("payUnitsShort"), "unit", "units", formatPayNumber(netUnits))}`;
       }
       if (slotCount > 0) {
-        return `${slotCount}${t("paySlotsShort")}`;
+        return formatCountUnit(slotCount, language, t("paySlotsShort"), "slot", "slots");
       }
-      return `${formatPayNumber(netUnits)}${t("payUnitsShort")}`;
+      return formatCountUnit(netUnits, language, t("payUnitsShort"), "unit", "units", formatPayNumber(netUnits));
     }
     const totalUnits = roundPay(
       baseRows.reduce((acc, r) => acc + (r.quantity ?? 0), 0),
     );
     if (totalUnits > 0) {
-      return `${baseRows.length}${t("lessonsShortUnit")} · ${formatPayNumber(totalUnits)}${t("payUnitsShort")}`;
+      return `${formatCountUnit(baseRows.length, language, t("lessonsShortUnit"), "lesson", "lessons")} · ${formatCountUnit(totalUnits, language, t("payUnitsShort"), "unit", "units", formatPayNumber(totalUnits))}`;
     }
-    return `${baseRows.length}${t("lessonsShortUnit")}`;
-  }, [baseRows, isOpMode, t]);
+    return formatCountUnit(baseRows.length, language, t("lessonsShortUnit"), "lesson", "lessons");
+  }, [baseRows, isOpMode, language, t]);
 
   const adjustmentNotes = useMemo(
     () =>
@@ -575,21 +576,21 @@ export function PayPage() {
     {
       category: "奖金",
       label: t("payBonus"),
-      countText: `${bonusRows.length}${t("itemsShortUnit")}`,
+      countText: formatCountUnit(bonusRows.length, language, t("itemsShortUnit"), "item", "items"),
       amount: bonusPay,
       count: bonusRows.length,
     },
     {
       category: "扣款",
       label: t("payDeduction"),
-      countText: `${deductionRows.length}${t("itemsShortUnit")}`,
+      countText: formatCountUnit(deductionRows.length, language, t("itemsShortUnit"), "item", "items"),
       amount: deductionPay,
       count: deductionRows.length,
     },
     {
       category: "人工调整",
       label: t("payAdjustment"),
-      countText: `${adjustRows.length}${t("itemsShortUnit")}`,
+      countText: formatCountUnit(adjustRows.length, language, t("itemsShortUnit"), "item", "items"),
       amount: adjustmentPay,
       count: adjustRows.length,
     },
@@ -645,7 +646,9 @@ export function PayPage() {
           <div className="th5-grow">
             <b>
               {missingPhotoLessons.length}
-              {t("missingPhotoPayBannerTitle")}
+              {missingPhotoLessons.length === 1
+                ? t("missingPhotoPayBannerTitleSingular")
+                : t("missingPhotoPayBannerTitle")}
             </b>
             <p>{t("missingPhotoPayBannerDesc")}</p>
           </div>
@@ -715,8 +718,7 @@ export function PayPage() {
           <div className="th5-sectionhead">
             <h2>{t("payDetailsTitle")}</h2>
             <small>
-              {sortedRows.length}
-              {t("itemsShortUnit")}
+              {formatCountUnit(sortedRows.length, language, t("itemsShortUnit"), "item", "items")}
             </small>
           </div>
 

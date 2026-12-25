@@ -190,6 +190,9 @@ export async function queueClassInChanges(
           payload: refund ? { ...lesson, serviceStopEventId: refund.id } : lesson,
         },
       });
+      if (operation === "create") {
+        delete lesson.classInCreateFailed;
+      }
       lesson.sync = "处理中";
       lesson.syncReason = "等待 ClassIn 同步";
       lesson.syncState = "pending";

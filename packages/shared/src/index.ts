@@ -33,7 +33,9 @@ export { sharedBalanceGroup, sharedClassIn, schedulingAccountIssue, accountBalan
 
 export {
   accountPasswordHint,
+  accountPasswordHintEn,
   accountPasswordSchema,
+  validateAccountPassword,
   teacherLoginSchema,
   generateCompliantPassword,
   maskLoginIdentifier,

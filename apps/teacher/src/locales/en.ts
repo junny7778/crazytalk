@@ -470,6 +470,8 @@ const en = {
   payEntryRenewalBonus: "Renewal bonus",
   payEntryFullAttendance: "Full attendance bonus",
   payEntryLateDeduction: "Late / early leave",
+  payEntryLateArrivalDeduction: "Teacher late",
+  payEntryEarlyLeaveDeduction: "Teacher early leave",
   payEntryAbsentDeduction: "Teacher absence",
   payEntryCancelDeduction: "Teacher cancellation",
   payEntryTeacherNetworkDeduction: "Network/device deduction",

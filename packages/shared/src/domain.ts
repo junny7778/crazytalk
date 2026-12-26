@@ -27,6 +27,8 @@ import {
   mapLegacyConclusionToOutcomeCode,
   normalizeCancelCategoryForCode,
   resolveLessonOutcome,
+  supportsStudentWaiverCode,
+  validateTeacherTimingMinutes,
   type LessonCancelCategory,
   type LessonOutcomeCode,
 } from "./lessonOutcome";
@@ -140,6 +142,7 @@ import {
   findTeacherAvailabilityChangeConflicts,
   validateLeaveCancelAt,
   halfMonthPeriodsInRange,
+  halfMonthPeriodsForLeaveCancellation,
 } from "./availability";
 export { overlapsLeave };
 import { nextStudentId } from "./studentIds";
@@ -410,7 +413,18 @@ export function evaluateBatchCancelLessons(
 export function cancellationCharge(lesson: Lesson, responsibility: string, kind: string, waived: boolean, at: string) {
   const leadMinutes = (Date.parse(lesson.date + "T" + lesson.time + ":00+08:00") - Date.parse(at)) / 60000;
   if (!Number.isFinite(leadMinutes)) throw new Error("取消时间无效");
-  if (responsibility === "学员" && (kind === "学员请假" || kind === "学员取消"))
+  const normalizedCategory = mapCancelKindToCategory(
+    kind,
+    responsibility === "老师" || responsibility === "学员" ? responsibility : "平台",
+    leadMinutes,
+  );
+  if (
+    responsibility === "学员" &&
+    (kind === "学员请假" ||
+      kind === "学员取消" ||
+      normalizedCategory === "student_leave" ||
+      normalizedCategory === "student_cancel")
+  )
     return leadMinutes < 180 && !waived ? lesson.plannedUnits ?? scheduleUnits(lesson.duration) : 0;
   if (
     responsibility === "老师" ||
@@ -911,8 +925,13 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       return base;
 
     case "report.save": {
+      const targetLesson = current.lessons.find((l) => l.id === command.report.lessonId);
+      const targetStudentId = targetLesson?.studentId || command.report.studentId;
       base.reports = cloneMatching(current.reports, (r) => r.lessonId === command.report.lessonId);
       base.lessons = cloneMatching(current.lessons, (l) => l.id === command.report.lessonId);
+      if (targetStudentId) {
+        base.students = cloneMatching(current.students, (s) => s.id === targetStudentId);
+      }
       return base;
     }
 
@@ -920,7 +939,12 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       const rep = current.reports.find((r) => r.id === command.id);
       base.reports = cloneMatching(current.reports, (r) => r.id === command.id);
       if (rep) {
+        const targetLesson = current.lessons.find((l) => l.id === rep.lessonId);
+        const targetStudentId = targetLesson?.studentId || rep.studentId;
         base.lessons = cloneMatching(current.lessons, (l) => l.id === rep.lessonId);
+        if (targetStudentId) {
+          base.students = cloneMatching(current.students, (s) => s.id === targetStudentId);
+        }
       }
       return base;
     }
@@ -928,6 +952,7 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
     case "teacher.save":
       base.teachers = cloneMatching(current.teachers, (t) => t.id === command.teacher.id);
       base.accounts = cloneMatching(current.accounts, (a) => a.teacherId === command.teacher.id);
+      base.lessons = cloneMatching(current.lessons, (l) => l.teacherId === command.teacher.id);
       base.teacherSlotLocks = structuredClone(current.teacherSlotLocks ?? []);
       base.teacherSlotLockLogs = [...(current.teacherSlotLockLogs ?? [])];
       return base;
@@ -946,7 +971,10 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       base.leaves = [...current.leaves];
       if (command.type === "teacher.leave") {
         base.lessons = cloneMatching(current.lessons, (l) => l.teacherId === targetTeacherId);
-        base.tasks = [...(current.tasks ?? [])];
+        base.tasks = cloneMatching(
+          current.tasks ?? [],
+          (t) => t.sourceType === "teacher",
+        );
         base.teacherMessages = [...(current.teacherMessages ?? [])];
       }
       return base;
@@ -958,7 +986,12 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
       if (targetLeave) {
         base.teachers = cloneMatching(current.teachers, (t) => t.id === targetLeave.teacherId);
         base.lessons = cloneMatching(current.lessons, (l) => l.teacherId === targetLeave.teacherId);
-        base.tasks = [...(current.tasks ?? [])];
+        base.tasks = cloneMatching(
+          current.tasks ?? [],
+          (t) =>
+            t.sourceType === "teacher" &&
+            (!t.sourceId || t.sourceId === `leave:${command.id}`),
+        );
         base.teacherMessages = [...(current.teacherMessages ?? [])];
       }
       return base;
@@ -981,7 +1014,12 @@ function cloneStateForCommand(current: DemoState, command: Command): DemoState {
           current.lessons,
           (l) => l.teacherId === targetLeave.teacherId,
         );
-        base.tasks = [...(current.tasks ?? [])];
+        base.tasks = cloneMatching(
+          current.tasks ?? [],
+          (t) =>
+            t.sourceType === "teacher" &&
+            (!t.sourceId || t.sourceId.startsWith(`leave:${command.id}`)),
+        );
         base.teacherMessages = [...(current.teacherMessages ?? [])];
       }
       return base;
@@ -1563,12 +1601,15 @@ export function transition(
     if (params.waiverMode === "entitlement" && entitlement.remaining <= 0) {
       throw new Error("当前学员没有可用的新购免扣权益");
     }
+    if (params.waiverMode !== "leader_override" && entitlement.remaining <= 0) {
+      throw new Error(
+        "当前学员新购免扣权益已用完，二次及以上免扣需教务组长或管理员特批",
+      );
+    }
     const waiverType: "entitlement" | "leader_override" =
       params.waiverMode === "leader_override"
         ? "leader_override"
-        : entitlement.remaining > 0
-          ? "entitlement"
-          : "leader_override";
+        : "entitlement";
     const waivedBy = command.operator || "教务";
     const entitlementAfter =
       waiverType === "entitlement"
@@ -1703,7 +1744,8 @@ export function transition(
     const isWithin3hStudentLeave =
       effectiveResponsibility === "学员" &&
       !isCsBusinessAdjust &&
-      (effectiveKind === "学员请假" || effectiveKind === "学员取消") &&
+      (resolvedCategory === "student_leave" ||
+        resolvedCategory === "student_cancel") &&
       leadMinutes < LESSON_CANCEL_CUTOFF_MINUTES;
 
     const effectiveWaiverMode =
@@ -1730,12 +1772,11 @@ export function transition(
       });
       waived = resolvedWaiver.waived;
       waiverType = resolvedWaiver.waiverType;
-      waivedBy = resolvedWaiver.waivedBy;
+      waivedBy = resolvedWaiver.waiverType ? resolvedWaiver.waivedBy : undefined;
       waiverSummary = resolvedWaiver.waiverSummary;
     } else if (
+      effectiveResponsibility !== "学员" &&
       !isWithin3hStudentLeave &&
-      effectiveKind !== "学员请假" &&
-      effectiveKind !== "学员取消" &&
       wantsWaiver
     ) {
       waived = Boolean(params.waived);
@@ -1802,30 +1843,9 @@ export function transition(
     if (code === "in_teacher_absent" && opts.deduct === true) {
       throw new Error("老师缺席不能扣课");
     }
-    const lateBelow10MinBySeconds =
-      l.classInTeacherLateSeconds !== undefined &&
-      l.classInTeacherLateSeconds < 600;
-    if (
-      code === "completed_teacher_late" &&
-      opts.minutes !== undefined &&
-      (opts.minutes > 10 || (opts.minutes >= 10 && !lateBelow10MinBySeconds))
-    ) {
-      throw new Error("老师迟到满 10 分钟应归类为「课中异常 - 老师缺席」");
-    }
-    if (
-      code === "completed_teacher_early" &&
-      ((opts.minutes !== undefined && opts.minutes > 5) ||
-        (l.classInTeacherEarlySeconds !== undefined &&
-          l.classInTeacherEarlySeconds >= 300))
-    ) {
-      throw new Error("老师早退满 5 分钟应归类为「课中异常 - 老师早退」");
-    }
-    if (
-      code === "in_teacher_early" &&
-      opts.minutes !== undefined &&
-      opts.minutes < 5
-    ) {
-      throw new Error("老师早退不足 5 分钟应归类为「完课 - 老师早退」");
+    const timingErr = validateTeacherTimingMinutes(code, opts.minutes, l);
+    if (timingErr) {
+      throw new Error(timingErr);
     }
 
     // Re-derive tier if explicit cancellation timestamp is provided for teacher/student pre-cancel
@@ -1900,10 +1920,16 @@ export function transition(
         } else if (
           opts.waiverMode === "entitlement" ||
           opts.waiverMode === "leader_override" ||
-          opts.waived === true
+          opts.waived === true ||
+          opts.deduct === false
         ) {
+          if (opts.waiverMode === "none") {
+            throw new Error(
+              "学员 3 小时内取消默认扣课，不扣课必须使用新购免扣权益或教务组长特批",
+            );
+          }
           const w = resolveStudentWaiver(l, {
-            waived: opts.waived,
+            waived: true,
             waiverMode: opts.waiverMode,
           });
           waived = w.waived;
@@ -1927,11 +1953,7 @@ export function transition(
 
       delete l.incident;
       const shouldDeduct =
-        code === "pre_student_cancel_lt_3h"
-          ? opts.deduct !== undefined
-            ? !waived && opts.deduct
-            : !waived
-          : false;
+        code === "pre_student_cancel_lt_3h" ? !waived : false;
       const chargeUnits = shouldDeduct
         ? (opts.units ?? l.plannedUnits ?? scheduleUnits(l.duration) ?? 1)
         : undefined;
@@ -1975,7 +1997,9 @@ export function transition(
     let waiverType: "entitlement" | "leader_override" | undefined;
     let waivedBy: string | undefined;
     let waiverSummary = "";
-    let shouldDeduct = opts.deduct ?? meta.defaultDeduct;
+    let shouldDeduct = supportsStudentWaiverCode(code)
+      ? true
+      : (opts.deduct ?? meta.defaultDeduct);
 
     if (
       code === "completed" ||
@@ -2095,18 +2119,22 @@ export function transition(
       if (
         opts.waiverMode === "entitlement" ||
         opts.waiverMode === "leader_override" ||
-        opts.waived === true
+        opts.waived === true ||
+        opts.deduct === false
       ) {
+        if (opts.waiverMode === "none") {
+          throw new Error(
+            "学员缺席默认扣课，不扣课必须使用新购免扣权益或教务组长特批",
+          );
+        }
         const w = resolveStudentWaiver(l, {
-          waived: opts.waived,
+          waived: true,
           waiverMode: opts.waiverMode,
         });
         waived = w.waived;
         waiverType = w.waiverType;
         waivedBy = w.waivedBy;
         waiverSummary = w.waiverSummary;
-        shouldDeduct = false;
-      } else if (opts.deduct === false && opts.waiverMode !== "none") {
         shouldDeduct = false;
       }
       if (opts.source === "manual") {
@@ -4065,6 +4093,7 @@ export function transition(
           "/schedule",
           undefined,
           {
+            topic: "schedule",
             titleEn,
             bodyEn,
           },
@@ -4548,10 +4577,16 @@ export function transition(
             inferredCode === "in_both_absent") &&
           (command.waiverMode === "entitlement" ||
             command.waiverMode === "leader_override" ||
-            command.waived === true)
+            command.waived === true ||
+            command.decision === "不扣")
         ) {
+          if (command.waiverMode === "none") {
+            throw new Error(
+              "学员缺席默认扣课，不扣课必须使用新购免扣权益或教务组长特批",
+            );
+          }
           const w = resolveStudentWaiver(l, {
-            waived: command.waived,
+            waived: true,
             waiverMode: command.waiverMode,
           });
           waived = w.waived;
@@ -4698,6 +4733,41 @@ export function transition(
         attendance: l.attendance,
         units: l.deducted ? l.confirmedUnits : 0,
       };
+      const legacyTargetCode =
+        command.attendance !== undefined && command.attendance !== "正常"
+          ? mapLegacyConclusionToOutcomeCode(command.attendance, l)
+          : command.attendance === undefined
+            ? l.outcome?.code
+            : undefined;
+      let legacyWaiver:
+        | {
+            waived: boolean;
+            waiverType?: "entitlement" | "leader_override";
+            waivedBy?: string;
+            waiverSummary: string;
+          }
+        | undefined;
+      if (
+        !command.deduct &&
+        legacyTargetCode &&
+        supportsStudentWaiverCode(legacyTargetCode) &&
+        !(
+          command.attendance === undefined &&
+          l.outcome?.waived &&
+          command.waiverMode === undefined &&
+          command.waived === undefined
+        )
+      ) {
+        if (command.waiverMode === "none") {
+          throw new Error(
+            "该课程结果默认扣课，不扣课必须使用新购免扣权益或教务组长特批",
+          );
+        }
+        legacyWaiver = resolveStudentWaiver(l, {
+          waived: true,
+          waiverMode: command.waiverMode,
+        });
+      }
       deduct(l, command.deduct, command.units);
       if (
         command.attendance !== undefined &&
@@ -4742,6 +4812,13 @@ export function transition(
             l.outcome = {
               code: mapped,
               source: "manual",
+              ...(legacyWaiver?.waived ? { waived: true } : {}),
+              ...(legacyWaiver?.waiverType
+                ? { waiverType: legacyWaiver.waiverType }
+                : {}),
+              ...(legacyWaiver?.waived && legacyWaiver.waivedBy
+                ? { waivedBy: legacyWaiver.waivedBy }
+                : {}),
               ...(prevCompId ? { compensatedCreditId: prevCompId } : {}),
               ...(prevCompUnits ? { compensatedUnits: prevCompUnits } : {}),
               note: command.reason,
@@ -4751,6 +4828,17 @@ export function transition(
             syncTeacherAbsenceCompensation(l, mapped === "in_teacher_absent");
           }
         }
+      } else if (legacyWaiver?.waived && l.outcome) {
+        l.outcome = {
+          ...l.outcome,
+          waived: true,
+          ...(legacyWaiver.waiverType
+            ? { waiverType: legacyWaiver.waiverType }
+            : {}),
+          ...(legacyWaiver.waivedBy ? { waivedBy: legacyWaiver.waivedBy } : {}),
+          updatedAt: recordedAt,
+          updatedBy: command.operator || "教务",
+        };
       }
       if (command.result !== undefined) l.status = command.result;
       const changes = [
@@ -6576,12 +6664,12 @@ export function transition(
         finalKind = keptLessonIds.length === 0 ? "full" : "partial";
       }
 
-      const lockStartDate =
-        finalKind === "full"
-          ? prevStart.slice(0, 10)
-          : check.normalizedCancelAt.slice(0, 10);
-      const lockEndDate = prevEnd.slice(0, 10);
-      const coveredPeriods = halfMonthPeriodsInRange(lockStartDate, lockEndDate);
+      const coveredPeriods = halfMonthPeriodsForLeaveCancellation(
+        leave,
+        data.lessons,
+        check.normalizedCancelAt,
+        finalKind,
+      );
       const lockedPayroll = (data.halfMonthPayroll ?? []).some(
         (item) =>
           item.teacherId === t.id &&
@@ -7201,7 +7289,7 @@ export function transition(
       if (next.owner !== before?.owner && next.ownerAccountId === before?.ownerAccountId) delete next.ownerAccountId;
       if (next.ownerAccountId) {
         const owner = data.accounts.find(a => a.id === next.ownerAccountId);
-        if (!owner || (!owner.enabled && before?.ownerAccountId !== owner.id) || owner.roleId !== "ops") throw new Error("请选择启用的负责教务账号");
+        if (!owner || (!owner.enabled && before?.ownerAccountId !== owner.id) || !isOpsRole(owner.roleId)) throw new Error("请选择启用的负责教务账号");
         next.owner = owner.name;
       }
       if (command.type !== "student.import" && next.teacherId && next.teacherId !== before?.teacherId) {

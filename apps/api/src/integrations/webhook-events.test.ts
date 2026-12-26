@@ -722,4 +722,85 @@ describe("ClassIn Rating webhook 1-5 星课后评价与覆盖更新", () => {
       content: "老师沟通后已解决",
     });
   });
+
+  it("QA-10: 老师 19:00 进、19:08 离（未等满 10 分钟早退），学员 19:12 进或未进均不误判学员缺席也不扣学员课时", async () => {
+    // 场景 A：学员 19:12 进
+    {
+      const { tx } = makeLessonAndTx();
+      const lesson = currentState.lessons[0]!;
+      const start = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) / 1000;
+      const end = start + 25 * 60;
+      await applyClassInEvent(tx, {
+        Cmd: "Attendance",
+        CourseID: "100",
+        ClassID: "200",
+        ClassEndTime: end,
+        ActionTime: end + 30,
+        Data: [
+          { Uid: "t-uid", Identity: 3, FirstInTime: start, LastOutTime: start + 8 * 60, AttendanceTime: 8 * 60 },
+          { Uid: "s-uid", Identity: 1, FirstInTime: start + 12 * 60, LastOutTime: end, AttendanceTime: 13 * 60 },
+        ],
+      });
+      const updated = currentState.lessons[0]!;
+      expect(updated.outcome?.code).toBe("in_teacher_early");
+      expect(updated.deducted).toBe(false);
+    }
+
+    // 场景 B：学员全程未进（仅老师一人名单）
+    {
+      const { tx } = makeLessonAndTx();
+      const lesson = currentState.lessons[0]!;
+      const start = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) / 1000;
+      const end = start + 25 * 60;
+      await applyClassInEvent(tx, {
+        Cmd: "Attendance",
+        CourseID: "100",
+        ClassID: "200",
+        ClassEndTime: end,
+        ActionTime: end + 30,
+        Data: [
+          { Uid: "t-uid", Identity: 3, FirstInTime: start, LastOutTime: start + 8 * 60, AttendanceTime: 8 * 60 },
+        ],
+      });
+      const updated = currentState.lessons[0]!;
+      expect(updated.outcome?.code).toBe("in_teacher_early");
+      expect(updated.deducted).toBe(false);
+    }
+  });
+
+  it("QA-11: 老师晚于 ClassEndTime 入室触发 67371107 后，Attendance 缺席摘要仍完成缺席通知、结课与自动补偿", async () => {
+    const { tx } = makeLessonAndTx();
+    const lesson = currentState.lessons[0]!;
+    const start = Date.parse(`${lesson.date}T${lesson.time}:00+08:00`) / 1000;
+    const end = start + 25 * 60;
+
+    // 老师在计划下课后 60 秒才进教室
+    await applyClassInEvent(tx, {
+      Cmd: "67371107",
+      CourseID: "100",
+      ClassID: "200",
+      ActionTime: end + 60,
+      UID: "t-uid",
+      Identity: 3,
+    });
+    expect(currentState.lessons[0]!.attendanceUpdates?.老师).toBeTruthy();
+
+    // 随后 Attendance 终态摘要到达（老师晚于开课 10 分钟后才进，判老师缺席）
+    await applyClassInEvent(tx, {
+      Cmd: "Attendance",
+      CourseID: "100",
+      ClassID: "200",
+      ClassEndTime: end,
+      ActionTime: end + 120,
+      Data: [
+        { Uid: "t-uid", Identity: 3, FirstInTime: end + 60, LastOutTime: end + 100, AttendanceTime: 40 },
+        { Uid: "s-uid", Identity: 1, FirstInTime: start, LastOutTime: start + 15 * 60, AttendanceTime: 15 * 60 },
+      ],
+    });
+    const updated = currentState.lessons[0]!;
+    expect(updated.status).toBe("已完成");
+    expect(updated.outcome?.code).toBe("in_teacher_absent");
+    expect(updated.outcome?.compensatedCreditId).toBeTruthy();
+    expect(updated.absenceNotifications?.老师).toBeTruthy();
+  });
 });

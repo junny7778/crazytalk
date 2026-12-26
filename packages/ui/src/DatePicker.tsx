@@ -24,6 +24,24 @@ export type DatePickerProps = Omit<
 const pad = (n: number) => String(n).padStart(2, "0");
 const dayValue = (date: Date) =>
   `${String(date.getFullYear()).padStart(4, "0")}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+const BEIJING_OFFSET_MS = 8 * 3_600_000;
+function beijingNowParts(nowMs = Date.now()) {
+  const shifted = new Date(nowMs + BEIJING_OFFSET_MS);
+  const year = shifted.getUTCFullYear();
+  const month = shifted.getUTCMonth() + 1;
+  const day = shifted.getUTCDate();
+  const hour = shifted.getUTCHours();
+  const minute = shifted.getUTCMinutes();
+  return {
+    year,
+    month,
+    day,
+    hour,
+    minute,
+    dateStr: `${String(year).padStart(4, "0")}-${pad(month)}-${pad(day)}`,
+    cursorDate: new Date(year, month - 1, day, 12, 0, 0),
+  };
+}
 function valid(value: string, mode: Mode) {
   const pattern =
     mode === "month"
@@ -70,7 +88,7 @@ export function DatePicker({
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(value);
   const [english, setEnglish] = useState(language === "en");
-  const [cursor, setCursor] = useState(new Date());
+  const [cursor, setCursor] = useState(() => beijingNowParts().cursorDate);
   const [view, setView] = useState<"days" | "months" | "years">("days");
   const [pending, setPending] = useState("");
   const [focusGrid, setFocusGrid] = useState(false);
@@ -88,13 +106,14 @@ export function DatePicker({
       setFocusGrid(false);
     }
   }, [open, cursor, view, focusGrid]);
-  const today = dayValue(new Date());
+  const bjNow = beijingNowParts();
+  const today = bjNow.dateStr;
   const current =
     mode === "month"
       ? today.slice(0, 7)
       : mode === "date"
         ? today
-        : `${today}T${pad(new Date().getHours())}:${pad(Math.floor(new Date().getMinutes() / 30) * 30)}`;
+        : `${today}T${pad(bjNow.hour)}:${pad(Math.floor(bjNow.minute / 30) * 30)}`;
   const allowed = (next: string) =>
     valid(next, mode) && (!min || next >= min) && (!max || next <= max);
   function changeOpen(next: boolean) {

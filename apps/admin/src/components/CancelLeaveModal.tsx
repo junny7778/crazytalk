@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   formatBeijingHalfHour,
   getLeaveCancelBounds,
-  halfMonthPeriodsInRange,
+  halfMonthPeriodsForLeaveCancellation,
   operationsNow,
   validateLeaveCancelAt,
   type Leave,
@@ -55,19 +55,19 @@ export function CancelLeaveModal({
 
   const payrollLocked = useMemo(() => {
     if (!leave || !validation?.ok) return false;
-    const lockStart =
-      validation.kind === "full"
-        ? leave.start.slice(0, 10)
-        : validation.normalizedCancelAt.slice(0, 10);
-    const lockEnd = leave.end.slice(0, 10);
-    const periods = halfMonthPeriodsInRange(lockStart, lockEnd);
+    const periods = halfMonthPeriodsForLeaveCancellation(
+      leave,
+      data.lessons,
+      validation.normalizedCancelAt,
+      validation.kind,
+    );
     return (data.halfMonthPayroll ?? []).some(
       (item) =>
         item.teacherId === leave.teacherId &&
         periods.includes(item.period) &&
         item.status !== "待确认",
     );
-  }, [data.halfMonthPayroll, leave, validation]);
+  }, [data.halfMonthPayroll, data.lessons, leave, validation]);
 
   const isLessonsMode = (leave?.mode ?? "time_range") === "lessons";
   const minDate = bounds?.canCancel

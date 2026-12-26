@@ -472,6 +472,8 @@ const zh: Record<keyof typeof en, string> = {
   payEntryRenewalBonus: "复购奖",
   payEntryFullAttendance: "全勤奖",
   payEntryLateDeduction: "迟到或早退扣款",
+  payEntryLateArrivalDeduction: "老师迟到扣款",
+  payEntryEarlyLeaveDeduction: "老师早退扣款",
   payEntryAbsentDeduction: "缺席扣款",
   payEntryCancelDeduction: "取消课扣款",
   payEntryTeacherNetworkDeduction: "老师网络设备问题扣款",

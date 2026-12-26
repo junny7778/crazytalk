@@ -234,6 +234,11 @@ export function TeacherPortalProvider({
   const t = (key: TextKey) => (language === "zh" ? zh[key] : en[key]);
 
   const setLanguage = (lang: Language) => {
+    try {
+      window.sessionStorage.setItem("ct-h5-login-lang", lang);
+    } catch {
+      /* ignore storage errors */
+    }
     void act({ type: "language.set", language: lang });
   };
 

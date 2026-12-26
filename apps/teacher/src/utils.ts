@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { operationsNow, type Lesson } from "@crazytalk/shared";
+import {
+  operationsNow,
+  translateFeedbackVerdictToEn,
+  type Lesson,
+} from "@crazytalk/shared";
 const draftSchema = z.object({
   material: z.string().default(""),
   unit: z.string(),
@@ -71,15 +75,6 @@ const FEEDBACK_RATING_EN: Record<string, string> = {
   差评: "Negative",
 };
 
-const FEEDBACK_VERDICT_EN: Record<string, string> = {
-  老师有责: "Teacher responsible",
-  老师无责: "No teacher fault",
-  双方有责: "Shared responsibility",
-  核实确认: "Verified",
-  无需处理: "No action needed",
-  待核实: "Pending review",
-};
-
 const FEEDBACK_MEASURE_EN: Record<string, string> = {
   提醒: "Reminder",
   培训: "Training",
@@ -104,7 +99,7 @@ export function localizeFeedbackVerdict(
 ): string {
   if (!verdict) return "";
   if (language === "zh") return verdict;
-  return FEEDBACK_VERDICT_EN[verdict] ?? verdict;
+  return translateFeedbackVerdictToEn(verdict);
 }
 
 export function localizeFeedbackMeasures(

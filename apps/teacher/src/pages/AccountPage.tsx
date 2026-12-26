@@ -136,7 +136,14 @@ export function AccountPage() {
       <H5SheetModal
         open={pwdOpen}
         title={t("changePasswordAction")}
-        onClose={() => !busy && setPwdOpen(false)}
+        onClose={() => {
+          if (busy) return;
+          setPwdOpen(false);
+          setCurrentPwd("");
+          setNextPwd("");
+          setConfirmPwd("");
+          setPwdError("");
+        }}
       >
         <form onSubmit={savePassword}>
           {businessMode() ? (

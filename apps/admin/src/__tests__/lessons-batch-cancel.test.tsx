@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { transferableAbortController } from "node:util";
-import { act as testAct, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act as testAct, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,29 +124,37 @@ describe("上课记录：每页 50 条分页 + 星期/时间筛选 + 批量取�
     await testAct(async () => {
       fireEvent.click(sizeSelect);
     });
+    const opt25 = await screen.findByRole("option", { name: "25 条/页" });
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("option", { name: "25 条/页" }));
+      fireEvent.click(opt25);
     });
     expect(within(pagination).getByText(/每页 25 条/)).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(sizeSelect));
     await testAct(async () => {
       fireEvent.click(sizeSelect);
     });
+    const opt50 = await screen.findByRole("option", { name: "50 条/页" });
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("option", { name: "50 条/页" }));
+      fireEvent.click(opt50);
     });
+    await waitFor(() => expect(document.activeElement).toBe(sizeSelect));
 
     // 筛选：星期 = 周五，时间段 = 19:00（命中 2 节未开始 + 1 节已完成）
+    const weekdaySelect = screen.getByRole("combobox", { name: "上课星期" });
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("combobox", { name: "上课星期" }));
+      fireEvent.click(weekdaySelect);
     });
+    const fridayOption = await screen.findByRole("option", { name: "周五" });
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("option", { name: "周五" }));
+      fireEvent.click(fridayOption);
     });
+    await waitFor(() => expect(document.activeElement).toBe(weekdaySelect));
     await testAct(async () => {
       fireEvent.click(screen.getByRole("combobox", { name: "上课时间段" }));
     });
+    const slotOption = await screen.findByRole("option", { name: "19:00" });
     await testAct(async () => {
-      fireEvent.click(screen.getByRole("option", { name: "19:00" }));
+      fireEvent.click(slotOption);
     });
 
     expect(screen.getByText("共 3 节课")).toBeTruthy();

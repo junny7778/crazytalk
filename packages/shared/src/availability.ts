@@ -202,8 +202,22 @@ export function halfMonthPeriodsInRange(
   endDate: string,
 ): string[] {
   const s = startDate.slice(0, 10);
-  const e = endDate.slice(0, 10);
-  if (!isScheduleDate(s) || !isScheduleDate(e) || e < s) return [];
+  let e = endDate.slice(0, 10);
+  if (!isScheduleDate(s) || !isScheduleDate(e)) return [];
+  // When endDate carries an explicit midnight timestamp (e.g. "2026-10-16T00:00"),
+  // treat [start, end) as half-open so 0 minutes on that boundary date does not spill into the next period.
+  if (endDate.length > 10) {
+    const startMs = parseLeaveBoundMs(startDate, false);
+    const endMs = parseLeaveBoundMs(endDate, true);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+      if (endMs <= startMs) return [];
+      const trimmedEnd = endDate.trim().replace(" ", "T");
+      if (/^\d{4}-\d{2}-\d{2}T00:00(?::00)?$/.test(trimmedEnd)) {
+        e = new Date(endMs - 1 + 8 * 3_600_000).toISOString().slice(0, 10);
+      }
+    }
+  }
+  if (e < s) return [];
   const periods: string[] = [];
   let year = Number(s.slice(0, 4));
   let month = Number(s.slice(5, 7));
@@ -229,6 +243,63 @@ export function halfMonthPeriodsInRange(
     }
   }
   return periods;
+}
+
+export function leaveOverlapsHalfMonthPeriod(
+  leave: Pick<Leave, "mode" | "start" | "end" | "lessonIds">,
+  firstDate: string,
+  lastDate: string,
+  lessons?: Pick<Lesson, "id" | "date">[],
+): boolean {
+  if ((leave.mode ?? "time_range") === "lessons" && leave.lessonIds?.length) {
+    const idSet = new Set(leave.lessonIds);
+    const matched = (lessons ?? []).filter((l) => idSet.has(l.id));
+    if (matched.length > 0) {
+      return matched.some((l) => l.date >= firstDate && l.date <= lastDate);
+    }
+    return false;
+  }
+  const periodStartMs = Date.parse(`${firstDate}T00:00:00+08:00`);
+  const periodEndMs = Date.parse(`${lastDate}T23:59:59.999+08:00`) + 1;
+  const leaveStartMs = parseLeaveBoundMs(leave.start, false);
+  const trimmedEnd = leave.end.trim().replace(" ", "T");
+  const leaveEndMs =
+    trimmedEnd.length === 10
+      ? Date.parse(`${trimmedEnd}T23:59:59.999+08:00`) + 1
+      : parseLeaveBoundMs(trimmedEnd, true);
+  if (
+    !Number.isFinite(periodStartMs) ||
+    !Number.isFinite(periodEndMs) ||
+    !Number.isFinite(leaveStartMs) ||
+    !Number.isFinite(leaveEndMs)
+  ) {
+    return false;
+  }
+  return leaveStartMs < periodEndMs && leaveEndMs > periodStartMs;
+}
+
+export function halfMonthPeriodsForLeaveCancellation(
+  leave: Pick<Leave, "mode" | "start" | "end" | "lessonIds">,
+  lessons: Pick<Lesson, "id" | "date" | "time">[],
+  cancelAt: string,
+  kind: "full" | "partial",
+): string[] {
+  if ((leave.mode ?? "time_range") === "lessons" && leave.lessonIds?.length) {
+    const cancelMs = parseLeaveBoundMs(cancelAt, false);
+    const idSet = new Set(leave.lessonIds);
+    const periods = new Set<string>();
+    for (const l of lessons) {
+      if (!idSet.has(l.id)) continue;
+      const startMs = Date.parse(`${l.date}T${l.time}:00+08:00`);
+      if (kind === "full" || (Number.isFinite(startMs) && startMs >= cancelMs)) {
+        const day = Number(l.date.slice(8, 10));
+        periods.add(`${l.date.slice(0, 7)}-${day <= 15 ? 1 : 2}`);
+      }
+    }
+    return [...periods].sort();
+  }
+  const lockStart = kind === "full" ? leave.start : cancelAt;
+  return halfMonthPeriodsInRange(lockStart, leave.end);
 }
 
 export function isBlockingTimeRangeLeave(
@@ -311,7 +382,8 @@ export function isRegularTime(
   let covered = start;
   for (const slot of slots) {
     if (minuteOf(slot.start) > covered) break;
-    if (minuteOf(slot.end) > covered) covered = minuteOf(slot.end);
+    const slotEnd = endMinuteOf(slot.end);
+    if (slotEnd > covered) covered = slotEnd;
     if (covered >= start + duration) return true;
   }
   return false;

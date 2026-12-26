@@ -11,6 +11,7 @@ import {
   formatDate,
   isEffectiveLeave,
   isTeacherAbsent,
+  parseLeaveBoundMs,
   personAttendance,
   schedulingNow,
   type Leave,
@@ -115,15 +116,35 @@ export function AttendancePage() {
     );
   const pendingLeaves = teacherLeaves.filter((lv) => lv.status === "待审批");
   const pendingLeaveIds = new Set(pendingLeaves.map((lv) => lv.id));
+  const leaveOverlapsMonth = (lv: Leave, ym: string) => {
+    const [y, m] = ym.split("-").map(Number);
+    const nextY = m === 12 ? y + 1 : y;
+    const nextM = m === 12 ? 1 : m + 1;
+    const monthStartMs = Date.parse(`${ym}-01T00:00:00+08:00`);
+    const monthEndMs = Date.parse(
+      `${String(nextY).padStart(4, "0")}-${String(nextM).padStart(2, "0")}-01T00:00:00+08:00`,
+    );
+    const startMs = parseLeaveBoundMs(lv.start, false);
+    const trimmedEnd = lv.end.trim().replace(" ", "T");
+    const endMs =
+      trimmedEnd.length === 10
+        ? Date.parse(`${trimmedEnd}T23:59:59.999+08:00`) + 1
+        : parseLeaveBoundMs(trimmedEnd, true);
+    if (
+      !Number.isFinite(monthStartMs) ||
+      !Number.isFinite(monthEndMs) ||
+      !Number.isFinite(startMs) ||
+      !Number.isFinite(endMs)
+    ) {
+      return lv.start.slice(0, 7) <= ym && lv.end.slice(0, 7) >= ym;
+    }
+    return startMs < monthEndMs && endMs > monthStartMs;
+  };
   const monthLeaves = teacherLeaves.filter(
-    (lv) =>
-      !pendingLeaveIds.has(lv.id) &&
-      (lv.start.startsWith(month) || lv.end.startsWith(month)),
+    (lv) => !pendingLeaveIds.has(lv.id) && leaveOverlapsMonth(lv, month),
   );
   const effectiveMonthLeaveCount = teacherLeaves.filter(
-    (lv) =>
-      isEffectiveLeave(lv) &&
-      (lv.start.startsWith(month) || lv.end.startsWith(month)),
+    (lv) => isEffectiveLeave(lv) && leaveOverlapsMonth(lv, month),
   ).length;
   const nowMs = schedulingNow();
   const upcomingLessons = lessons.filter(

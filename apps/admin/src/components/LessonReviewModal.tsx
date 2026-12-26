@@ -22,6 +22,7 @@ import {
   resolveLessonOutcome,
   scheduleUnits,
   validCancelCategoriesForCode,
+  validateTeacherTimingMinutes,
   type DemoState,
   type Lesson,
   type LessonCancelCategory,
@@ -74,6 +75,12 @@ export function shouldShowLessonReviewAction(lesson: Lesson, now: number): boole
   return needsLessonOutcomeReview(lesson, now) || isOverdueLesson(lesson, now);
 }
 
+function safeBeijingDatetimeIso(value: string): string | undefined {
+  if (!value) return undefined;
+  const ms = Date.parse(`${value}+08:00`);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
+}
+
 export function LessonReviewDrawer({
   lesson,
   now,
@@ -83,8 +90,9 @@ export function LessonReviewDrawer({
   now?: number;
   onClose: () => void;
 }) {
-  const { data, can } = useDemo();
+  const { data, can, preview } = useDemo();
   const run = useBusinessAction();
+  const [saving, setSaving] = useState(false);
   const [liveNow, setLiveNow] = useState(operationsNow);
   useEffect(() => {
     if (now !== undefined || isDemoClockEnabled()) return;
@@ -188,9 +196,7 @@ export function LessonReviewDrawer({
     deciding &&
       isLessonCreditConfirmation(deciding, effectiveNow, data.reports),
   );
-  const actualCancel = cancelledAt
-    ? new Date(cancelledAt + "+08:00").toISOString()
-    : undefined;
+  const actualCancel = safeBeijingDatetimeIso(cancelledAt);
 
   const effectiveCode: LessonOutcomeCode | "" = selectedCode;
   const availableCategories = effectiveCode
@@ -206,25 +212,12 @@ export function LessonReviewDrawer({
   const meta = effectiveCode ? LESSON_OUTCOME_META[effectiveCode] : undefined;
   const timed = !creditOnly && Boolean(meta?.requiresMinutes);
   const minuteError =
-    timed && delay.trim() !== ""
-      ? !Number.isInteger(Number(delay)) || Number(delay) < 0
-        ? "请填写非负整数分钟"
-        : effectiveCode === "completed_teacher_late" &&
-            (Number(delay) > 10 ||
-              (Number(delay) >= 10 &&
-                !(
-                  activeLesson?.classInTeacherLateSeconds !== undefined &&
-                  activeLesson.classInTeacherLateSeconds < 600
-                )))
-          ? "老师迟到满 10 分钟应归类为「课中异常 - 老师缺席」"
-          : effectiveCode === "completed_teacher_early" &&
-              (Number(delay) > 5 ||
-                (activeLesson?.classInTeacherEarlySeconds !== undefined &&
-                  activeLesson.classInTeacherEarlySeconds >= 300))
-            ? "老师早退满 5 分钟应归类为「课中异常 - 老师早退」"
-            : effectiveCode === "in_teacher_early" && Number(delay) < 5
-              ? "老师早退不足 5 分钟应归类为「完课 - 老师早退」"
-              : ""
+    timed && delay.trim() !== "" && effectiveCode
+      ? validateTeacherTimingMinutes(
+          effectiveCode,
+          Number(delay),
+          activeLesson ?? undefined,
+        )
       : "";
   const needsCancelTime =
     !creditOnly &&
@@ -278,7 +271,19 @@ export function LessonReviewDrawer({
       !isPreCancel &&
       !meta?.supportsWaiver,
   );
-  const balance = deciding ? student(deciding.studentId)?.balance : undefined;
+  const balance = deciding
+    ? (data.orders?.find((o) => o.id === deciding.orderId)?.balance ??
+        student(deciding.studentId)?.balance)
+    : undefined;
+  const projectedBalance =
+    balance !== undefined
+      ? Math.round(
+          (balance -
+            (finalDecision === "不扣" ? 0 : Number(units)) +
+            (meta?.autoCompensate ? plannedUnits : 0)) *
+            1e8,
+        ) / 1e8
+      : undefined;
 
   return (
     <>
@@ -288,10 +293,12 @@ export function LessonReviewDrawer({
         title={creditOnly ? "确认学员课时" : "核实上课记录"}
         footer={
           <>
-            <Button onClick={onClose}>取消</Button>
+            <Button disabled={saving} onClick={onClose}>取消</Button>
             <Button
               variant="primary"
               disabled={
+                saving ||
+                preview ||
                 !effectiveCode ||
                 (needsCancelTime && !actualCancel) ||
                 ((!creditOnly ||
@@ -303,41 +310,47 @@ export function LessonReviewDrawer({
                     !Number.isFinite(Number(units)) ||
                     Number(units) <= 0))
               }
-              onClick={async () =>
-                deciding &&
-                effectiveCode &&
-                (await run(
-                  {
-                    type: "lesson.resolve",
-                    ids: [deciding.id],
-                    decision: finalDecision,
-                    outcomeCode: effectiveCode,
-                    ...(effectiveCategory ? { outcomeCategory: effectiveCategory } : {}),
-                    conclusion: creditOnly
-                      ? undefined
-                      : LESSON_OUTCOME_META[effectiveCode].subLabel,
-                    cancelledAt: needsCancelTime ? actualCancel : undefined,
-                    minutes: timed ? Number(delay) : undefined,
-                    waived: effectiveWaiverMode !== "none",
-                    waiverMode: effectiveWaiverMode,
-                    reason:
-                      reason.trim() ||
-                      (effectiveWaiverMode === "entitlement"
-                        ? "使用新购免扣权益确认学员缺席"
-                        : effectiveWaiverMode === "leader_override"
-                          ? "教务组长特批免扣课时"
-                          : creditOnly
-                            ? "按 ClassIn 最终考勤确认学员课时"
-                            : ""),
-                    ...(finalDecision !== "不扣"
-                      ? { units: Number(units) }
-                      : {}),
-                  },
-                  onClose,
-                ))
-              }
+              onClick={async () => {
+                if (!deciding || !effectiveCode || saving) return;
+                setSaving(true);
+                try {
+                  await run(
+                    {
+                      type: "lesson.resolve",
+                      ids: [deciding.id],
+                      decision: finalDecision,
+                      outcomeCode: effectiveCode,
+                      ...(effectiveCategory
+                        ? { outcomeCategory: effectiveCategory }
+                        : {}),
+                      conclusion: creditOnly
+                        ? undefined
+                        : LESSON_OUTCOME_META[effectiveCode].subLabel,
+                      cancelledAt: needsCancelTime ? actualCancel : undefined,
+                      minutes: timed ? Number(delay) : undefined,
+                      waived: effectiveWaiverMode !== "none",
+                      waiverMode: effectiveWaiverMode,
+                      reason:
+                        reason.trim() ||
+                        (effectiveWaiverMode === "entitlement"
+                          ? "使用新购免扣权益确认学员缺席"
+                          : effectiveWaiverMode === "leader_override"
+                            ? "教务组长特批免扣课时"
+                            : creditOnly
+                              ? "按 ClassIn 最终考勤确认学员课时"
+                              : ""),
+                      ...(finalDecision !== "不扣"
+                        ? { units: Number(units) }
+                        : {}),
+                    },
+                    onClose,
+                  );
+                } finally {
+                  setSaving(false);
+                }
+              }}
             >
-              {creditOnly ? "确认课时" : "确认核实"}
+              {saving ? "提交中…" : creditOnly ? "确认课时" : "确认核实"}
             </Button>
           </>
         }
@@ -526,8 +539,10 @@ export function LessonReviewDrawer({
                     const nextVal = e.target.value;
                     setCancelledAt(nextVal);
                     if (nextVal && deciding && selectedCode) {
-                      const nextIso = new Date(nextVal + "+08:00").toISOString();
-                      const lead = computeLeadMinutes(deciding, nextIso);
+                      const nextIso = safeBeijingDatetimeIso(nextVal);
+                      const lead = nextIso
+                        ? computeLeadMinutes(deciding, nextIso)
+                        : null;
                       if (lead !== null) {
                         if (isTeacherCancelOutcomeCode(selectedCode)) {
                           const derived = deriveTeacherCancelOutcomeCode(lead);
@@ -644,13 +659,9 @@ export function LessonReviewDrawer({
               <p>
                 {finalDecision === "不扣" ? "本节不扣课" : "本节扣课"} · 当前余额{" "}
                 {balance ?? "—"} 课时
-                {balance !== undefined &&
+                {projectedBalance !== undefined &&
                   (finalDecision === "不扣" || Number(units) > 0) &&
-                  `，处理后 ${
-                    balance -
-                    (finalDecision === "不扣" ? 0 : Number(units)) +
-                    (meta?.autoCompensate ? plannedUnits : 0)
-                  } 课时${meta?.autoCompensate ? `（含自动补偿 +${plannedUnits} 课时）` : ""}`}
+                  `，处理后 ${projectedBalance} 课时${meta?.autoCompensate ? `（含自动补偿 +${plannedUnits} 课时）` : ""}`}
               </p>
             )}
             <Field
@@ -675,27 +686,38 @@ export function LessonReviewDrawer({
       </Drawer>
 
       <Modal
-        open={isAccountLink && !!activeLesson}
+        open={isAccountLink && !!activeLesson && can("classin_account.link")}
         onClose={onClose}
         title="关联学员账号"
         footer={
           <>
-            <Button onClick={onClose}>取消</Button>
+            <Button disabled={saving} onClick={onClose}>取消</Button>
             <Button
               variant="primary"
-              onClick={async () =>
-                activeLesson &&
-                (await run(
-                  {
-                    type: "lesson.link",
-                    id: activeLesson.id,
-                    studentId: linkStudent,
-                  },
-                  onClose,
-                ))
+              disabled={
+                saving ||
+                preview ||
+                !linkStudent ||
+                !can("classin_account.link")
               }
+              onClick={async () => {
+                if (!activeLesson || !linkStudent || saving) return;
+                setSaving(true);
+                try {
+                  await run(
+                    {
+                      type: "lesson.link",
+                      id: activeLesson.id,
+                      studentId: linkStudent,
+                    },
+                    onClose,
+                  );
+                } finally {
+                  setSaving(false);
+                }
+              }}
             >
-              确认关联
+              {saving ? "关联中…" : "确认关联"}
             </Button>
           </>
         }

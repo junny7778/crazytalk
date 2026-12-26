@@ -1881,6 +1881,41 @@
 .schedule-lessons-scroll td:last-child .btn {
   padding-inline: 6px;
 }
+.teacher-schedule-lessons-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.teacher-schedule-lessons-table table {
+  width: 100%;
+  min-width: 0;
+}
+.teacher-schedule-lessons-table th,
+.teacher-schedule-lessons-table td {
+  padding: 8px 6px;
+  font-size: 12px;
+  height: auto;
+}
+.teacher-schedule-lessons-table th {
+  white-space: nowrap;
+}
+.teacher-schedule-lessons-table td:nth-child(1),
+.teacher-schedule-lessons-table td:nth-child(3),
+.teacher-schedule-lessons-table td:nth-child(7) {
+  white-space: normal;
+  word-break: break-word;
+  line-height: 1.35;
+}
+.teacher-schedule-lessons-table td:nth-child(2),
+.teacher-schedule-lessons-table td:nth-child(4),
+.teacher-schedule-lessons-table td:nth-child(5),
+.teacher-schedule-lessons-table td:nth-child(6),
+.teacher-schedule-lessons-table td:nth-child(8),
+.teacher-schedule-lessons-table td:last-child {
+  white-space: nowrap;
+}
+.teacher-schedule-lessons-table td:last-child .btn {
+  padding-inline: 6px;
+}
 .schedule-result {
   padding: 12px 16px;
   border: 1px solid var(--ct-gray-200);

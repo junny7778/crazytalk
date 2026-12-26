@@ -185,6 +185,12 @@ async function executeSingleJob(
           const progress = z.object({classinStep:z.string().optional(),verification:z.object({outcome:z.string()}).optional()}).parse(item.payload);
           if (progress.verification?.outcome === "not-applied") return true;
           if (item.operation === "create") {
+            if (
+              !progress.classinStep &&
+              ["failed", "superseded"].includes(item.status)
+            ) {
+              return true;
+            }
             if (!!progress.classinStep && !["lesson.create", "lesson.edit"].includes(progress.classinStep)) return true;
             if (
               progress.classinStep === "lesson.create" &&
@@ -247,7 +253,13 @@ async function executeSingleJob(
         ["course.create", "member.add", "teacher.add", "owner.add", "member.replace.add", "member.replace.remove", "lesson.cancel", "lesson.edit"].includes(currentStep)) {
       retryAt = new Date(Date.now() + (job.attempts === 0 ? 2000 : 5000));
     }
-    if (job.operation === "create" && currentStep === "lesson.create" && error instanceof ClassInApiError && !uncertain && !retryAt) {
+    if (
+      job.operation === "create" &&
+      !uncertain &&
+      !retryAt &&
+      (!currentStep ||
+        (currentStep === "lesson.create" && error instanceof ClassInApiError))
+    ) {
       definiteNotApplied = true;
     }
     failure = error instanceof Error ? error.message : "ClassIn 同步失败";
@@ -262,7 +274,15 @@ async function executeSingleJob(
     const target = before.lessons.find(item => item.id === job.lessonId);
     const newer = await tx.classInJob.count({ where: { lessonId: job.lessonId, createdAt: { gt: job.createdAt } } });
     const snapshot = job.lessonId ? lessonSchema.parse(job.payload) : undefined;
-    const sameIntent = target && snapshot && ["studentId","teacherId","date","time","duration","status"].every(key => Reflect.get(target,key) === Reflect.get(snapshot,key));
+    const sameIntent =
+      target &&
+      snapshot &&
+      ["studentId", "teacherId", "date", "time", "duration"].every(
+        (key) => Reflect.get(target, key) === Reflect.get(snapshot, key),
+      ) &&
+      (job.operation === "create"
+        ? target.status !== "已取消"
+        : target.status === snapshot.status);
     let nextLessons = before.lessons;
     if (target && !newer && sameIntent) {
       const lesson = structuredClone(target);

@@ -140,7 +140,10 @@ export async function resumeCommandOperation(
   const parsed = parseCommand(command.command);
   const result = await commandOperationResult(tx, command, state);
   if (result.status !== "failed") return;
-  assertCommandAccess(state, identity, parsed, { skipBookingTimeRules: true });
+  assertCommandAccess(state, identity, parsed, {
+    skipBookingTimeRules: true,
+    isSyncRetry: true,
+  });
   if (!result.retryable) throw new Error(result.message);
   const unfinished = await tx.classInJob.findMany({
     where: { operationId: command.id, status: "failed" },

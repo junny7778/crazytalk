@@ -6,6 +6,7 @@ import {
   countFeedbackWords,
   DEMO_TODAY,
   feedbackPeriodForDate,
+  formatBeijingDateTime,
   formatCutoffOption,
   isFutureFeedbackPeriod,
   STUDENT_FEEDBACK_MIN_WORDS,
@@ -39,6 +40,9 @@ export function StudentFeedbackPage() {
   }, [searchParams, currentPeriod]);
 
   const [period, setPeriod] = useState(defaultPeriod);
+  useEffect(() => {
+    setPeriod(defaultPeriod);
+  }, [id, defaultPeriod]);
   const existingRecord = studentFeedbacks.find(
     (item) => item.studentId === id && item.period === period,
   );
@@ -237,7 +241,7 @@ export function StudentFeedbackPage() {
               </span>
               <small className="th5-caption">
                 {t("studentFeedbackSubmittedAtLabel")} ·{" "}
-                {existingRecord.updatedAt.slice(0, 10)}
+                {formatBeijingDateTime(existingRecord.updatedAt).slice(0, 10)}
               </small>
             </div>
             <p className="th5-fb-readonly-text">{existingRecord.content}</p>

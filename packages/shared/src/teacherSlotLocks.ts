@@ -1528,6 +1528,11 @@ export function pruneSlotLocksAfterAvailabilityChange(
       next.push(lock);
       continue;
     }
+    const pendingEffectiveDate =
+      teacher.pendingSchedule?.effectiveDate &&
+      teacher.pendingSchedule.effectiveDate > effectiveDate
+        ? teacher.pendingSchedule.effectiveDate
+        : undefined;
     const probeBase =
       lock.effectiveFrom > effectiveDate ? lock.effectiveFrom : effectiveDate;
     const probeDate = firstMatchingWeekdayOnOrAfter(probeBase, lock.day);
@@ -1537,8 +1542,36 @@ export function pruneSlotLocksAfterAvailabilityChange(
     }
     if (!isRegularTime(teacher, probeDate, lock.time, 30)) {
       prunedSlots.push({ date: probeDate, time: lock.time });
-      if (lock.effectiveFrom < effectiveDate) {
+      const keepPrefix = lock.effectiveFrom < effectiveDate;
+      if (keepPrefix) {
         next.push({ ...lock, effectiveUntil: effectiveDate });
+      }
+      // If the teacher has a future pendingSchedule that reopens this weekday/slot,
+      // preserve the portion of the series starting from pendingSchedule.effectiveDate.
+      if (
+        pendingEffectiveDate &&
+        (!lock.effectiveUntil || lock.effectiveUntil > pendingEffectiveDate)
+      ) {
+        const pendingBase =
+          lock.effectiveFrom > pendingEffectiveDate
+            ? lock.effectiveFrom
+            : pendingEffectiveDate;
+        const pendingProbeDate = firstMatchingWeekdayOnOrAfter(
+          pendingBase,
+          lock.day,
+        );
+        if (
+          (!lock.effectiveUntil || pendingProbeDate < lock.effectiveUntil) &&
+          isRegularTime(teacher, pendingProbeDate, lock.time, 30)
+        ) {
+          next.push({
+            ...lock,
+            id: keepPrefix
+              ? `${lock.id}::pending:${pendingEffectiveDate}`
+              : lock.id,
+            effectiveFrom: pendingBase,
+          });
+        }
       }
       continue;
     }

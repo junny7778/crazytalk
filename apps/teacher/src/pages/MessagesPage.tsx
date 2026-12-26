@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  formatBeijingDateTime,
   resolveTeacherMessageText,
   resolveTeacherMessageTopic,
   TEACHER_MESSAGE_TOPICS,
@@ -374,7 +375,12 @@ export function MessagesPage() {
                         {unread ? <i className="th5-unread" /> : null}
                         {display.title}
                       </h3>
-                      <small>{msg.createdAt.slice(5, 10).replace("-", "/")}</small>
+                      <small>
+                        {(msg.createdAt.includes("T")
+                          ? formatBeijingDateTime(msg.createdAt).slice(5, 10)
+                          : msg.createdAt.slice(5, 10)
+                        ).replace("-", "/")}
+                      </small>
                     </div>
                     <p>{display.body}</p>
                     {msg.targetPath ? (

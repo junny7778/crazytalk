@@ -12,6 +12,7 @@ import {
   lessonPayPeriod,
   requiresPostClassPhoto,
   roundPay,
+  translateSystemReasonToEn,
   type Lesson,
   type PayEntry,
   type Student,
@@ -121,9 +122,11 @@ function localizePayTitle(
     case "全勤奖":
       return t("payEntryFullAttendance");
     case "迟到或早退":
-    case "老师迟到":
-    case "老师早退":
       return t("payEntryLateDeduction");
+    case "老师迟到":
+      return t("payEntryLateArrivalDeduction");
+    case "老师早退":
+      return t("payEntryEarlyLeaveDeduction");
     case "老师缺席":
     case "老师学员缺席":
       return t("payEntryAbsentDeduction");
@@ -144,6 +147,21 @@ function localizePayTitle(
     default:
       return entry.title;
   }
+}
+
+function localizeLegacyPayDetail(raw: string, language: "zh" | "en"): string {
+  const cleaned = raw
+    .replace(/\s*\/\s*SO\s*[^×]*/gi, "")
+    .replaceAll("₱", "")
+    .trim();
+  if (language === "zh" || !cleaned) return cleaned;
+  const lateMatch = cleaned.match(/^迟到\s*(\d+(?:\.\d+)?)\s*分钟$/);
+  if (lateMatch) return `Late ${lateMatch[1]} min`;
+  const earlyMatch = cleaned.match(/^早退\s*(\d+(?:\.\d+)?)\s*分钟$/);
+  if (earlyMatch) return `Early leave ${earlyMatch[1]} min`;
+  const combinedMatch = cleaned.match(/^迟到或早退\s*(\d+(?:\.\d+)?)\s*分钟$/);
+  if (combinedMatch) return `Late / early leave ${combinedMatch[1]} min`;
+  return translateSystemReasonToEn(cleaned);
 }
 
 function formatTeacherPayBasis(
@@ -245,10 +263,7 @@ function formatTeacherPayBasis(
       const mult = formatPayNumber(entry.payRatio);
       return isZh ? `课时费 ${fee} × ${mult} 倍` : `Lesson fee ${fee} × ${mult}x`;
     }
-    return entry.detail
-      .replace(/\s*\/\s*SO\s*[^×]*/gi, "")
-      .replaceAll("₱", "")
-      .trim();
+    return localizeLegacyPayDetail(entry.detail, language);
   }
 
   if (entry.category === "人工调整") {
@@ -260,10 +275,7 @@ function formatTeacherPayBasis(
       .trim();
   }
 
-  return entry.detail
-    .replace(/\s*\/\s*SO\s*[^×]*/gi, "")
-    .replaceAll("₱", "")
-    .trim();
+  return localizeLegacyPayDetail(entry.detail, language);
 }
 
 export function PayPage() {

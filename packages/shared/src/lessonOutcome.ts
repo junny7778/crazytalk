@@ -623,6 +623,47 @@ export function supportsStudentWaiverCode(code: LessonOutcomeCode): boolean {
   return LESSON_OUTCOME_META[code].supportsWaiver;
 }
 
+export function validateTeacherTimingMinutes(
+  code: LessonOutcomeCode,
+  minutes: number | undefined,
+  lesson?: Pick<
+    Lesson,
+    "classInTeacherLateSeconds" | "classInTeacherEarlySeconds"
+  >,
+  limits?: { lateLimit?: number; earlyLeaveLimit?: number },
+): string {
+  if (minutes === undefined) return "";
+  if (!Number.isInteger(minutes) || minutes < 0) {
+    return "请填写非负整数分钟";
+  }
+  const lateLimit = limits?.lateLimit ?? 10;
+  const earlyLimit = limits?.earlyLeaveLimit ?? 5;
+  const lateBelowLimitBySeconds =
+    lesson?.classInTeacherLateSeconds !== undefined &&
+    lesson.classInTeacherLateSeconds < lateLimit * 60;
+  const earlyBelowLimitBySeconds =
+    lesson?.classInTeacherEarlySeconds !== undefined &&
+    lesson.classInTeacherEarlySeconds < earlyLimit * 60;
+
+  if (
+    code === "completed_teacher_late" &&
+    (minutes > lateLimit || (minutes >= lateLimit && !lateBelowLimitBySeconds))
+  ) {
+    return `老师迟到满 ${lateLimit} 分钟应归类为「课中异常 - 老师缺席」`;
+  }
+  if (
+    code === "completed_teacher_early" &&
+    (minutes > earlyLimit ||
+      (minutes >= earlyLimit && !earlyBelowLimitBySeconds))
+  ) {
+    return `老师早退满 ${earlyLimit} 分钟应归类为「课中异常 - 老师早退」`;
+  }
+  if (code === "in_teacher_early" && minutes < earlyLimit) {
+    return `老师早退不足 ${earlyLimit} 分钟应归类为「完课 - 老师早退」`;
+  }
+  return "";
+}
+
 export function validCancelCategoriesForCode(
   code: LessonOutcomeCode,
 ): readonly LessonCancelCategory[] {

@@ -685,6 +685,7 @@ export default function App() {
                 {searchStudent.slice(0, 20).map((s) => (
                   <button
                     className="search-result"
+                    data-search-kind="student"
                     key={s.id}
                     onClick={() => {
                       setQuick(s.id);
@@ -719,6 +720,7 @@ export default function App() {
                 {searchTeacher.slice(0, 20).map((t) => (
                   <button
                     className="search-result"
+                    data-search-kind="teacher"
                     key={t.id}
                     onClick={() => {
                       navigate(`/teachers/${t.id}`);

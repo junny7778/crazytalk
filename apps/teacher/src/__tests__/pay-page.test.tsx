@@ -5,6 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider } from "@crazytalk/shared/react";
 import { configureDemoClock, demoRepository } from "@crazytalk/shared";
+import { localizeFeedbackVerdict } from "../utils";
 import TeacherApp from "../App";
 
 function mountPay(initialEntry = "/me/pay") {
@@ -265,5 +266,70 @@ describe("Teacher PayPage", () => {
     );
     expect(fiveStarItem).toBeTruthy();
     expect(fiveStarItem!.textContent).toContain(student.chineseName || student.name);
+  });
+
+  it("QA-31 & QA-36: 英文模式区分老师迟到/早退、翻译历史迟到明细与全部反馈责任枚举，且子页顶栏提供 heading 语义", () => {
+    expect(localizeFeedbackVerdict("暂不追责", "en")).toBe("No penalty");
+    expect(localizeFeedbackVerdict("平台责任", "en")).toBe("Platform responsibility");
+    expect(localizeFeedbackVerdict("学员责任", "en")).toBe("Student fault");
+
+    const state = structuredClone(demoRepository.read());
+    const t1 = state.teachers.find((t) => t.id === "t1") ?? state.teachers[0]!;
+    const sample = state.halfMonthPayroll!.find((r) => r.teacherId === t1.id)!;
+    sample.snapshot = {
+      ...sample.snapshot!,
+      rows: [
+        {
+          key: "late:l-late",
+          date: "2026-10-12",
+          category: "扣款",
+          title: "老师迟到",
+          detail: "6 分钟 × ₱2/分钟",
+          source: "l-late",
+          teacher: -12,
+          office: 0,
+          quantity: 6,
+          quantityUnit: "分钟",
+          teacherUnitPrice: 2,
+        },
+        {
+          key: "early:l-early",
+          date: "2026-10-13",
+          category: "扣款",
+          title: "老师早退",
+          detail: "5 分钟 × ₱2/分钟",
+          source: "l-early",
+          teacher: -10,
+          office: 0,
+          quantity: 5,
+          quantityUnit: "分钟",
+          teacherUnitPrice: 2,
+        },
+        {
+          key: "action:a2",
+          date: "2026-10-14",
+          category: "扣款",
+          title: "已确认扣款",
+          detail: "迟到 8 分钟",
+          source: "a2",
+          teacher: -50,
+          office: 0,
+        },
+      ],
+    };
+    state.language = "en";
+    localStorage.setItem("crazytalk-demo-standard-v1", JSON.stringify(state));
+    demoRepository.refresh();
+
+    const view = mountPay("/me/pay");
+    expect(screen.getByRole("heading", { name: "My pay" })).toBeTruthy();
+    expect(screen.getByText("Teacher late")).toBeTruthy();
+    expect(screen.getByText("Teacher early leave")).toBeTruthy();
+    expect(screen.getByText("Late 8 min")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("迟到 8 分钟");
+
+    view.unmount();
+    mountPay("/me/training");
+    expect(screen.getByRole("heading", { name: /Training Kit/i })).toBeTruthy();
   });
 });

@@ -380,6 +380,9 @@ const LEAVE_ZH_TITLES = new Set([
 ]);
 const SCHEDULE_ZH_TITLES = new Set([
   "新课程安排",
+  "【临近加课】新课程安排",
+  "【首节前加课】新课程安排",
+  "【无课日加课】新课程安排",
   "课程时间调整",
   "课程已取消",
   "批量取消课程通知",
@@ -444,6 +447,9 @@ export function resolveTeacherMessageTopic(
   }
   if (
     enTitle === "New Lesson Scheduled" ||
+    enTitle === "[Urgent] New Lesson Scheduled" ||
+    enTitle === "[Earlier Start] New Lesson Scheduled" ||
+    enTitle === "[New Booking] New Lesson Scheduled" ||
     enTitle === "Lesson Rescheduled" ||
     enTitle === "Lesson Cancelled" ||
     enTitle === "Batch Lessons Cancelled" ||

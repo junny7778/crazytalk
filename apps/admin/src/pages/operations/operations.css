@@ -1303,16 +1303,17 @@
   color: var(--ct-gray-500);
 }
 .payroll-column-options { margin-bottom: 16px; }
-.payroll-ledger-scroll { overflow-x: auto; overflow-y: visible; }
-.payroll-ledger table { width: max-content; min-width: 100%; }
-.payroll-ledger :is(th, td) { padding: 10px 8px; text-align: left; font-size: 13px; vertical-align: middle; }
-.payroll-ledger th { white-space: nowrap; font-size: 12px; background: var(--ct-gray-100); }
-.payroll-ledger :is(.payroll-date, .payroll-type, .payroll-item, .payroll-qty, .payroll-ratio, .payroll-state, .payroll-amount, .payroll-entry-actions) { white-space: nowrap; }
-.payroll-ledger .payroll-class-time { white-space: normal; min-width: 78px; max-width: 104px; line-height: 1.35; }
-.payroll-ledger .payroll-students { white-space: normal; max-width: 104px; line-height: 1.35; }
-.payroll-ledger .payroll-basis { white-space: normal; min-width: 160px; max-width: 240px; line-height: 1.45; word-break: break-word; }
+.payroll-ledger-scroll { overflow-x: auto; overflow-y: visible; padding-bottom: 12px; }
+.payroll-ledger table { width: 100%; min-width: 0; }
+.payroll-ledger :is(th, td) { padding: 8px 5px; text-align: left; font-size: 12px; vertical-align: middle; height: auto; }
+.payroll-ledger th { white-space: nowrap; font-size: 11px; background: var(--ct-gray-100); }
+.payroll-ledger :is(.payroll-date, .payroll-type, .payroll-qty, .payroll-ratio, .payroll-state, .payroll-amount, .payroll-entry-actions) { white-space: nowrap; }
+.payroll-ledger .payroll-item { white-space: normal; max-width: 92px; line-height: 1.3; word-break: break-word; }
+.payroll-ledger .payroll-class-time { white-space: normal; min-width: 60px; max-width: 78px; line-height: 1.3; }
+.payroll-ledger .payroll-students { white-space: normal; max-width: 80px; line-height: 1.3; word-break: break-word; }
+.payroll-ledger .payroll-basis { white-space: normal; min-width: 104px; max-width: 148px; line-height: 1.35; word-break: break-word; }
 .payroll-students-more { cursor: help; border-bottom: 1px dashed var(--ct-gray-300); }
-.payroll-entry-action-list { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 4px 10px; white-space: nowrap; }
+.payroll-entry-action-list { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 4px 6px; white-space: nowrap; }
 .payroll-ledger .payroll-amount { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .payroll-amount-tip { display: inline-block; cursor: help; border-bottom: 1px dashed var(--ct-gray-300); }
 .payroll-formula-tooltip { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1320,7 +1321,7 @@
 .payroll-ledger td:last-child {
   position: sticky;
   right: 0;
-  min-width: 112px;
+  min-width: 76px;
   white-space: nowrap;
   background: var(--ct-white);
   border-left: 1px solid var(--ct-gray-200);

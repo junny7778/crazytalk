@@ -47,6 +47,7 @@ import {
   findMatchingEffectiveLeaveForLesson,
   formatBeijingDateTime,
   validCancelCategoriesForCode,
+  validateTeacherTimingMinutes,
 } from "@crazytalk/shared";
 import { ImageLightbox } from "./ImageLightbox";
 import {
@@ -339,40 +340,57 @@ export function StudentLessonDrawer({
       ? findMatchingEffectiveLeaveForLesson(data.leaves, lesson)
       : undefined;
 
+  const computeCancelDefaults = (
+    target: Lesson | undefined,
+    matchingLeave: ReturnType<typeof findMatchingEffectiveLeaveForLesson>,
+    nowMs: number,
+  ): {
+    responsibility: "学员" | "老师" | "平台";
+    cancelKind: string;
+    reason: string;
+  } => {
+    if (!target) {
+      return { responsibility: "学员", cancelKind: "学员请假", reason: "" };
+    }
+    const createFailed =
+      target.status === "未开始" && isClassInCreateFailed(target);
+    if (createFailed) {
+      return {
+        responsibility: "平台",
+        cancelKind: "同步失败清理",
+        reason: "ClassIn 建课失败，取消并清理无效课节",
+      };
+    }
+    const within3h = isLessonWithin3hCutoff(target, nowMs);
+    if (!within3h && matchingLeave) {
+      return {
+        responsibility: "老师",
+        cancelKind: "老师请假/取消",
+        reason: matchingLeave.reason || "",
+      };
+    }
+    return {
+      responsibility: "学员",
+      cancelKind: within3h ? "学员取消" : "学员请假",
+      reason: "",
+    };
+  };
+
   useEffect(() => {
-    const prefillCreateFailed =
-      cancelDirectly &&
-      Boolean(pickedLessonId) &&
-      Boolean(lesson && lesson.status === "未开始" && isClassInCreateFailed(lesson));
-    const prefillTeacherLeave =
-      !prefillCreateFailed &&
-      cancelDirectly &&
-      Boolean(pickedLessonId) &&
-      Boolean(matchingTeacherLeave);
+    const defaults =
+      cancelDirectly && pickedLessonId
+        ? computeCancelDefaults(lesson, matchingTeacherLeave, effectiveOpsNow)
+        : { responsibility: "学员" as const, cancelKind: "学员请假", reason: "" };
     setEditing(cancelDirectly && pickedLessonId ? "cancel" : null);
-    setCancelKind(
-      prefillCreateFailed
-        ? "同步失败清理"
-        : prefillTeacherLeave
-          ? "老师请假/取消"
-          : "学员请假",
-    );
+    setCancelKind(defaults.cancelKind);
     setWaiverMode("none");
-    setResponsibility(
-      prefillCreateFailed ? "平台" : prefillTeacherLeave ? "老师" : "学员",
-    );
+    setResponsibility(defaults.responsibility);
     setCancelledAt("");
     setIncidentCode("in_student_absent");
     setIncidentMinutes("");
     setIncidentWaiverMode("none");
     setError("");
-    setReason(
-      prefillCreateFailed
-        ? "ClassIn 建课失败，取消并清理无效课节"
-        : prefillTeacherLeave
-          ? matchingTeacherLeave?.reason || ""
-          : "",
-    );
+    setReason(defaults.reason);
     setUnits("");
     setDiscard(null);
     setReviewing(false);
@@ -429,17 +447,31 @@ export function StudentLessonDrawer({
                         className="sc-cancel-slot"
                         aria-label={`${item.date} ${item.time} ${tName}`}
                         onClick={() => {
-                          const cleanup =
-                            item.status === "未开始" && isClassInCreateFailed(item);
+                          const itemLeave = findMatchingEffectiveLeaveForLesson(
+                            data.leaves,
+                            item,
+                          );
+                          const itemEndMs =
+                            lessonStart(item) + item.duration * 60_000;
+                          const itemNow =
+                            propNow ??
+                            (item.status === "未开始" &&
+                            nowMs < itemEndMs &&
+                            !isDemoClockEnabled()
+                              ? nowMs
+                              : opsNow);
+                          const defaults = computeCancelDefaults(
+                            item,
+                            itemLeave,
+                            itemNow,
+                          );
                           setPickedLessonId(item.id);
                           setEditing("cancel");
-                          setCancelKind(cleanup ? "同步失败清理" : "学员请假");
+                          setCancelKind(defaults.cancelKind);
                           setWaiverMode("none");
-                          setResponsibility(cleanup ? "平台" : "学员");
+                          setResponsibility(defaults.responsibility);
                           setCancelledAt("");
-                          setReason(
-                            cleanup ? "ClassIn 建课失败，取消并清理无效课节" : "",
-                          );
+                          setReason(defaults.reason);
                           setError("");
                         }}
                       >
@@ -526,25 +558,11 @@ export function StudentLessonDrawer({
   const isCorrectTimed = editing === "correct" && correctMeta.requiresMinutes;
   const correctMinuteError =
     isCorrectTimed && correctMinutes.trim() !== ""
-      ? !Number.isInteger(Number(correctMinutes)) || Number(correctMinutes) < 0
-        ? "请填写非负整数异常分钟数"
-        : effectiveCorrectCode === "completed_teacher_late" &&
-            (Number(correctMinutes) > 10 ||
-              (Number(correctMinutes) >= 10 &&
-                !(
-                  lesson.classInTeacherLateSeconds !== undefined &&
-                  lesson.classInTeacherLateSeconds < 600
-                )))
-          ? "老师迟到满 10 分钟应归类为「课中异常 - 老师缺席」"
-          : effectiveCorrectCode === "completed_teacher_early" &&
-              (Number(correctMinutes) > 5 ||
-                (lesson.classInTeacherEarlySeconds !== undefined &&
-                  lesson.classInTeacherEarlySeconds >= 300))
-            ? "老师早退满 5 分钟应归类为「课中异常 - 老师早退」"
-            : effectiveCorrectCode === "in_teacher_early" &&
-                Number(correctMinutes) < 5
-              ? "老师早退不足 5 分钟应归类为「完课 - 老师早退」"
-              : ""
+      ? validateTeacherTimingMinutes(
+          effectiveCorrectCode,
+          Number(correctMinutes),
+          lesson,
+        )
       : "";
   const isCorrectCancelTime =
     editing === "correct" &&
@@ -684,7 +702,9 @@ export function StudentLessonDrawer({
     can("feedback.create");
   const showReview =
     shouldShowLessonReviewAction(lesson, effectiveOpsNow) &&
-    can("lesson.confirm");
+    (lesson.attendance === "账号待关联"
+      ? can("classin_account.link")
+      : can("lesson.confirm"));
   const canVerifyExternalCancel =
     isPendingExternalCancelVerification(lesson, data.tasks) &&
     can("student.edit");
@@ -765,21 +785,14 @@ export function StudentLessonDrawer({
           cancelAtIso,
         )
       : undefined;
-  const defaultCancelReason = isCreateFailedCleanup
-    ? "ClassIn 建课失败，取消并清理无效课节"
-    : matchingTeacherLeave?.reason || "";
-  const defaultCancelResponsibility = isCreateFailedCleanup
-    ? "平台"
-    : !within3hCutoff && matchingTeacherLeave
-      ? "老师"
-      : "学员";
-  const defaultCancelKind = isCreateFailedCleanup
-    ? "同步失败清理"
-    : defaultCancelResponsibility === "老师"
-      ? "老师请假/取消"
-      : within3hCutoff
-        ? "学员取消"
-        : "学员请假";
+  const cancelDefaults = computeCancelDefaults(
+    lesson,
+    matchingTeacherLeave,
+    effectiveOpsNow,
+  );
+  const defaultCancelReason = cancelDefaults.reason;
+  const defaultCancelResponsibility = cancelDefaults.responsibility;
+  const defaultCancelKind = cancelDefaults.cancelKind;
   const dirty =
     editing === "cancel"
       ? reason !== defaultCancelReason ||
@@ -1034,27 +1047,17 @@ export function StudentLessonDrawer({
                   variant="danger"
                   disabled={!canCancelLesson}
                   onClick={() => {
+                    const defaults = computeCancelDefaults(
+                      lesson,
+                      matchingTeacherLeave,
+                      effectiveOpsNow,
+                    );
                     setEditing("cancel");
                     setError("");
-                    if (isCreateFailedCleanup) {
-                      setResponsibility("平台");
-                      setCancelKind("同步失败清理");
-                      setReason("ClassIn 建课失败，取消并清理无效课节");
-                      setWaiverMode("none");
-                      setCancelledAt("");
-                      return;
-                    }
-                    setReason(matchingTeacherLeave?.reason || "");
-                    const defaultResp =
-                      !within3hCutoff && matchingTeacherLeave ? "老师" : "学员";
-                    setResponsibility(defaultResp);
-                    setCancelKind(
-                      defaultResp === "老师"
-                        ? "老师请假/取消"
-                        : within3hCutoff
-                          ? "学员取消"
-                          : "学员请假",
-                    );
+                    setResponsibility(defaults.responsibility);
+                    setCancelKind(defaults.cancelKind);
+                    setReason(defaults.reason);
+                    setWaiverMode("none");
                     setCancelledAt("");
                   }}
                 >
@@ -1712,7 +1715,27 @@ export function StudentLessonDrawer({
                     aria-label="实际取消时间"
                     type="datetime-local"
                     value={cancelledAt}
-                    onChange={(event) => setCancelledAt(event.target.value)}
+                    onChange={(event) => {
+                      const nextVal = event.target.value;
+                      setCancelledAt(nextVal);
+                      if (responsibility === "学员") {
+                        const nextIso = nextVal
+                          ? nextVal.length === 16
+                            ? `${nextVal}:00+08:00`
+                            : nextVal
+                          : new Date(effectiveOpsNow).toISOString();
+                        const nextLead = computeLeadMinutes(lesson, nextIso);
+                        const nextWithin3h =
+                          nextLead !== null ? nextLead < 180 : within3hCutoff;
+                        if (nextWithin3h) {
+                          if (cancelKind !== "学员取消") {
+                            setCancelKind("学员取消");
+                          }
+                        } else if (cancelKind === "学员取消") {
+                          setCancelKind("学员请假");
+                        }
+                      }
+                    }}
                   />
                 </Field>
                 <Field label="取消原因" required>
@@ -1752,6 +1775,7 @@ export function StudentLessonDrawer({
                 const close = discard === "close";
                 setDiscard(null);
                 setEditing(null);
+                setWaiverMode("none");
                 setError("");
                 if (close) onClose();
               }}

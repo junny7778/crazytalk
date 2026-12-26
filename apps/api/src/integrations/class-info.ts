@@ -271,7 +271,10 @@ export async function applyClassInfoEvent(tx: Transaction, input: unknown) {
       events: [
         {
           id: crypto.randomUUID(),
-          date: new Date(event.opTime * 1000).toISOString(),
+          date: new Date(event.opTime * 1000 + 8 * 3_600_000)
+            .toISOString()
+            .slice(0, 10),
+          recordedAt: new Date(event.opTime * 1000).toISOString(),
           studentId: lesson.studentId,
           teacherId: lesson.teacherId,
           type: "ClassIn 课程变更",

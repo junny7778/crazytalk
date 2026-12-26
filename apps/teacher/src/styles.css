@@ -294,8 +294,11 @@
   left: 10px;
 }
 
-.th5-top.secbar strong {
+.th5-top.secbar strong,
+.th5-top.secbar .th5-secbar-title {
+  margin: 0;
   font-size: 17px;
+  font-weight: 600;
   text-align: center;
 }
 
@@ -3141,6 +3144,42 @@
   font-size: 14px;
   color: var(--ct-h5-ink);
   white-space: nowrap;
+}
+
+@media (max-width: 380px) {
+  .th5-profile-list-row {
+    padding: 10px 12px;
+    gap: 6px;
+  }
+
+  .th5-profile-row-when {
+    gap: 5px;
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .th5-profile-row-date {
+    font-size: 13px;
+    min-width: 34px;
+  }
+
+  .th5-profile-row-day {
+    min-width: 22px;
+  }
+
+  .th5-profile-row-time {
+    font-size: 13px;
+  }
+
+  .th5-profile-list-row .th5-tag {
+    flex-shrink: 1;
+    max-width: 118px;
+    font-size: 11px;
+    padding: 2px 7px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+  }
 }
 
 .th5-profile-detail-list {

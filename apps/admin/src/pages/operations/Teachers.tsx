@@ -284,6 +284,20 @@ export default function Teachers() {
   const [photoLoading, setPhotoLoading] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const [mediaLoading, setMediaLoading] = useState(false);
+  const [leaveSaving, setLeaveSaving] = useState(false);
+  const tabsSectionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!id || !requestedTab) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (typeof tabsSectionRef.current?.scrollIntoView === "function") {
+        tabsSectionRef.current.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [id, requestedTab, availabilitySubtab]);
   const [classInOpen,setClassInOpen]=useState(false);
   const [trainingOnly, setTrainingOnly] = useState(false);
   const [card, setCard] = useState<ProfileCardContent | null>(null);
@@ -1006,6 +1020,11 @@ export default function Teachers() {
                   <Button
                     variant="ghost"
                     onClick={() => {
+                      const today = businessMode()
+                        ? configureBusinessClock()
+                        : DEMO_TODAY;
+                      setStart(addDays(today, 1));
+                      setEnd(addDays(today, 7));
                       setLeaveMode("time_range");
                       setLeaveStartTime("00:00:00");
                       setLeaveEndTime("23:59:59");
@@ -1277,6 +1296,7 @@ export default function Teachers() {
               note="视频培训完成情况"
             />
           </div>
+          <div ref={tabsSectionRef}>
           <Panel>
             <Tabs
               variant="underline"
@@ -1621,6 +1641,7 @@ export default function Teachers() {
               ) : null}
             </div>
           </Panel>
+          </div>
           {tab === "availability" && (
             <Panel>
               <div className="stack">
@@ -2873,34 +2894,40 @@ export default function Teachers() {
         title={`${teacher?.name} 请假 / 取消课`}
         footer={
           <>
-            <Button onClick={() => setLeave(false)}>取消</Button>
+            <Button disabled={leaveSaving} onClick={() => setLeave(false)}>取消</Button>
             <Button
               variant="primary"
               disabled={
+                leaveSaving ||
                 !reason.trim() ||
                 (leaveMode === "lessons"
                   ? leaveLessonIds.length === 0
                   : !start || !end || leaveEndBound < leaveStartBound)
               }
-              onClick={async () =>
-                teacher &&
-                (await run(
-                  {
-                    type: "teacher.leave",
-                    teacherId: teacher.id,
-                    mode: leaveMode,
-                    ...(leaveMode === "lessons"
-                      ? { lessonIds: leaveLessonIds }
-                      : { start: leaveStartBound, end: leaveEndBound }),
-                    reason,
-                    cancelLessons: false,
-                    ...(waiveCancelPenalty ? { waiveCancelPenalty: true } : {}),
-                  },
-                  () => setLeave(false),
-                ))
-              }
+              onClick={async () => {
+                if (!teacher || leaveSaving) return;
+                setLeaveSaving(true);
+                try {
+                  await run(
+                    {
+                      type: "teacher.leave",
+                      teacherId: teacher.id,
+                      mode: leaveMode,
+                      ...(leaveMode === "lessons"
+                        ? { lessonIds: leaveLessonIds }
+                        : { start: leaveStartBound, end: leaveEndBound }),
+                      reason,
+                      cancelLessons: false,
+                      ...(waiveCancelPenalty ? { waiveCancelPenalty: true } : {}),
+                    },
+                    () => setLeave(false),
+                  );
+                } finally {
+                  setLeaveSaving(false);
+                }
+              }}
             >
-              确认登记
+              {leaveSaving ? "登记中…" : "确认登记"}
             </Button>
           </>
         }

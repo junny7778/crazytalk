@@ -1,4 +1,5 @@
 import { halfMonthStatement } from "../../../packages/shared/src/halfMonthPayroll";
+import { operationsNow } from "../../../packages/shared/src/clock";
 import { payPeriod } from "../../../packages/shared/src/halfMonthPayrollSchema";
 import {
   BadRequestException,
@@ -81,7 +82,7 @@ import {
 import { resolveAccountVisibility, studentInScope } from "../../../packages/shared/src/organization";
 import { isChannelScope, isSoaScope } from "../../../packages/shared/src/model";
 import { transition } from "../../../packages/shared/src/domain";
-import { configureBusinessClock, isTeacherAccount, visitScreenshots, type DemoState } from "../../../packages/shared/src/model";
+import { addDays, configureBusinessClock, isTeacherAccount, visitScreenshots, type DemoState } from "../../../packages/shared/src/model";
 import { visitEventTags } from "../../../packages/shared/src/studentVisits";
 import {
   CLASSIN_NETWORK_ABNORMAL_THRESHOLD,
@@ -109,25 +110,87 @@ async function readAccountLanguage(
 }
 
 const MAX_PAYROLL_CACHE = 80;
-const payrollResponseCache = new Map<string, Record<string, ReturnType<typeof halfMonthStatement>>>();
+const MAX_PAYROLL_CACHE_TTL_MS = 60_000;
+type PayrollCacheEntry = {
+  value: Record<string, ReturnType<typeof halfMonthStatement>>;
+  expiresAt: number;
+};
+const payrollResponseCache = new Map<string, PayrollCacheEntry>();
 
-function getCachedPayroll(key: string) {
+function computePayrollCacheExpiresAt(
+  period: string,
+  computed: Record<string, ReturnType<typeof halfMonthStatement>>,
+  now: number,
+): number {
+  let expiresAt = now + MAX_PAYROLL_CACHE_TTL_MS;
+  for (const statement of Object.values(computed)) {
+    for (const row of statement.rows) {
+      if (row.nextChangeAt === undefined) continue;
+      const ms = row.nextChangeAt;
+      if (Number.isFinite(ms) && ms > now && ms < expiresAt) {
+        expiresAt = ms;
+      }
+    }
+  }
+  const [y, m, half] = period.split("-").map(Number);
+  const lastDay = half === 1 ? 15 : new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const last = `${period.slice(0, 7)}-${String(lastDay).padStart(2, "0")}`;
+  const lastMidnightMs = Date.parse(`${last}T00:00:00+08:00`);
+  if (Number.isFinite(lastMidnightMs) && lastMidnightMs > now && lastMidnightMs < expiresAt) {
+    expiresAt = lastMidnightMs;
+  }
+  const nextDayMidnightMs = Date.parse(`${addDays(last, 1)}T00:00:00+08:00`);
+  if (
+    Number.isFinite(nextDayMidnightMs) &&
+    nextDayMidnightMs > now &&
+    nextDayMidnightMs < expiresAt
+  ) {
+    expiresAt = nextDayMidnightMs;
+  }
+  return expiresAt;
+}
+
+function getCachedPayroll(key: string, now: number) {
   const hit = payrollResponseCache.get(key);
   if (!hit) return undefined;
+  if (now >= hit.expiresAt) {
+    payrollResponseCache.delete(key);
+    return undefined;
+  }
   payrollResponseCache.delete(key);
   payrollResponseCache.set(key, hit);
-  return hit;
+  return hit.value;
 }
 
 function setCachedPayroll(
   key: string,
   value: Record<string, ReturnType<typeof halfMonthStatement>>,
+  expiresAt: number,
 ) {
   if (payrollResponseCache.size >= MAX_PAYROLL_CACHE) {
     const oldest = payrollResponseCache.keys().next().value;
     if (oldest !== undefined) payrollResponseCache.delete(oldest);
   }
-  payrollResponseCache.set(key, value);
+  payrollResponseCache.set(key, { value, expiresAt });
+}
+
+const SESSION_EXPIRED_MESSAGES = new Set([
+  "账号已停用或权限已变化",
+  "老师登录账号尚未关联档案",
+]);
+
+function scopedStateForIdentity(state: DemoState, identity: BusinessIdentity) {
+  try {
+    return scopeState(state, identity);
+  } catch (err) {
+    if (err instanceof CommandAccessError) {
+      if (SESSION_EXPIRED_MESSAGES.has(err.message)) {
+        throw new UnauthorizedException(err.message);
+      }
+      throw new ForbiddenException(err.message);
+    }
+    throw err;
+  }
 }
 
 type EventFilterInput = {
@@ -142,6 +205,17 @@ type EventFilterInput = {
   q?: string;
 };
 
+function normalizeEventDateBeijing(raw: string): string {
+  if (!raw) return "";
+  if (raw.includes("T")) {
+    const ms = Date.parse(raw);
+    if (Number.isFinite(ms)) {
+      return new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10);
+    }
+  }
+  return raw.slice(0, 10);
+}
+
 function filterEventsForQuery(
   events: DemoState["events"],
   filters: EventFilterInput,
@@ -154,8 +228,9 @@ function filterEventsForQuery(
     if (filters.teacherId && item.teacherId !== filters.teacherId) return false;
     if (filters.relatedType && item.relatedType !== filters.relatedType) return false;
     if (filters.relatedId && item.relatedId !== filters.relatedId) return false;
-    if (filters.from && item.date < filters.from) return false;
-    if (filters.to && item.date > filters.to) return false;
+    const itemDate = normalizeEventDateBeijing(item.date);
+    if (filters.from && itemDate < filters.from) return false;
+    if (filters.to && itemDate > filters.to) return false;
     if (qLower) {
       const hay = `${item.operator} ${item.type} ${item.content}`.toLowerCase();
       if (!hay.includes(qLower)) return false;
@@ -172,9 +247,10 @@ const SLOT_LOCK_EVENT_TYPES = new Set([
   "释放锁课",
 ]);
 
-function visibleEventsForIdentity(
+function filterEventsForIdentity(
   state: DemoState,
   identity: BusinessIdentity,
+  events: DemoState["events"],
 ): DemoState["events"] {
   const account = state.accounts.find(
     (item) => item.id === identity.accountId && item.enabled,
@@ -183,33 +259,47 @@ function visibleEventsForIdentity(
     throw new UnauthorizedException("账号已停用或权限已变化");
   }
   const canAudit = canBusiness(state, identity, "audit.view");
+  const canStudentView = canBusiness(state, identity, "student.view");
+  const canFeedbackView = canBusiness(state, identity, "feedback.view");
   if (identity.teacherId) {
-    return state.events.filter(
+    return events.filter(
       (e) =>
         e.teacherId === identity.teacherId && !SLOT_LOCK_EVENT_TYPES.has(e.type),
     );
   }
-  if (account.roleId === "tm") {
-    return canAudit
-      ? state.events
-      : state.events.filter((e) => Boolean(e.teacherId || e.studentId));
+  if (!canStudentView && !canAudit) {
+    return [];
   }
   const role = state.roles.find((r) => r.id === account.roleId);
-  if (isSoaScope(account, role)) {
-    const { teacherIds } = resolveAccountVisibility(state, account);
-    return state.events.filter(
-      (e) =>
-        Boolean(e.teacherId && teacherIds.has(e.teacherId)) &&
-        !SLOT_LOCK_EVENT_TYPES.has(e.type),
+  const vis = resolveAccountVisibility(state, account);
+  let visible = events.filter((e) => {
+    if ((vis.isSoa || vis.isChannel) && SLOT_LOCK_EVENT_TYPES.has(e.type)) {
+      return false;
+    }
+    if (vis.isSoa) {
+      return Boolean(e.teacherId && vis.teacherIds.has(e.teacherId));
+    }
+    if (account.roleId === "tm") {
+      return canAudit ? true : Boolean(e.teacherId || e.studentId);
+    }
+    if (account.scope === "全部") {
+      return canAudit ? true : Boolean(e.studentId);
+    }
+    return e.studentId ? vis.studentIds.has(e.studentId) : canAudit;
+  });
+  if (!canFeedbackView) {
+    visible = visible.filter(
+      (e) => e.relatedType !== "feedback" && !/反馈|投诉/.test(e.type),
     );
   }
-  if (account.scope === "全部") {
-    return canAudit ? state.events : state.events.filter((e) => !!e.studentId);
-  }
-  const { studentIds } = resolveAccountVisibility(state, account);
-  return state.events.filter((item) =>
-    item.studentId ? studentIds.has(item.studentId) : canAudit,
-  );
+  return visible;
+}
+
+function visibleEventsForIdentity(
+  state: DemoState,
+  identity: BusinessIdentity,
+): DemoState["events"] {
+  return filterEventsForIdentity(state, identity, state.events);
 }
 
 function canViewStudent(
@@ -525,8 +615,9 @@ export class BusinessController {
           item.enabled &&
           item.roleId === identity.roleId,
       );
-      if (!operator || !canBusiness(state, identity, "account.manage"))
-        throw new UnauthorizedException("无账号管理权限");
+      if (!operator) throw new UnauthorizedException("账号已停用或权限已变化");
+      if (!canBusiness(state, identity, "account.manage"))
+        throw new ForbiddenException("无账号管理权限");
       const account = state.accounts.find((item) => item.id === id);
       if (!account) throw new BadRequestException("账号不存在");
       if (isTeacherAccount(account))
@@ -661,7 +752,7 @@ export class BusinessController {
     ) {
       throw new ForbiddenException("没有查看老师离职影响范围的权限");
     }
-    const scoped = scopeState(state, identity);
+    const scoped = scopedStateForIdentity(state, identity);
     if (!scoped.teachers.some((teacher) => teacher.id === teacherId)) {
       throw new BadRequestException("找不到这位老师");
     }
@@ -775,6 +866,9 @@ export class BusinessController {
     const identity = await requireIdentity(req);
     const snapshot = await readAuthoritativeSnapshot();
     const state = snapshot.state;
+    if (identity.teacherId) {
+      throw new ForbiddenException("老师端不支持查看学员事件记录");
+    }
     if (!state.students.some((s) => s.id === studentId)) {
       throw new NotFoundException("找不到这位学员");
     }
@@ -783,10 +877,17 @@ export class BusinessController {
     }
     const page = Math.max(1, Number(pageRaw) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(pageSizeRaw) || 50));
-    const filtered = filterEventsForQuery(
+    const scopedEvents = filterEventsForIdentity(
+      state,
+      identity,
       getSnapshotEventsByStudent(snapshot, studentId),
-      { type, relatedType, relatedId, q },
     );
+    const filtered = filterEventsForQuery(scopedEvents, {
+      type,
+      relatedType,
+      relatedId,
+      q,
+    });
     const skip = (page - 1) * pageSize;
     return {
       page,
@@ -873,8 +974,23 @@ export class BusinessController {
       if (lesson.teacherId !== identity.teacherId) {
         throw new ForbiddenException("课程不在当前老师范围内");
       }
-    } else if (!canViewStudent(state, identity, lesson.studentId)) {
-      throw new ForbiddenException("学员不在当前数据范围内");
+    } else {
+      if (!canBusiness(state, identity, "lesson.view")) {
+        throw new ForbiddenException("没有查看课程网络诊断的权限");
+      }
+      const account = state.accounts.find(
+        (item) => item.id === identity.accountId && item.enabled,
+      );
+      if (!account || account.roleId !== identity.roleId) {
+        throw new UnauthorizedException("账号已停用或权限已变化");
+      }
+      const vis = resolveAccountVisibility(state, account);
+      if (
+        !vis.studentIds.has(lesson.studentId) ||
+        (vis.restrictLessonsByTeacher && !vis.teacherIds.has(lesson.teacherId))
+      ) {
+        throw new ForbiddenException("课程不在当前数据范围内");
+      }
     }
 
     const [rawReports, rawExits] = await Promise.all([
@@ -994,20 +1110,28 @@ export class BusinessController {
     @Query("teacherId") teacherId?: string,
   ) {
     const identity = await requireIdentity(req);
+    configureBusinessClock();
     if (!payPeriod.safeParse(period).success) throw new BadRequestException("请选择有效的半月周期");
     const [snapshot, language] = await Promise.all([
       readAuthoritativeSnapshot(),
       readAccountLanguage(database, identity.accountId),
     ]);
     const state = snapshot.state;
+    const activeAccount = state.accounts.find(
+      (item) => item.id === identity.accountId && item.enabled,
+    );
+    if (!activeAccount || activeAccount.roleId !== identity.roleId) {
+      throw new UnauthorizedException("账号已停用或权限已变化");
+    }
     if (identity.teacherId || !canBusiness(state, identity, "payroll.view") ||
         !canBusiness(state, identity, "field.pay_amount"))
       throw new ForbiddenException("没有查看薪资金额的权限");
     const scopeHash = computeScopeHash(state, identity, language);
     const cacheKey = `${snapshot.fingerprint}:${snapshot.payrollRevision}:${scopeHash}:${teacherId || "all"}:${period}`;
-    const cached = getCachedPayroll(cacheKey);
+    const now = operationsNow();
+    const cached = getCachedPayroll(cacheKey, now);
     if (cached) return cached;
-    const scopedTeachers = scopeState(state, identity).teachers;
+    const scopedTeachers = scopedStateForIdentity(state, identity).teachers;
     const targetTeachers = teacherId
       ? scopedTeachers.filter((t) => t.id === teacherId)
       : scopedTeachers;
@@ -1017,7 +1141,11 @@ export class BusinessController {
         halfMonthStatement(state, teacher, period),
       ]),
     );
-    setCachedPayroll(cacheKey, computed);
+    setCachedPayroll(
+      cacheKey,
+      computed,
+      computePayrollCacheExpiresAt(period, computed, now),
+    );
     return computed;
   }
   @Post("undo") async undo(
@@ -1095,7 +1223,7 @@ export class BusinessController {
   @Get("classin-operations") async operations(@Req() req: IncomingMessage) {
     const identity = await requireIdentity(req);
     const state = await readStateReadOnly();
-    const scoped = scopeState(state, identity);
+    const scoped = scopedStateForIdentity(state, identity);
     const scopedStudentIds = new Set(scoped.students.map((s) => s.id));
     const lessonById = new Map(state.lessons.map((l) => [l.id, l]));
     const activeJobs = await database.classInJob.findMany({
@@ -1168,8 +1296,10 @@ export class BusinessController {
 
   @Post("commands/:id/continue") async continueOperation(@Req() req: IncomingMessage, @Param("id") id: string) {
     const identity = await requireIdentity(req, true);
+    configureBusinessClock();
     return runBusinessTransaction(async tx=>{
       await lockBusiness(tx);
+      configureBusinessClock();
       const command=await tx.appliedCommand.findUnique({where:{id}});
       if (!command || command.accountId!==identity.accountId) throw new ForbiddenException();
       const state=await readState(tx);

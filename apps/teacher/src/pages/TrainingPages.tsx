@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   ArrowRight,
@@ -170,6 +170,12 @@ export function TrainingDetailPage() {
   const [retaking, setRetaking] = useState(false);
   const [previewMaterial, setPreviewMaterial] =
     useState<TrainingMaterial | null>(null);
+
+  useEffect(() => {
+    setAnswers({});
+    setRetaking(false);
+    setPreviewMaterial(null);
+  }, [courseId]);
 
   if (!course) {
     return (

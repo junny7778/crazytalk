@@ -610,6 +610,7 @@ export default function Settings() {
                                 onClick={() => {
                                   setAccount({ ...a });
                                   setHandover("");
+                                  setPasswordSaveError("");
                                 }}
                               >
                                 编辑
@@ -1236,18 +1237,30 @@ export default function Settings() {
                   size="sm"
                   onClick={async () => {
                     if (isBusiness) {
-                      const response = await fetch(
-                        `/api/audit-logs/export${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`,
-                        { credentials: "same-origin", headers: businessHeaders() },
-                      );
-                      if (!response.ok) return;
-                      const blob = await response.blob();
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement("a");
-                      a.href = url;
-                      a.download = "操作日志.csv";
-                      a.click();
-                      URL.revokeObjectURL(url);
+                      try {
+                        const response = await fetch(
+                          `/api/audit-logs/export${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`,
+                          { credentials: "same-origin", headers: businessHeaders() },
+                        );
+                        if (!response.ok) {
+                          toast(
+                            `导出操作日志失败（HTTP ${response.status}），请稍后重试`,
+                            { tone: "error" },
+                          );
+                          return;
+                        }
+                        const blob = await response.blob();
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = "操作日志.csv";
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      } catch {
+                        toast("导出操作日志失败，请检查网络连接后重试", {
+                          tone: "error",
+                        });
+                      }
                       return;
                     }
                     exportCsv("操作日志", [
@@ -1389,7 +1402,10 @@ export default function Settings() {
       {passwordTarget && <AccountPasswordModal key={passwordTarget.id} id={passwordTarget.id} name={passwordTarget.name} onClose={() => setPasswordTarget(null)} />}
       <Modal
         open={!!account}
-        onClose={() => passwordSaving ? setAccount(null) : requestClose(() => setAccount(null), accountDirty)}
+        onClose={() => {
+          if (passwordSaving) return;
+          requestClose(() => setAccount(null), accountDirty);
+        }}
         title={
           data.accounts.some((a) => a.id === account?.id)
             ? "编辑团队账号"
@@ -1398,7 +1414,11 @@ export default function Settings() {
         footer={
           <>
             <Button
-              onClick={() => passwordSaving ? setAccount(null) : requestClose(() => setAccount(null), accountDirty)}
+              disabled={passwordSaving}
+              onClick={() => {
+                if (passwordSaving) return;
+                requestClose(() => setAccount(null), accountDirty);
+              }}
             >
               取消
             </Button>

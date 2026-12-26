@@ -754,6 +754,12 @@ export async function writeState(
               old.row.status !== row.status)
           ) {
             scopeAffecting = true;
+          } else if (
+            key === "feedback" &&
+            (old.row.studentId !== row.studentId ||
+              old.row.teacherId !== row.teacherId)
+          ) {
+            scopeAffecting = true;
           }
         }
         if (key === "orders") changedOrderIds.push(id);
@@ -788,6 +794,9 @@ export async function writeState(
         scopeAffecting = true;
       }
       if (key === "lessons" && (prepended.length || appended.length || removedIds.length)) {
+        scopeAffecting = true;
+      }
+      if (key === "feedback" && (prepended.length || appended.length || removedIds.length)) {
         scopeAffecting = true;
       }
       collectionDiffs[key] = {

@@ -40,7 +40,7 @@ API 和数据库初始化见 [apps/api/README.md](apps/api/README.md)。运行 `
 
 ```sh
 pnpm check
-pnpm doctor
+pnpm run doctor
 ```
 
 `check` 包含工作区类型检查、领域与页面测试，以及 UI token 和双语键检查。浏览器专项路径见 [.agents/skills/verify-crazytalk/SKILL.md](.agents/skills/verify-crazytalk/SKILL.md)，实际结果见 [验证记录](docs/verification.md)。

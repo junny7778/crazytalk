@@ -618,11 +618,11 @@ describe("统一搜索结果内容", () => {
       });
     });
     const results = within(dialog).getByRole("region", { name: "搜索结果" });
-    const studentButtons = within(results)
-      .getAllByRole("button")
-      .filter((button) =>
-        /群名未填写|手机号未填写|\d{4}/.test(button.textContent || ""),
-      );
+    const studentButtons = Array.from(
+      results.querySelectorAll<HTMLButtonElement>(
+        'button[data-search-kind="student"]',
+      ),
+    );
     expect(studentButtons.length).toBeGreaterThan(5);
     expect(
       studentButtons.every(

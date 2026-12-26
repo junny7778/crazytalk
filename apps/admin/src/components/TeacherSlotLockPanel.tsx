@@ -3,6 +3,7 @@ import {
   addDays,
   bookingSlotStartMs,
   DEMO_TODAY,
+  formatBeijingDateTime,
   formatWeekdayLabel,
   isRegularTime,
   listAssignableAccountsForTeacher,
@@ -917,8 +918,8 @@ export default function TeacherSlotLockPanel({ teacher }: { teacher: Teacher }) 
                         <td>
                           <small className="muted">
                             {lock.status === "assigned"
-                              ? `${lock.assignedBy || lock.lockedBy} · ${(lock.assignedAt || lock.updatedAt).slice(0, 16).replace("T", " ")}`
-                              : `${lock.lockedBy} · ${lock.lockedAt.slice(0, 16).replace("T", " ")}`}
+                              ? `${lock.assignedBy || lock.lockedBy} · ${formatBeijingDateTime(lock.assignedAt || lock.updatedAt).slice(0, 16)}`
+                              : `${lock.lockedBy} · ${formatBeijingDateTime(lock.lockedAt).slice(0, 16)}`}
                           </small>
                         </td>
                         {canManage && (
@@ -1026,7 +1027,7 @@ export default function TeacherSlotLockPanel({ teacher }: { teacher: Teacher }) 
                     (log.slots.length > 3 ? ` 等 ${log.slots.length} 节` : "");
                   return (
                     <tr key={log.id}>
-                      <td>{log.at.slice(0, 16).replace("T", " ")}</td>
+                      <td>{formatBeijingDateTime(log.at).slice(0, 16)}</td>
                       <td>
                         <Badge tone={meta.tone}>{meta.label}</Badge>
                       </td>

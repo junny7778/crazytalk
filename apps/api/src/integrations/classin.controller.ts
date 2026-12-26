@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ClassInClient } from "./classin";
 import { requireIdentity } from "../auth";
 import { assertCommandAccess, canBusiness } from "../../../../packages/shared/src/access";
+import { isOpsRole } from "../../../../packages/shared/src/model";
 import { readState } from "../store";
 
 @Controller("classin-account")
@@ -28,7 +29,7 @@ export class ClassInAccountController {
         const teacher = state.teachers.find(t => t.id === targetId);
         if (!teacher) throw new Error("请先保存老师档案");
         assertCommandAccess(state, identity, {type: "teacher.save", teacher});
-      } else if (!state.accounts.some(a => a.id === targetId && a.enabled && ["ops", "tm"].includes(a.roleId))) {
+      } else if (!state.accounts.some(a => a.id === targetId && a.enabled && (isOpsRole(a.roleId) || a.roleId === "tm"))) {
         throw new Error("请选择已保存且启用的教务或 TM 账号");
       }
     } catch (error) { throw new ForbiddenException(error instanceof Error ? error.message : "对象不在授权范围内"); }

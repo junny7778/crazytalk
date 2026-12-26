@@ -995,7 +995,10 @@ export default function Lessons() {
                     </td>
                     <td>
                       <CourseSyncLink lesson={l} />
-                      {showReviewAction(l) && can("lesson.confirm") && (
+                      {showReviewAction(l) &&
+                        (l.attendance === "账号待关联"
+                          ? can("classin_account.link")
+                          : can("lesson.confirm")) && (
                         <Button
                           size="xs"
                           variant="ghost"

@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DemoProvider } from "@crazytalk/shared/react";
 import {
+  addDays,
   configureBusinessClock,
   DEMO_TODAY,
   demoRepository,
@@ -14,6 +15,7 @@ import {
   isTeacherStudentAbsent,
   resetBusinessClock,
 } from "@crazytalk/shared";
+import { DEMO_STORAGE_KEY } from "../../../../packages/shared/src/repository";
 import { useState, type ReactNode } from "react";
 import TeacherApp from "../App";
 import { H5SheetModal } from "../components/H5SheetModal";
@@ -2013,5 +2015,103 @@ describe("Teacher H5 Portal V2", () => {
     );
     expect(leakedWrites).toHaveLength(0);
     setItemSpy.mockRestore();
+  });
+
+  it("QA-22: 今日全部完课后打卡卡不回退展示已结束首课且未来课带日期；跨 3 个月请假在中间月正常展示与计数", () => {
+    const state = demoRepository.read();
+    const t1 = state.teachers.find((t) => t.id === "t1")!;
+    const stu = state.students.find((s) => s.teacherId === t1.id) ?? state.students[0]!;
+    const base = state.lessons[0]!;
+    const mockNowMs = Date.parse(`${DEMO_TODAY}T18:00:00+08:00`);
+    vi.spyOn(Date, "now").mockReturnValue(mockNowMs);
+    configureBusinessClock(mockNowMs);
+    try {
+      // 1. 今日首课已结束且已打卡，无后续课 -> 显示「今日课程已全部结束」，不回退显示已结束首课时间 09:00
+      state.lessons = [
+        {
+          ...base,
+          id: "qa22-done-today",
+          teacherId: t1.id,
+          studentId: stu.id,
+          date: DEMO_TODAY,
+          time: "09:00",
+          duration: 25,
+          status: "已完成",
+          attendance: "正常",
+          sync: "已同步",
+          syncState: "completed",
+          classInCreateFailed: undefined,
+        },
+      ];
+      state.teacherCheckIns = [
+        {
+          id: "ci-qa22",
+          teacherId: t1.id,
+          date: DEMO_TODAY,
+          firstLessonId: "qa22-done-today",
+          firstLessonStart: "09:00",
+          firstLessonEnd: "09:25",
+          checkedInAt: `${DEMO_TODAY}T08:40:00+08:00`,
+          status: "on_time",
+          alertRecipientIds: [],
+        },
+      ];
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state));
+      mountTeacher("/");
+      expect(screen.getByText("今日课程已全部结束")).toBeTruthy();
+      cleanup();
+
+      // 2. 今日课全部结束，未来次日有 09:30 课 -> 展示带日期「MM/DD 09:30」而非孤立「09:30」
+      const tomorrow = addDays(DEMO_TODAY, 1);
+      const state2 = demoRepository.read();
+      state2.lessons.push({
+        ...base,
+        id: "qa22-tomorrow",
+        teacherId: t1.id,
+        studentId: stu.id,
+        date: tomorrow,
+        time: "09:30",
+        duration: 25,
+        status: "未开始",
+        attendance: "正常",
+        sync: "已同步",
+        syncState: "completed",
+        classInCreateFailed: undefined,
+      });
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state2));
+      mountTeacher("/");
+      const mmdd = tomorrow.slice(5).replace("-", "/");
+      expect(screen.getByText(`${mmdd} 09:30`)).toBeTruthy();
+      cleanup();
+
+      // 3. 跨 3 个月请假（2026-09-28 ~ 2026-11-05）在 2026-10 中间月正常展示；2026-10-01T00:00 提前销假不计入 10 月
+      const state3 = demoRepository.read();
+      state3.leaves = [
+        {
+          id: "lv-qa22-3m",
+          teacherId: t1.id,
+          mode: "time_range",
+          start: "2026-09-28T09:00",
+          end: "2026-11-05T18:00",
+          reason: "跨三月探亲长假",
+          status: "已通过",
+        },
+        {
+          id: "lv-qa22-midnight",
+          teacherId: t1.id,
+          mode: "time_range",
+          start: "2026-09-25T09:00",
+          end: "2026-10-01T00:00",
+          reason: "十月一日零点已结束",
+          status: "已通过",
+        },
+      ];
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(state3));
+      mountTeacher("/me/attendance?tab=leave");
+      expect(screen.getByText("跨三月探亲长假")).toBeTruthy();
+      expect(screen.queryByText("十月一日零点已结束")).toBeNull();
+    } finally {
+      resetBusinessClock();
+    }
   });
 });

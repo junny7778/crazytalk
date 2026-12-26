@@ -23,7 +23,12 @@ import {
   X,
 } from "lucide-react";
 import { useDemo } from "@crazytalk/shared/react";
-import { DEMO_TODAY, type Feedback as FeedbackRecord } from "@crazytalk/shared";
+import {
+  DEMO_TODAY,
+  lessonPayPeriod,
+  rulesForPeriod,
+  type Feedback as FeedbackRecord,
+} from "@crazytalk/shared";
 import {
   Badge,
   Button,
@@ -73,7 +78,12 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
   const [note, setNote] = useState("");
   const [amount, setAmount] = useState(50);
   const [separate, setSeparate] = useState(false);
+  const [saving, setSaving] = useState(false);
   const isComplaint = feedback.rating === "差评";
+  const complaintRatioPct = Math.round(
+    (rulesForPeriod(data, lessonPayPeriod(feedback.tmDate || feedback.date))
+      .complaintRatio ?? 1) * 100,
+  );
   const actions = data.actions.filter(
     (action) => action.feedbackId === feedback.id,
   );
@@ -107,7 +117,7 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
                 isComplaint &&
                 feedback.tmResult === "处理成功" && (
                   <small className="muted">
-                    差评扣款以薪资单按涉事课酬 100% 核算为准，不重复计入此处金额。
+                    差评扣款以薪资单按涉事课酬 {complaintRatioPct}% 核算为准，不重复计入此处金额。
                   </small>
                 )}
               <small>{action.date}</small>
@@ -123,34 +133,41 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
         title="添加处理措施"
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>取消</Button>
+            <Button disabled={saving} onClick={() => setOpen(false)}>取消</Button>
             <Button
               variant="primary"
               disabled={
+                saving ||
                 !note.trim() ||
                 !measures.length ||
                 (measures.includes("扣款") && amount <= 0)
               }
-              onClick={async () =>
-                await run(
-                  {
-                    type: "feedback.measures",
-                    id: feedback.id,
-                    measures,
-                    amount: measures.includes("扣款") ? amount : 0,
-                    note,
-                    separateDeduction: separate,
-                    deductionConfirmed: can("teacher_action.deduct"),
-                  },
-                  () => {
-                    setOpen(false);
-                    setNote("");
-                    setSeparate(false);
-                  },
-                )
-              }
+              onClick={async () => {
+                if (saving) return;
+                setSaving(true);
+                try {
+                  await run(
+                    {
+                      type: "feedback.measures",
+                      id: feedback.id,
+                      measures,
+                      amount: measures.includes("扣款") ? amount : 0,
+                      note,
+                      separateDeduction: separate,
+                      deductionConfirmed: can("teacher_action.deduct"),
+                    },
+                    () => {
+                      setOpen(false);
+                      setNote("");
+                      setSeparate(false);
+                    },
+                  );
+                } finally {
+                  setSaving(false);
+                }
+              }}
             >
-              保存处理措施
+              {saving ? "保存中…" : "保存处理措施"}
             </Button>
           </>
         }
@@ -190,7 +207,7 @@ function TeacherMeasures({ feedback }: { feedback: FeedbackRecord }) {
           </Field>
           {isComplaint && (
             <div className="notice">
-              差评经 TM 判定「处理成功」后，薪资系统将按规则自动扣除涉事课酬的 100%（缺席课为 ₱0），无需在此录入固定扣款金额。
+              差评经 TM 判定「处理成功」后，薪资系统将按规则自动扣除涉事课酬的 {complaintRatioPct}%（缺席课为 ₱0），无需在此录入固定扣款金额。
             </div>
           )}
           {measures.includes("扣款") && (
@@ -267,6 +284,7 @@ export function Processing({
   const [offsetMethod, setOffsetMethod] = useState<"学员好评抵消" | "优质上课片段抵消">("学员好评抵消");
   const [offsetRefId, setOffsetRefId] = useState("");
   const [offsetNote, setOffsetNote] = useState("");
+  const [savingAction, setSavingAction] = useState(false);
   const verifiedPraises = (indexes.feedbackByTeacherId.get(feedback.teacherId) ?? []).filter(
     (item) =>
       item.rating === "好评" &&
@@ -434,7 +452,9 @@ export function Processing({
           className="stack"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (
+            if (savingAction) return;
+            setSavingAction(true);
+            try {
               await run(
                 {
                   type: "feedback.offset",
@@ -451,9 +471,10 @@ export function Processing({
                   setOffsetRefId("");
                   setOffsetOpen(false);
                 },
-              )
-            )
-              return;
+              );
+            } finally {
+              setSavingAction(false);
+            }
           }}
         >
           <Field label="抵消方式" required>
@@ -496,9 +517,9 @@ export function Processing({
             />
           </Field>
           <div className="row wrap">
-            <Button onClick={() => setOffsetOpen(false)}>取消</Button>
-            <Button type="submit" variant="primary">
-              保存抵消记录
+            <Button disabled={savingAction} onClick={() => setOffsetOpen(false)}>取消</Button>
+            <Button type="submit" variant="primary" disabled={savingAction}>
+              {savingAction ? "保存中…" : "保存抵消记录"}
             </Button>
           </div>
         </form>
@@ -545,20 +566,27 @@ export function Processing({
           <div className="row wrap">
             <Button
               variant="primary"
-              onClick={async () =>
-                await run(
-                  {
-                    type: "feedback.customer",
-                    id: feedback.id,
-                    progress,
-                    result: customerResult,
-                    note: customerNote,
-                  },
-                  closeAction,
-                )
-              }
+              disabled={savingAction}
+              onClick={async () => {
+                if (savingAction) return;
+                setSavingAction(true);
+                try {
+                  await run(
+                    {
+                      type: "feedback.customer",
+                      id: feedback.id,
+                      progress,
+                      result: customerResult,
+                      note: customerNote,
+                    },
+                    closeAction,
+                  );
+                } finally {
+                  setSavingAction(false);
+                }
+              }}
             >
-              保存客服处理
+              {savingAction ? "保存中…" : "保存客服处理"}
             </Button>
             <Button
               onClick={() => {
@@ -626,21 +654,28 @@ export function Processing({
           <div className="row wrap">
             <Button
               variant="primary"
-              onClick={async () =>
-                await run(
-                  {
-                    type: "feedback.tm",
-                    id: feedback.id,
-                    jointVerdict: joint,
-                    result,
-                    date,
-                    note: tmNote,
-                  },
-                  closeAction,
-                )
-              }
+              disabled={savingAction}
+              onClick={async () => {
+                if (savingAction) return;
+                setSavingAction(true);
+                try {
+                  await run(
+                    {
+                      type: "feedback.tm",
+                      id: feedback.id,
+                      jointVerdict: joint,
+                      result,
+                      date,
+                      note: tmNote,
+                    },
+                    closeAction,
+                  );
+                } finally {
+                  setSavingAction(false);
+                }
+              }}
             >
-              保存 TM 判定
+              {savingAction ? "保存中…" : "保存 TM 判定"}
             </Button>
             <Button
               onClick={() => {
@@ -691,23 +726,29 @@ export function Processing({
             />
           </Field>
           <Button
-            disabled={!follow.trim()}
-            onClick={async () =>
-              await run(
-                {
-                  type: "feedback.followUp",
-                  id: feedback.id,
-                  section: followSection,
-                  content: follow,
-                },
-                () => {
-                  setFollow("");
-                  closeAction();
-                },
-              )
-            }
+            disabled={savingAction || !follow.trim()}
+            onClick={async () => {
+              if (savingAction) return;
+              setSavingAction(true);
+              try {
+                await run(
+                  {
+                    type: "feedback.followUp",
+                    id: feedback.id,
+                    section: followSection,
+                    content: follow,
+                  },
+                  () => {
+                    setFollow("");
+                    closeAction();
+                  },
+                );
+              } finally {
+                setSavingAction(false);
+              }
+            }}
           >
-            保存跟进
+            {savingAction ? "保存中…" : "保存跟进"}
           </Button>
           <Button
             onClick={() => {
@@ -747,6 +788,7 @@ function FeedbackContext({ feedback }: { feedback: FeedbackRecord }) {
   const indexes = getStateIndexes(data);
   const run = useBusinessAction();
   const [selecting, setSelecting] = useState(false);
+  const [linkingLesson, setLinkingLesson] = useState(false);
   const [selected, setSelected] = useState(feedback.lessonId);
   const [viewing, setViewing] = useState(false);
   const [history, setHistory] = useState(false);
@@ -808,22 +850,28 @@ function FeedbackContext({ feedback }: { feedback: FeedbackRecord }) {
         onClose={() => setSelecting(false)}
         footer={
           <>
-            <Button onClick={() => setSelecting(false)}>取消</Button>
+            <Button disabled={linkingLesson} onClick={() => setSelecting(false)}>取消</Button>
             <Button
               variant="primary"
-              disabled={selected === feedback.lessonId}
-              onClick={async () =>
-                await run(
-                  {
-                    type: "feedback.edit",
-                    id: feedback.id,
-                    feedback: { ...feedback, lessonId: selected },
-                  },
-                  () => setSelecting(false),
-                )
-              }
+              disabled={linkingLesson || selected === feedback.lessonId}
+              onClick={async () => {
+                if (linkingLesson) return;
+                setLinkingLesson(true);
+                try {
+                  await run(
+                    {
+                      type: "feedback.edit",
+                      id: feedback.id,
+                      feedback: { ...feedback, lessonId: selected },
+                    },
+                    () => setSelecting(false),
+                  );
+                } finally {
+                  setLinkingLesson(false);
+                }
+              }}
             >
-              保存关联
+              {linkingLesson ? "保存中…" : "保存关联"}
             </Button>
           </>
         }
@@ -930,6 +978,8 @@ export default function Feedback() {
   const [preview, setPreview] = useState<string | null>(null);
   const [closeModalOpen, setCloseModalOpen] = useState(false);
   const [closeNote, setCloseNote] = useState("");
+  const [closingFeedback, setClosingFeedback] = useState(false);
+  const [confirmingActionId, setConfirmingActionId] = useState<string | null>(null);
   const tab = params.get("tab") === "actions" ? "actions" : "records";
   const requestedView = params.get("view");
   const view = requestedView === "等我处理" ? "待处理" : requestedView || "全部";
@@ -1666,26 +1716,40 @@ export default function Feedback() {
                             <div className="row">
                               <Button
                                 size="xs"
-                                onClick={async () =>
-                                  await run({
-                                    type: "action.confirm",
-                                    id: action.id,
-                                    approve: true,
-                                  })
-                                }
+                                disabled={confirmingActionId === action.id}
+                                onClick={async () => {
+                                  if (confirmingActionId === action.id) return;
+                                  setConfirmingActionId(action.id);
+                                  try {
+                                    await run({
+                                      type: "action.confirm",
+                                      id: action.id,
+                                      approve: true,
+                                    });
+                                  } finally {
+                                    setConfirmingActionId(null);
+                                  }
+                                }}
                               >
                                 确认计入薪资
                               </Button>
                               <Button
                                 size="xs"
                                 variant="ghost"
-                                onClick={async () =>
-                                  await run({
-                                    type: "action.confirm",
-                                    id: action.id,
-                                    approve: false,
-                                  })
-                                }
+                                disabled={confirmingActionId === action.id}
+                                onClick={async () => {
+                                  if (confirmingActionId === action.id) return;
+                                  setConfirmingActionId(action.id);
+                                  try {
+                                    await run({
+                                      type: "action.confirm",
+                                      id: action.id,
+                                      approve: false,
+                                    });
+                                  } finally {
+                                    setConfirmingActionId(null);
+                                  }
+                                }}
                               >
                                 作废
                               </Button>
@@ -1726,27 +1790,33 @@ export default function Feedback() {
         width={480}
         footer={
           <>
-            <Button onClick={() => setCloseModalOpen(false)}>取消</Button>
+            <Button disabled={closingFeedback} onClick={() => setCloseModalOpen(false)}>取消</Button>
             <Button
               variant="primary"
+              disabled={closingFeedback}
               onClick={async () => {
-                if (!feedback) return;
-                await run(
-                  {
-                    type: "feedback.customer",
-                    id: feedback.id,
-                    progress: "已完成",
-                    result: feedback.customerResult || "处理成功",
-                    note:
-                      closeNote.trim() ||
-                      feedback.processNote ||
-                      "已与学员确认无异议，手动结单",
-                  },
-                  () => setCloseModalOpen(false),
-                );
+                if (!feedback || closingFeedback) return;
+                setClosingFeedback(true);
+                try {
+                  await run(
+                    {
+                      type: "feedback.customer",
+                      id: feedback.id,
+                      progress: "已完成",
+                      result: feedback.customerResult || "处理成功",
+                      note:
+                        closeNote.trim() ||
+                        feedback.processNote ||
+                        "已与学员确认无异议，手动结单",
+                    },
+                    () => setCloseModalOpen(false),
+                  );
+                } finally {
+                  setClosingFeedback(false);
+                }
               }}
             >
-              确认结单
+              {closingFeedback ? "结单中…" : "确认结单"}
             </Button>
           </>
         }

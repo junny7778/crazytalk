@@ -56,10 +56,16 @@ export default function TeacherFixedFreeView({
     if (!teacher) {
       return { startHour: 9, endHour: 22, slotsByDay: new Map<string, Set<string>>(), summaryLines: [] as string[] };
     }
-    const openStarts = teacher.availability.map((a) => toMinutes(a.start));
-    const openEnds = teacher.availability.map((a) => toMinutes(a.end));
+    const allAvailability = [
+      ...teacher.availability,
+      ...(teacher.pendingSchedule?.slots ?? []),
+    ];
+    const openStarts = allAvailability.map((a) => toMinutes(a.start));
+    const openEnds = allAvailability.map((a) =>
+      a.end === "23:59" ? 24 * 60 : toMinutes(a.end),
+    );
     const minH = openStarts.length
-      ? Math.max(6, Math.min(9, Math.floor(Math.min(...openStarts) / 60)))
+      ? Math.max(0, Math.min(9, Math.floor(Math.min(...openStarts) / 60)))
       : 9;
     const maxH = openEnds.length
       ? Math.min(24, Math.max(21, Math.ceil(Math.max(...openEnds) / 60)))

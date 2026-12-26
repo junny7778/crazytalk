@@ -1,3 +1,5 @@
+import { formatBeijingDateTime } from "./clock";
+
 export const STUDENT_FEEDBACK_MIN_WORDS = 80;
 export const STUDENT_FEEDBACK_CUTOFF_OPTION_COUNT = 6;
 
@@ -79,8 +81,11 @@ export function formatFeedbackDateShort(
   isoOrDate: string,
   lang: "zh" | "en",
 ): string {
-  const match = isoOrDate.match(/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])/);
-  if (!match) return isoOrDate.slice(0, 10);
+  const normalized = isoOrDate.includes("T")
+    ? formatBeijingDateTime(isoOrDate).slice(0, 10)
+    : isoOrDate;
+  const match = normalized.match(/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])/);
+  if (!match) return normalized.slice(0, 10);
   const month = Number(match[2]);
   const day = Number(match[3]);
   if (lang === "en") {

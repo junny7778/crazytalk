@@ -180,8 +180,8 @@ async function loadInClassMappings(
 }
 
 export async function settleCompletedLessons() {
+  configureBusinessClock();
   const preNow = Date.now();
-  configureBusinessClock(preNow);
   const preview = await readStateReadOnly();
   const previewMappings = await loadInClassMappings(
     database,

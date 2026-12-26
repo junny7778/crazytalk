@@ -15,10 +15,27 @@ const DemoEntry =
     ? null
     : React.lazy(() => import("./demoEntry"));
 
+function preferredLoadingLanguage(): "zh" | "en" {
+  try {
+    const stored = window.sessionStorage.getItem("ct-h5-login-lang");
+    if (stored === "en" || stored === "zh") return stored;
+    if (typeof navigator !== "undefined" && /^en\b/i.test(navigator.language)) {
+      return "en";
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return "zh";
+}
+
+function loadingMessage(zhText: string, enText: string): string {
+  return preferredLoadingLanguage() === "en" ? enText : zhText;
+}
+
 function LazyTeacherLogin(props: BusinessLoginProps) {
   return (
     <LazyLoadBoundary>
-      <Suspense fallback={<LoadingScreen message="正在加载登录页…" />}>
+      <Suspense fallback={<LoadingScreen message={loadingMessage("正在加载登录页…", "Loading sign-in…")} />}>
         <TeacherLoginPage {...props} />
       </Suspense>
     </LazyLoadBoundary>
@@ -30,18 +47,18 @@ const entry =
     <BusinessProvider
       portal="teacher"
       failureScreen={LoadingFailureScreen}
-      loadingScreen={<LoadingScreen message="正在加载业务数据…" />}
+      loadingScreen={<LoadingScreen message={loadingMessage("正在加载业务数据…", "Loading workspace…")} />}
       loginPage={LazyTeacherLogin}
     >
       <LazyLoadBoundary>
-        <Suspense fallback={<LoadingScreen message="正在加载老师端…" />}>
+        <Suspense fallback={<LoadingScreen message={loadingMessage("正在加载老师端…", "Loading teacher portal…")} />}>
           <App />
         </Suspense>
       </LazyLoadBoundary>
     </BusinessProvider>
   ) : (
     <LazyLoadBoundary>
-      <Suspense fallback={<LoadingScreen message="正在加载演示环境…" />}>
+      <Suspense fallback={<LoadingScreen message={loadingMessage("正在加载演示环境…", "Loading demo environment…")} />}>
         <DemoEntry />
       </Suspense>
     </LazyLoadBoundary>

@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { MemoryRouter, Routes, Route } from "react-router-dom";
@@ -208,12 +209,16 @@ describe("独立验收：老师反馈", () => {
         .getAllByRole("link", { name: "查看详情" })
         .map((e) => e.getAttribute("href")),
     ).toEqual(["/feedback/b", "/feedback/a"]);
-    await testAct(async () => { fireEvent.click(screen.getByRole("combobox", { name: "评价类型筛选" })); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("option", { name: "差评" })); });
+    const ratingTrigger = screen.getByRole("combobox", { name: "评价类型筛选" });
+    await testAct(async () => { fireEvent.click(ratingTrigger); });
+    const badOption = await screen.findByRole("option", { name: "差评" });
+    await testAct(async () => { fireEvent.click(badOption); });
     expect(screen.getAllByRole("row")).toHaveLength(2);
     expect(screen.getByText("需跟进互动")).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(ratingTrigger));
     await testAct(async () => { fireEvent.click(screen.getByRole("combobox", { name: "处理状态筛选" })); });
-    await testAct(async () => { fireEvent.click(screen.getByRole("option", { name: "已完成" })); });
+    const doneOption = await screen.findByRole("option", { name: "已完成" });
+    await testAct(async () => { fireEvent.click(doneOption); });
     expect(screen.getByText("没有符合条件的反馈记录")).toBeTruthy();
   });
 });

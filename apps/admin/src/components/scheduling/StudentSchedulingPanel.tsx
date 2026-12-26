@@ -357,7 +357,7 @@ export function StudentSchedulingPanel({
             {windowError && <small className="intent-window-error" role="status">{windowError}</small>}
           </section>
           {error && (
-            <p role="alert" className="error-text">
+            <p role="alert" className="danger">
               {error}
             </p>
           )}

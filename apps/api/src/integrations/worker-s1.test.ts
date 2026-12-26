@@ -509,4 +509,200 @@ describe("S1: ClassIn 建课明确失败后取消课次与后续换老师闭环"
     expect(stateRef.state!.lessons[0].syncState).toBe("pending");
     expect(stateRef.jobs[0].status).toBe("pending");
   });
+
+  it("QA-12: create 在 setStep 前失败后取消课程，cancel 任务判定 neverCreated 一次成功并释放课时", async () => {
+    const lesson = stateRef.state!.lessons[0]!;
+    lesson.status = "已取消";
+    lesson.sync = "处理中";
+    lesson.syncState = "pending";
+    // 历史 create 任务在 setStep 前失败（attempts=1, 无 classinStep, 无 verification）并已被 superseded
+    stateRef.jobs.push(
+      {
+        id: "job-create-prestep-fail",
+        operationId: "op-create-pre",
+        lessonId: lesson.id,
+        classLocalId: null,
+        operation: "create",
+        status: "superseded",
+        attempts: 1,
+        retryAt: null,
+        createdAt: new Date("2026-12-25T04:00:00Z"),
+        error: "请先关联老师和学员的 ClassIn UID",
+        payload: { ...lesson, status: "未开始" },
+      },
+      {
+        id: "job-cancel-after-prestep",
+        operationId: "op-cancel-pre",
+        lessonId: lesson.id,
+        classLocalId: null,
+        operation: "cancel",
+        status: "pending",
+        attempts: 0,
+        retryAt: null,
+        createdAt: new Date("2026-12-25T05:00:00Z"),
+        error: null,
+        payload: { ...lesson },
+      },
+    );
+
+    await processClassInJob();
+    expect(stateRef.jobs[1]!.status).toBe("completed");
+    expect(stateRef.state!.lessons[0]!.sync).toBe("已同步");
+    expect(stateRef.state!.lessons[0]!.syncState).toBe("completed");
+  });
+
+  it("QA-13: resumeCommandOperation 重试已落库的取消/排课同步不受当前 3h 窗口或后续锁课拦截", async () => {
+    const ops = stateRef.state!.accounts.find((a) => a.id === "u2")!;
+    const student = stateRef.state!.students.find((s) => s.ownerAccountId === ops.id)!;
+    const teacher = stateRef.state!.teachers.find((t) => t.team === ops.team) ?? stateRef.state!.teachers[0]!;
+    const lesson = stateRef.state!.lessons[0]!;
+    lesson.studentId = student.id;
+    lesson.teacherId = teacher.id;
+    lesson.date = "2026-12-26";
+    lesson.time = "23:00";
+    lesson.status = "已取消";
+    lesson.sync = "未同步";
+    lesson.syncState = "failed";
+    lesson.syncRetryable = true;
+
+    // 1. T-3.5h 取消命令（未写 cancelledAt），后续进入 T-2h 且学员无免扣权益，重试同步仍应成功放行
+    stateRef.jobs.push({
+      id: "job-cancel-retry-qa13",
+      operationId: "op-cancel-qa13",
+      lessonId: lesson.id,
+      classLocalId: null,
+      operation: "cancel",
+      status: "failed",
+      attempts: 1,
+      retryAt: null,
+      createdAt: new Date("2026-12-26T11:30:00Z"),
+      error: "ClassIn HTTP 502",
+      payload: { ...lesson },
+    });
+    const cancelCmdRecord = {
+      id: "op-cancel-qa13",
+      accountId: ops.id,
+      command: {
+        type: "lesson.cancel",
+        id: lesson.id,
+        responsibility: "学员",
+        kind: "学员请假",
+        reason: "提前3.5h取消但ClassIn瞬时失败",
+      },
+      message: "已取消",
+      createdAt: new Date("2026-12-26T11:30:00Z"),
+    };
+    await resumeCommandOperation(
+      mockDb as never,
+      cancelCmdRecord as never,
+      stateRef.state!,
+      { accountId: ops.id, roleId: ops.roleId, name: ops.name },
+    );
+    expect(stateRef.jobs[0]!.status).toBe("pending");
+
+    // 2. 排课后该时段被管理员加锁，原操作人重试建课同步仍应成功放行
+    stateRef.jobs.length = 0;
+    lesson.status = "未开始";
+    lesson.sync = "未同步";
+    lesson.syncState = "failed";
+    lesson.syncRetryable = true;
+    stateRef.state!.teacherSlotLocks = [
+      {
+        id: "lock-after-sched",
+        teacherId: teacher.id,
+        kind: "single",
+        date: lesson.date,
+        time: lesson.time,
+        status: "locked",
+        lockedBy: "管理员",
+        lockedByAccountId: "u1",
+        lockNote: "",
+        assignNote: "",
+        lockedAt: "2026-12-26T00:00:00Z",
+        updatedAt: "2026-12-26T00:00:00Z",
+      },
+    ];
+    stateRef.jobs.push({
+      id: "job-create-retry-qa13",
+      operationId: "op-create-qa13",
+      lessonId: lesson.id,
+      classLocalId: null,
+      operation: "create",
+      status: "failed",
+      attempts: 1,
+      retryAt: null,
+      createdAt: new Date("2026-12-26T10:00:00Z"),
+      error: "ClassIn HTTP 502",
+      payload: { ...lesson },
+    });
+    const schedCmdRecord = {
+      id: "op-create-qa13",
+      accountId: ops.id,
+      command: {
+        type: "lesson.schedule",
+        studentId: student.id,
+        teacherId: teacher.id,
+        kind: "临时课",
+        material: lesson.material,
+        duration: 25,
+        slots: [{ date: lesson.date, time: lesson.time }],
+      },
+      message: "已排课",
+      createdAt: new Date("2026-12-26T10:00:00Z"),
+    };
+    await resumeCommandOperation(
+      mockDb as never,
+      schedCmdRecord as never,
+      stateRef.state!,
+      { accountId: ops.id, roleId: ops.roleId, name: ops.name },
+    );
+    expect(stateRef.jobs[0]!.status).toBe("pending");
+  });
+
+  it("QA-28: create 写回时课节已转为待确认（未取消），仍正确回写 sync=已同步 不卡处理中", async () => {
+    const lesson = stateRef.state!.lessons[0]!;
+    const teacher = stateRef.state!.teachers.find((t) => t.id === lesson.teacherId)!;
+    teacher.classInUid = "10001";
+    stateRef.state!.classInAccounts = [
+      {
+        id: "cia-qa28",
+        phone: "13800000028",
+        uid: "20001",
+        studentIds: [lesson.studentId],
+      },
+    ];
+    lesson.status = "待确认";
+    lesson.sync = "处理中";
+    lesson.syncState = "pending";
+    stateRef.mappings.push({
+      lessonId: lesson.id,
+      classLocalId: "cls-local-qa28",
+      courseId: "99001",
+      classId: null,
+      activityId: null,
+      teacherUid: "10001",
+      studentUid: "20001",
+    });
+    stateRef.jobs.push({
+      id: "job-create-qa28",
+      operationId: "op-create-qa28",
+      lessonId: lesson.id,
+      classLocalId: "cls-local-qa28",
+      operation: "create",
+      status: "pending",
+      attempts: 0,
+      retryAt: null,
+      createdAt: new Date("2026-12-26T00:00:00Z"),
+      error: null,
+      payload: { ...lesson, status: "未开始" },
+    });
+
+    await processClassInJob(async () => ({
+      callV2: async () => ({ classId: "556677", activityId: "889900" }),
+    }) as never);
+
+    expect(stateRef.jobs[0]!.status).toBe("completed");
+    expect(stateRef.state!.lessons[0]!.sync).toBe("已同步");
+    expect(stateRef.state!.lessons[0]!.syncState).toBe("completed");
+  });
 });

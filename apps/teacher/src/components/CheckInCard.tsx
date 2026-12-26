@@ -169,26 +169,36 @@ export function CheckInCard() {
     variantClass = "donehero";
     showClockArt = false;
     headIcon = <BookOpen size={17} />;
-    headTitle = t("nextLessonHeader");
     const isLate = liveStatus.record?.status === "late";
     flagText = isLate ? t("checkInLateBadge") : t("checkInDoneBadge");
-    const targetLesson = nextUpcomingLesson ?? firstLesson;
-    mainDisplay = targetLesson?.time || mainDisplay;
-    const studentName = targetLesson
-      ? students.find((s) => s.id === targetLesson.studentId)?.name || ""
-      : "";
-    subTitle = targetLesson
-      ? `${studentName} · ${targetLesson.material}`
-      : "";
     const clockTime = formatBeijingClock(liveStatus.record?.checkedInAt);
     noteText = isLate
       ? `${clockTime ? `${clockTime} ` : ""}${t("checkInCheckedLateDesc")}${firstLesson?.time || ""}`
       : `${clockTime ? `${clockTime} ` : ""}${t("checkInCheckedOnTimeDesc")}`;
-    ctaLabel = t("viewLessonBtn");
-    onCtaClick = () => {
-      if (targetLesson) go(`/lessons/${targetLesson.id}`);
-      else go("/schedule");
-    };
+
+    if (nextTodayLesson) {
+      headTitle = t("nextLessonHeader");
+      mainDisplay = nextTodayLesson.time;
+      const studentName =
+        students.find((s) => s.id === nextTodayLesson.studentId)?.name || "";
+      subTitle = `${studentName} · ${nextTodayLesson.material}`;
+      ctaLabel = t("viewLessonBtn");
+      onCtaClick = () => go(`/lessons/${nextTodayLesson.id}`);
+    } else if (nextUpcomingLesson) {
+      headTitle = t("nextLessonHeader");
+      mainDisplay = `${nextUpcomingLesson.date.slice(5).replace("-", "/")} ${nextUpcomingLesson.time}`;
+      const studentName =
+        students.find((s) => s.id === nextUpcomingLesson.studentId)?.name || "";
+      subTitle = `${t("noLessonsToday")} · ${studentName} · ${nextUpcomingLesson.material}`;
+      ctaLabel = t("viewLessonBtn");
+      onCtaClick = () => go(`/lessons/${nextUpcomingLesson.id}`);
+    } else {
+      headTitle = t("checkInHeader");
+      mainDisplay = t("noLessonsToday");
+      subTitle = t("noLessonsTodayHint");
+      ctaLabel = t("viewScheduleBtn");
+      onCtaClick = () => go("/schedule");
+    }
   } else {
     variantClass = "closedhero";
     showClockArt = true;
@@ -199,7 +209,12 @@ export function CheckInCard() {
     onCtaClick = () => go("/me/attendance");
   }
 
-  if (!subTitle && firstLesson && liveStatus.phase !== "no_lesson") {
+  if (
+    !subTitle &&
+    firstLesson &&
+    liveStatus.phase !== "no_lesson" &&
+    !(liveStatus.phase === "checked_in" && !nextTodayLesson)
+  ) {
     const firstStudent =
       students.find((s) => s.id === firstLesson.studentId)?.name || "";
     subTitle = `${t("firstLessonLabel")}${firstStudent} · ${firstLesson.material}`;

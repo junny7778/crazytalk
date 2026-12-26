@@ -24,6 +24,7 @@ import {
 import {
   DEMO_TODAY,
   effectiveTeacherOfficeRate,
+  formatBeijingDateTime,
   halfMonthStatement,
   payrollReadiness,
   payDates,
@@ -1687,7 +1688,10 @@ function sourceLabel(row: PayEntry, data: DemoState, name: string) {
     return [date, ...names, "续费订单"].join(" · ");
   }
   if (row.key.startsWith("action:")) return row.date + " · 扣款记录";
-  return row.date.slice(0, 10) + " · 人工调整记录";
+  const adjDate = row.date.includes("T")
+    ? formatBeijingDateTime(row.date).slice(0, 10)
+    : row.date.slice(0, 10);
+  return adjDate + " · 人工调整记录";
 }
 
 const setupEntryKeys = new Set(["mode", "office", "teacher-rate", "schedule"]);
@@ -2201,7 +2205,14 @@ function buildStatementLedgerLines(
           ? row.source
           : undefined);
       const lesson = lessonId ? lessonById.get(lessonId) : undefined;
-      const date = setupEntryKeys.has(row.key) ? "" : row.date.slice(0, 10);
+      const bjDateTime = row.date.includes("T")
+        ? formatBeijingDateTime(row.date)
+        : "";
+      const date = setupEntryKeys.has(row.key)
+        ? ""
+        : bjDateTime
+          ? bjDateTime.slice(0, 10)
+          : row.date.slice(0, 10);
       const slotTime = isOpSlotEntry(row) ? row.source.slice(0, 5) : "";
       const classTime = lesson
         ? date === lesson.date
@@ -2214,7 +2225,7 @@ function buildStatementLedgerLines(
         key: row.key,
         date,
         time:
-          row.date.slice(11, 16) ||
+          (bjDateTime ? bjDateTime.slice(11, 16) : row.date.slice(11, 16)) ||
           (lesson?.date === date ? lesson.time : slotTime),
         classTime,
         type: ledgerType(row),

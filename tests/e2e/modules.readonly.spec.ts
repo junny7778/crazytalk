@@ -16,7 +16,7 @@ test("业务管理模块只读导航、学员导出与刷新", async ({ page }) 
   }
   await page.getByRole("link", { name: "学员中心", exact: true }).click();
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "导出数据", exact: true }).click();
+  await page.getByRole("button", { name: "导出学员数据", exact: true }).click();
   const file = await download;
   expect(await file.failure()).toBeNull();
   await file.saveAs("test-results/business-students-export.xlsx");

@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { gzipSync } from "node:zlib";
+import { UnauthorizedException } from "@nestjs/common";
 import {
   canBusiness,
   scopeState,
   type BusinessIdentity,
 } from "../../../packages/shared/src/access";
 import { buildAdminTodos } from "../../../packages/shared/src/adminWork";
+import { beijingDateString } from "../../../packages/shared/src/checkIn";
+import { operationsNow } from "../../../packages/shared/src/clock";
 import { resolveAccountVisibility } from "../../../packages/shared/src/organization";
 import { isExternalScope, type DemoState } from "../../../packages/shared/src/model";
 import { TEACHER_SLOT_LOCK_PERMISSION } from "../../../packages/shared/src/teacherSlotLocks";
@@ -29,14 +32,35 @@ type FullCacheEntry = {
   scopeHash: string;
   payrollRevision: number;
   revision: number;
+  expiresAt: number;
 };
 
 const MAX_FULL_STATE_CACHE = 40;
+const FULL_STATE_CACHE_TTL_MS = 30_000;
 const fullStateCache = new Map<string, FullCacheEntry>();
 
-function getCachedFullState(cacheKey: string): FullCacheEntry | undefined {
+function nextBeijingMidnightMs(nowMs: number): number {
+  const today = beijingDateString(nowMs);
+  const midnightMs = Date.parse(`${today}T00:00:00+08:00`);
+  return Number.isFinite(midnightMs)
+    ? midnightMs + 86_400_000
+    : nowMs + FULL_STATE_CACHE_TTL_MS;
+}
+
+export function clearFullStateCache() {
+  fullStateCache.clear();
+}
+
+function getCachedFullState(
+  cacheKey: string,
+  nowMs = operationsNow(),
+): FullCacheEntry | undefined {
   const existing = fullStateCache.get(cacheKey);
   if (!existing) return undefined;
+  if (nowMs >= existing.expiresAt) {
+    fullStateCache.delete(cacheKey);
+    return undefined;
+  }
   fullStateCache.delete(cacheKey);
   fullStateCache.set(cacheKey, existing);
   return existing;
@@ -75,6 +99,7 @@ export function computeScopeHash(
     so: account?.so ?? "",
     enabled: account?.enabled ?? false,
     permissions: role?.permissions ?? [],
+    beijingDate: beijingDateString(operationsNow()),
   });
   return createHash("sha256").update(material).digest("hex").slice(0, 16);
 }
@@ -105,8 +130,9 @@ export function getOrBuildScopedFullCache(
   language: "zh" | "en",
   scopeHash: string,
 ): FullCacheEntry {
+  const nowMs = operationsNow();
   const cacheKey = `${snapshot.fingerprint}:${snapshot.revision}:${scopeHash}`;
-  const cached = getCachedFullState(cacheKey);
+  const cached = getCachedFullState(cacheKey, nowMs);
   if (cached) return cached;
 
   const scoped = scopeState(snapshot.state, identity);
@@ -126,6 +152,7 @@ export function getOrBuildScopedFullCache(
     scopeHash,
     payrollRevision: snapshot.payrollRevision,
     revision: snapshot.revision,
+    expiresAt: Math.min(nowMs + FULL_STATE_CACHE_TTL_MS, nextBeijingMidnightMs(nowMs)),
   };
   setCachedFullState(cacheKey, entry);
   return entry;
@@ -304,11 +331,60 @@ export function tryBuildScopedDelta(
         )
       : null;
     const canAudit = canBusiness(state, identity, "audit.view");
+    const canFeedbackView =
+      Boolean(teacherId) || canBusiness(state, identity, "feedback.view");
+    const canPayrollView = canBusiness(state, identity, "payroll.view");
+    const canPayAmount =
+      Boolean(teacherId) || canBusiness(state, identity, "field.pay_amount");
+    const canStudentView =
+      Boolean(teacherId) || canBusiness(state, identity, "student.view");
+    const canLessonView =
+      Boolean(teacherId) || canBusiness(state, identity, "lesson.view");
+    const canSeePay =
+      Boolean(teacherId) || (canPayrollView && canPayAmount);
     const canViewLeaveReason =
       Boolean(teacherId) ||
       canBusiness(state, identity, "teacher.view") ||
       canBusiness(state, identity, "schedule.view") ||
       canBusiness(state, identity, "schedule.teacher.view");
+    const canTeacherSlotLocks = !teacherId && !vis.isChannel && !vis.isSoa;
+    const canTeacherSlotLockLogs =
+      canTeacherSlotLocks &&
+      (canBusiness(state, identity, "teacher.view") ||
+        canBusiness(state, identity, "schedule.view") ||
+        canBusiness(state, identity, "schedule.teacher.view") ||
+        canBusiness(state, identity, TEACHER_SLOT_LOCK_PERMISSION));
+
+    const isCollectionHidden = (ck: StateCollectionKey): boolean => {
+      switch (ck) {
+        case "feedback":
+          return !canFeedbackView;
+        case "actions":
+          return !teacherId && !canFeedbackView && !canPayrollView;
+        case "tasks":
+        case "referrals":
+        case "renewals":
+          return Boolean(teacherId) || !canStudentView;
+        case "reports":
+          return !teacherId && !canStudentView && !canLessonView;
+        case "teacherSlotLocks":
+          return !canTeacherSlotLocks;
+        case "teacherSlotLockLogs":
+          return !canTeacherSlotLockLogs;
+        default:
+          return false;
+      }
+    };
+
+    const VISIBILITY_MUTABLE_COLLECTIONS = new Set<StateCollectionKey>([
+      "feedback",
+      "announcements",
+      "tasks",
+      "referrals",
+      "teacherCheckIns",
+      "renewals",
+      "catalog",
+    ]);
 
     const filterRow = (ck: StateCollectionKey, raw: unknown): unknown | null => {
       const row = raw as Record<string, unknown>;
@@ -334,6 +410,7 @@ export function tryBuildScopedDelta(
           return raw;
         }
         case "feedback": {
+          if (!canFeedbackView) return null;
           if (
             !studentIds.has(String(row.studentId)) ||
             (teacherId &&
@@ -344,7 +421,9 @@ export function tryBuildScopedDelta(
           ) {
             return null;
           }
-          if (!teacherId) return raw;
+          if (!teacherId) {
+            return canSeePay ? raw : { ...row, tmPayRuleVersion: undefined };
+          }
           return {
             ...row,
             owner: "",
@@ -375,11 +454,15 @@ export function tryBuildScopedDelta(
             ? raw
             : null;
         case "reports":
+          if (!teacherId && !canStudentView && !canLessonView) return null;
           return lessonIds.has(String(row.lessonId)) ? raw : null;
         case "tasks":
-          return !teacherId && studentIds.has(String(row.studentId)) ? raw : null;
+          return !teacherId && canStudentView && studentIds.has(String(row.studentId))
+            ? raw
+            : null;
         case "referrals":
           return !teacherId &&
+            canStudentView &&
             studentIds.has(String(row.studentId)) &&
             studentIds.has(String(row.referrerStudentId))
             ? raw
@@ -390,7 +473,14 @@ export function tryBuildScopedDelta(
               ? raw
               : { ...row, reason: "" }
             : null;
-        case "actions":
+        case "actions": {
+          if (!teacherId && !canFeedbackView && !canPayrollView) return null;
+          const visibleAction = teacherId
+            ? row.teacherId === teacherId
+            : teacherIds.has(String(row.teacherId));
+          if (!visibleAction) return null;
+          return !teacherId && !canPayAmount ? { ...row, amount: 0 } : raw;
+        }
         case "teacherMessages":
         case "trainingAttempts":
           return (teacherId ? row.teacherId === teacherId : teacherIds.has(String(row.teacherId)))
@@ -423,7 +513,7 @@ export function tryBuildScopedDelta(
             ? raw
             : null;
         case "renewals": {
-          if (teacherId || !canBusiness(state, identity, "student.view")) {
+          if (teacherId || !canStudentView) {
             return null;
           }
           const rStudentIds = Array.isArray(row.studentIds)
@@ -432,23 +522,13 @@ export function tryBuildScopedDelta(
           return rStudentIds.some((id) => studentIds.has(id)) ? raw : null;
         }
         case "teacherSlotLocks": {
-          if (teacherId || vis.isChannel || vis.isSoa) {
+          if (!canTeacherSlotLocks) {
             return null;
           }
           return teacherIds.has(String(row.teacherId)) ? raw : null;
         }
         case "teacherSlotLockLogs": {
-          if (
-            teacherId ||
-            vis.isChannel ||
-            vis.isSoa ||
-            !(
-              canBusiness(state, identity, "teacher.view") ||
-              canBusiness(state, identity, "schedule.view") ||
-              canBusiness(state, identity, "schedule.teacher.view") ||
-              canBusiness(state, identity, TEACHER_SLOT_LOCK_PERMISSION)
-            )
-          ) {
+          if (!canTeacherSlotLockLogs) {
             return null;
           }
           return teacherIds.has(String(row.teacherId)) ? raw : null;
@@ -459,10 +539,16 @@ export function tryBuildScopedDelta(
     };
 
     for (const [ck, diffs] of byKey.entries()) {
+      if (isCollectionHidden(ck)) continue;
       const merged = mergeCollectionDeltas(ck, diffs);
       if (!merged) continue;
-      // For restricted views, if an updated item's visibility could have changed, fall back safely if needed;
-      // filterRow keeps exact visible subset.
+      if (merged.updated.length > 0 && VISIBILITY_MUTABLE_COLLECTIONS.has(ck)) {
+        // Visibility of updated rows (e.g. feedback becoming completed, announcement deactivated,
+        // task reassigned, check-in alert recipients changed) can cross the client's visible boundary.
+        // Fall back to a fresh scoped full snapshot so newly visible rows are never dropped and
+        // newly hidden rows are cleanly removed without leaking invisible IDs.
+        return null;
+      }
       const prepended = merged.prepended
         .map((r) => filterRow(ck, r))
         .filter((r): r is unknown => r !== null);
@@ -535,14 +621,14 @@ export function buildScopedSyncResult(
     (item) => item.id === identity.accountId && item.enabled,
   );
   if (!account || account.roleId !== identity.roleId) {
-    throw new Error("账号已停用或权限已变化");
+    throw new UnauthorizedException("账号已停用或权限已变化");
   }
   if (
     identity.roleId === "teacher" &&
     (!identity.teacherId ||
       !snapshot.state.teachers.some((item) => item.id === identity.teacherId))
   ) {
-    throw new Error("老师登录账号尚未关联档案");
+    throw new UnauthorizedException("老师登录账号尚未关联档案");
   }
 
   const scopeHash = computeScopeHash(snapshot.state, identity, language);

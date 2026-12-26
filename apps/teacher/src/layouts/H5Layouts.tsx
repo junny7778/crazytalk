@@ -142,7 +142,7 @@ export function SubpageShell({
         >
           <ArrowLeft size={19} />
         </button>
-        <strong>{title}</strong>
+        <h1 className="th5-secbar-title">{title}</h1>
       </header>
       <main className={`th5-content ${stickyCta ? "with-footer" : ""}`}>
         {children}

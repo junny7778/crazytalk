@@ -164,7 +164,7 @@ export default function TeacherSchedule({ teacherId }: { teacherId: string }) {
         />
       ) : (
         <>
-          <div className="table-wrap">
+          <div className="table-wrap teacher-schedule-lessons-table">
             <table>
               <thead>
                 <tr>

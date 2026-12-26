@@ -17,7 +17,11 @@ import { defaultPayRules, type HalfMonthRecord, type PayEntry } from "./halfMont
 import { studentImportMatches } from "./domain";
 import { resolveAccountVisibility, studentInScope } from "./organization";
 import { getStudentCancelEntitlement, sharedBalanceGroup } from "./packageBalances";
-import { mapLegacyConclusionToOutcomeCode } from "./lessonOutcome";
+import {
+  mapCancelKindToCategory,
+  mapLegacyConclusionToOutcomeCode,
+  supportsStudentWaiverCode,
+} from "./lessonOutcome";
 import { withScopedReservations } from "./scheduleCredits";
 import { canNotifyOffboardStudent } from "./teacherOffboard";
 import { buildAdminTodos } from "./adminWork";
@@ -149,7 +153,7 @@ export function assertCommandAccess(
   state: DemoState,
   identity: BusinessIdentity,
   command: Command,
-  options?: { skipBookingTimeRules?: boolean },
+  options?: { skipBookingTimeRules?: boolean; isSyncRetry?: boolean },
 ) {
   const account = state.accounts.find(
     (item) => item.id === identity.accountId && item.enabled,
@@ -398,33 +402,59 @@ export function assertCommandAccess(
     params: {
       waived?: boolean;
       waiverMode?: "none" | "entitlement" | "leader_override";
+      decision?: string;
+      deduct?: boolean;
+      requiresWaiverIfNoDeduct?: boolean;
+      preserveExistingWaiver?: boolean;
     },
+    batchUsage?: Map<string, number>,
   ) => {
     if (!targetLesson) return;
+    const requestsNoDeduct =
+      Boolean(params.requiresWaiverIfNoDeduct) &&
+      (params.decision === "不扣" || params.deduct === false) &&
+      !params.preserveExistingWaiver;
+    if (requestsNoDeduct && params.waiverMode === "none") {
+      throw new CommandAccessError(
+        "该课程结果默认扣课，不扣课必须使用新购免扣权益或教务组长特批",
+      );
+    }
     const wantsWaiver =
       params.waiverMode === "entitlement" ||
       params.waiverMode === "leader_override" ||
-      (params.waiverMode === undefined && Boolean(params.waived));
+      (params.waiverMode === undefined && Boolean(params.waived)) ||
+      requestsNoDeduct;
     if (!wantsWaiver) return;
     const entitlement = getStudentCancelEntitlement(
       state,
       targetLesson.studentId,
       targetLesson.id,
     );
+    const groupKey = [...sharedBalanceGroup(state, targetLesson.studentId).members]
+      .sort()
+      .join(",");
+    const usedInBatch = batchUsage?.get(groupKey) ?? 0;
+    const effectiveRemaining = Math.max(0, entitlement.remaining - usedInBatch);
     if (params.waiverMode === "leader_override") {
       if (!can("lesson.waive_extra"))
         throw new CommandAccessError("二次及以上免扣课时仅教务组长或管理员可特批");
-    } else if (entitlement.remaining <= 0) {
+    } else if (effectiveRemaining <= 0) {
       if (params.waiverMode === "entitlement")
         throw new Error("当前学员没有可用的新购免扣权益");
       if (!can("lesson.waive_extra"))
         throw new CommandAccessError(
           "当前学员新购免扣权益已用完，二次及以上免扣需教务组长特批",
         );
+      throw new CommandAccessError(
+        "当前学员新购免扣权益已用完，二次及以上免扣需显式选择教务组长特批",
+      );
+    } else if (batchUsage) {
+      batchUsage.set(groupKey, usedInBatch + 1);
     }
   };
   if (
     !options?.skipBookingTimeRules &&
+    !options?.isSyncRetry &&
     (command.type === "lesson.schedule" || command.type === "slot.lock")
   ) {
     const canOverride = can(BOOKING_OVERRIDE_PERMISSION);
@@ -452,7 +482,10 @@ export function assertCommandAccess(
       );
     }
   }
-  if (command.type === "lesson.schedule" || command.type === "slot.lock") {
+  if (
+    !options?.isSyncRetry &&
+    (command.type === "lesson.schedule" || command.type === "slot.lock")
+  ) {
     const targetSlots =
       command.type === "lesson.schedule"
         ? command.slots.map((slot) => ({
@@ -472,37 +505,52 @@ export function assertCommandAccess(
       );
     }
   }
-  if (command.type === "lesson.cancel" || command.type === "lesson.verifyCancel") {
+  if (
+    !options?.isSyncRetry &&
+    (command.type === "lesson.cancel" || command.type === "lesson.verifyCancel")
+  ) {
     const targetLesson = state.lessons.find((item) => item.id === command.id);
-    const isStudentLeave =
-      command.responsibility === "学员" &&
-      (command.outcomeCategory === "student_leave" ||
-        command.outcomeCategory === "student_cancel" ||
-        (!command.outcomeCategory &&
-          (command.kind === "学员请假" ||
-            command.kind === "学员取消" ||
-            !command.kind)));
-    if (targetLesson && isStudentLeave) {
+    if (targetLesson) {
       const cancelAt =
         command.cancelledAt || new Date(schedulingNow()).toISOString();
       const leadMinutes =
         (Date.parse(targetLesson.date + "T" + targetLesson.time + ":00+08:00") -
           Date.parse(cancelAt)) /
         60000;
-      if (Number.isFinite(leadMinutes) && leadMinutes < 180) {
+      const resolvedCategory =
+        command.outcomeCategory ??
+        mapCancelKindToCategory(
+          command.kind,
+          command.responsibility,
+          Number.isFinite(leadMinutes) ? leadMinutes : 9999,
+        );
+      const isStudentLeave =
+        command.responsibility === "学员" &&
+        (resolvedCategory === "student_leave" ||
+          resolvedCategory === "student_cancel");
+      if (isStudentLeave && Number.isFinite(leadMinutes) && leadMinutes < 180) {
         if (command.type === "lesson.cancel") {
           const entitlement = getStudentCancelEntitlement(
             state,
             targetLesson.studentId,
             targetLesson.id,
           );
-          if (entitlement.remaining <= 0 && !can("lesson.waive_extra")) {
+          if (command.waiverMode === "leader_override") {
+            if (!can("lesson.waive_extra")) {
+              throw new CommandAccessError("二次及以上免扣课时仅教务组长或管理员可特批");
+            }
+          } else if (entitlement.remaining <= 0) {
+            if (command.waiverMode === "entitlement") {
+              throw new Error("当前学员没有可用的新购免扣权益");
+            }
+            if (!can("lesson.waive_extra")) {
+              throw new CommandAccessError(
+                "距离开课不足 3 小时且学员无可用免扣权益，不可取消（仅教务组长或管理员可特批免扣取消）",
+              );
+            }
             throw new CommandAccessError(
-              "距离开课不足 3 小时且学员无可用免扣权益，不可取消（仅教务组长或管理员可特批免扣取消）",
+              "距离开课不足 3 小时且学员无可用免扣权益，请显式使用教务组长特批免扣",
             );
-          }
-          if (command.waiverMode === "leader_override" && !can("lesson.waive_extra")) {
-            throw new CommandAccessError("二次及以上免扣课时仅教务组长或管理员可特批");
           }
         } else {
           enforceStudentWaiverAccess(targetLesson, command);
@@ -510,7 +558,8 @@ export function assertCommandAccess(
       }
     }
   }
-  if (command.type === "lesson.resolve") {
+  if (!options?.isSyncRetry && command.type === "lesson.resolve") {
+    const batchUsage = new Map<string, number>();
     for (const lid of command.ids) {
       const targetLesson = state.lessons.find((item) => item.id === lid);
       const resolvedCode =
@@ -528,16 +577,19 @@ export function assertCommandAccess(
               ? "in_both_absent"
               : "in_student_absent"
             : undefined);
-      if (
-        resolvedCode === "pre_student_cancel_lt_3h" ||
-        resolvedCode === "in_student_absent" ||
-        resolvedCode === "in_both_absent"
-      ) {
-        enforceStudentWaiverAccess(targetLesson, command);
+      if (resolvedCode && supportsStudentWaiverCode(resolvedCode)) {
+        enforceStudentWaiverAccess(
+          targetLesson,
+          { ...command, requiresWaiverIfNoDeduct: true },
+          batchUsage,
+        );
       }
     }
   }
-  if (command.type === "lesson.incident" || command.type === "lesson.correct") {
+  if (
+    !options?.isSyncRetry &&
+    (command.type === "lesson.incident" || command.type === "lesson.correct")
+  ) {
     const targetLesson = state.lessons.find((item) => item.id === command.id);
     const resolvedCode =
       command.outcomeCode ??
@@ -545,13 +597,22 @@ export function assertCommandAccess(
         ? mapLegacyConclusionToOutcomeCode(command.reason, targetLesson)
         : command.attendance === "学员缺席"
           ? "in_student_absent"
-          : undefined);
-    if (
-      resolvedCode === "pre_student_cancel_lt_3h" ||
-      resolvedCode === "in_student_absent" ||
-      resolvedCode === "in_both_absent"
-    ) {
-      enforceStudentWaiverAccess(targetLesson, command);
+          : command.attendance === undefined
+            ? targetLesson?.outcome?.code
+            : mapLegacyConclusionToOutcomeCode(command.attendance, targetLesson));
+    if (resolvedCode && supportsStudentWaiverCode(resolvedCode)) {
+      const preserveExistingWaiver =
+        command.type === "lesson.correct" &&
+        command.outcomeCode === undefined &&
+        command.attendance === undefined &&
+        command.waiverMode === undefined &&
+        command.waived === undefined &&
+        Boolean(targetLesson?.outcome?.waived);
+      enforceStudentWaiverAccess(targetLesson, {
+        ...command,
+        requiresWaiverIfNoDeduct: true,
+        preserveExistingWaiver,
+      });
     }
   }
   if (command.type === "lesson.resolve" || command.type === "lesson.cancelBatch")
@@ -562,6 +623,9 @@ export function assertCommandAccess(
     checkStudent(
       state.feedback.find((item) => item.id === command.id)?.studentId,
     );
+  if (command.type === "studentFeedback.save") {
+    checkStudent(command.feedback.studentId);
+  }
   if (command.type === "feedback.create" || command.type === "feedback.edit") {
     checkStudent(command.feedback.studentId);
     if (command.feedback.lessonId) {
@@ -736,6 +800,8 @@ export function assertCommandAccess(
     if ("id" in command && command.type.startsWith("feedback."))
       return state.feedback.find((item) => item.id === command.id)?.teacherId;
     if (command.type === "feedback.create" || command.type === "feedback.edit")
+      return command.feedback.teacherId;
+    if (command.type === "studentFeedback.save")
       return command.feedback.teacherId;
     if (command.type === "leave.request") return command.leave.teacherId;
     if (
@@ -1007,7 +1073,7 @@ export function scopeState(
     }
     return state.accounts;
   })();
-  const todayBeijing = beijingDateString();
+  const todayBeijing = beijingDateString(schedulingNow());
   const teacherFirstLessonTimes =
     !hideExternalTodos && identity.roleId !== "admin"
       ? (() => {

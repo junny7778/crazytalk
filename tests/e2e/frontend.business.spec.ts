@@ -32,7 +32,7 @@ test("教务从页面建档购课，刷新后查询真实余额和流水", async
   const publicContext = await browser.newContext();
   const survey = await publicContext.newPage();
   await survey.goto((await surveyLink.getAttribute("href"))!);
-  await expect(survey.getByRole("heading", { name: "外教匹配信息收集问卷" })).toBeVisible();
+  await expect(survey.getByRole("heading", { name: "语言陪伴师匹配信息收集问卷" })).toBeVisible();
   const { matchingSurveyQuestions } = await import("../../packages/shared/src/studentSurvey");
   for (const question of matchingSurveyQuestions) {
     if (question.options && question.required) await survey.getByRole("radio", { name: question.options[0], exact: true }).check();

@@ -6,7 +6,7 @@ import {
   type HalfMonthRecord,
   type PayEntry,
 } from "./halfMonthPayrollSchema";
-import { halfMonthLastDay, hasFinalPayrollAttendance, lessonAttendanceBlocker, personAttendance } from "./lessonAttendance";
+import { halfMonthLastDay, hasFinalPayrollAttendance, lessonAttendanceBlocker, lessonPayPeriod, personAttendance } from "./lessonAttendance";
 export { hasFinalPayrollAttendance } from "./lessonAttendance";
 import {
   computeLeadMinutes,
@@ -23,6 +23,7 @@ import {
   halfMonthPeriodsInRange,
   isBlockingTimeRangeLeave,
   isEffectiveLeave,
+  leaveOverlapsHalfMonthPeriod,
   overlapsLeave,
 } from "./availability";
 import { scheduleUnits } from "./scheduleCredits";
@@ -133,17 +134,24 @@ function lessonAttendanceForPay(
       }
     }
   } else if (manualOverride) {
+    const lateBelowLimitBySeconds =
+      l.classInTeacherLateSeconds !== undefined &&
+      l.classInTeacherLateSeconds < lateLimit * 60;
+    const earlyBelowLimitBySeconds =
+      l.classInTeacherEarlySeconds !== undefined &&
+      l.classInTeacherEarlySeconds < earlyLeaveLimit * 60;
     if (
       effectiveCode === "completed_teacher_late" &&
       fallbackMin !== undefined &&
-      fallbackMin >= lateLimit
+      fallbackMin >= lateLimit &&
+      !lateBelowLimitBySeconds
     ) {
       effectiveCode = studentIsAbsent ? "in_both_absent" : "in_teacher_absent";
     } else if (
       effectiveCode === "completed_teacher_early" &&
-      ((l.classInTeacherEarlySeconds !== undefined &&
-        l.classInTeacherEarlySeconds >= earlyLeaveLimit * 60) ||
-        (fallbackMin !== undefined && fallbackMin >= earlyLeaveLimit))
+      fallbackMin !== undefined &&
+      fallbackMin >= earlyLeaveLimit &&
+      !earlyBelowLimitBySeconds
     ) {
       effectiveCode = "in_teacher_early";
     }
@@ -371,11 +379,9 @@ export function estimateTeacherLeaveImpact(
         idSet.has(l.id),
     );
     if (!impacted.length) return empty;
-    const window = deriveLeaveWindowFromLessons(impacted);
-    affectedPeriods =
-      window.start && window.end
-        ? halfMonthPeriodsInRange(window.start, window.end)
-        : [];
+    affectedPeriods = [
+      ...new Set(impacted.map((l) => lessonPayPeriod(l.date))),
+    ].sort();
   } else {
     const startMs = parseLeaveBoundMs(params.start, false);
     const endMs = parseLeaveBoundMs(params.end, true);
@@ -1168,8 +1174,7 @@ function calculateStatement(
       (l) =>
         l.teacherId === teacher.id &&
         isEffectiveLeave(l) &&
-        l.start.slice(0, 10) <= last &&
-        l.end.slice(0, 10) >= first,
+        leaveOverlapsHalfMonthPeriod(l, first, last, data.lessons),
     ) &&
     !data.feedback.some(
       (f) =>

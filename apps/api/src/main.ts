@@ -6,13 +6,18 @@ import { ClassInAccountController } from "./integrations/classin.controller";
 import { FeishuController } from "./integrations/feishu.controller";
 import { processFeishuOutbox } from "./integrations/feishu-dispatcher";
 import {
+  type ArgumentsHost,
+  Catch,
   Controller,
+  type ExceptionFilter,
   Get,
+  HttpException,
   Module,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { NestExpressApplication } from "@nestjs/platform-express";
 import { NestFactory } from "@nestjs/core";
+import { CommandAccessError } from "../../../packages/shared/src/access";
 import { processClassInJob } from "./integrations/worker";
 import { settleCompletedLessons } from "./settlement";
 import { database, ensureStaffRoles } from "./store";
@@ -84,10 +89,29 @@ class AppModule {
   }
 }
 
+const SESSION_EXPIRED_MESSAGES = new Set([
+  "账号已停用或权限已变化",
+  "老师登录账号尚未关联档案",
+]);
+
+@Catch(CommandAccessError)
+class CommandAccessExceptionFilter implements ExceptionFilter {
+  catch(exception: CommandAccessError, host: ArgumentsHost) {
+    const res = host.switchToHttp().getResponse();
+    const status = SESSION_EXPIRED_MESSAGES.has(exception.message) ? 401 : 403;
+    res.status(status).json({
+      statusCode: status,
+      message: exception.message,
+      error: status === 401 ? "Unauthorized" : "Forbidden",
+    });
+  }
+}
+
 async function start() {
   await database.$connect();
   await ensureStaffRoles();
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  app.useGlobalFilters(new CommandAccessExceptionFilter());
   app.use(gzipCompressionMiddleware());
   app.useBodyParser("json", { limit: "15mb" });
   app.setGlobalPrefix("api");

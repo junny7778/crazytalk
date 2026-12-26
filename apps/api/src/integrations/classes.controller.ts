@@ -17,7 +17,7 @@ import {
   scopeState,
   type BusinessIdentity,
 } from "../../../../packages/shared/src/access";
-import type { DemoState, Lesson } from "../../../../packages/shared/src/model";
+import { isOpsRole, type DemoState, type Lesson } from "../../../../packages/shared/src/model";
 
 function candidates(state: DemoState, identity: BusinessIdentity) {
   const actor = state.accounts.find((a) => a.id === identity.accountId)!;
@@ -25,7 +25,7 @@ function candidates(state: DemoState, identity: BusinessIdentity) {
   const staff = state.accounts.filter(
     (a) =>
       a.enabled &&
-      ["ops", "tm"].includes(a.roleId) &&
+      (isOpsRole(a.roleId) || a.roleId === "tm") &&
       a.classInUid &&
       (actor.roleId === "admin" ||
         actor.scope === "全部" ||

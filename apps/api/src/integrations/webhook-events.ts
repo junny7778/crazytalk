@@ -346,6 +346,9 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
     if (!teacher.issue && !student.issue) {
       const teacherAbsentOnEntry =
         !teacher.entered || teacher.lateSec >= ABSENCE_LIMIT_SECONDS;
+      const teacherWaitedFullWindow =
+        !teacherAbsentOnEntry &&
+        (teacher.lastSec ?? 0) >= start + ABSENCE_LIMIT_SECONDS;
       if (
         !teacherAbsentOnEntry &&
         student.entered &&
@@ -358,16 +361,36 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
           if (student.earlySec > 0) sTags.push("早退");
           if (!sTags.length) sTags.push("正常");
           student.tags = sTags;
-        } else if ((teacher.lastSec ?? 0) >= start + ABSENCE_LIMIT_SECONDS) {
+        } else if (teacherWaitedFullWindow) {
           student.tags = ["缺席"];
           studentAbsentByRule = true;
+        } else {
+          // 老师未等满 10 分钟便提前离场，不得将学员判定为缺席
+          const sTags: AttendanceTag[] = [];
+          if (student.lateSec > 0) sTags.push("迟到");
+          if (student.earlySec > 0) sTags.push("早退");
+          if (!sTags.length) sTags.push("正常");
+          student.tags = sTags;
         }
       }
       if (
-        student.tags.includes("缺席") &&
         !teacherAbsentOnEntry &&
-        (teacher.lastSec ?? 0) >= start + ABSENCE_LIMIT_SECONDS
+        !teacherWaitedFullWindow &&
+        student.tags.includes("缺席")
       ) {
+        // 老师未履约等满 10 分钟（无论学员是否迟到入室或未入室），不得优先归责学员缺席
+        student.tags = student.entered
+          ? [
+              ...(student.lateSec > 0 ? (["迟到"] as AttendanceTag[]) : []),
+              ...(student.earlySec > 0 ? (["早退"] as AttendanceTag[]) : []),
+              ...(student.lateSec <= 0 && student.earlySec <= 0
+                ? (["正常"] as AttendanceTag[])
+                : []),
+            ]
+          : ["待核实"];
+        studentAbsentByRule = false;
+      }
+      if (student.tags.includes("缺席") && teacherWaitedFullWindow) {
         teacher.earlySec = 0;
         teacher.earlyMinutes = 0;
         const tTags: AttendanceTag[] = [];
@@ -445,12 +468,21 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
       lesson.attendance = "正常";
       const absentTargets = facts.filter((fact) => fact.tags.includes("缺席"));
       for (const fact of absentTargets) {
+        const prevUpdateIso = lesson.attendanceUpdates?.[fact.person];
+        const prevUpdateMs = prevUpdateIso ? Date.parse(prevUpdateIso) : 0;
+        const authoritativeAtMs = Math.max(
+          summary.ClassEndTime * 1000,
+          (event.ActionTime ?? 0) * 1000,
+          Number.isFinite(prevUpdateMs) && prevUpdateMs > 0
+            ? prevUpdateMs + 1000
+            : 0,
+        );
         state = transition(state, {
           type: "lesson.attendance",
           id: lesson.id,
           person: fact.person,
           result: "缺席",
-          at: new Date(summary.ClassEndTime * 1000).toISOString(),
+          at: new Date(authoritativeAtMs).toISOString(),
           operator: "ClassIn 回调",
         }).data;
         lesson = state.lessons.find((item) => item.id === mapping.lessonId)!;
@@ -727,7 +759,10 @@ export async function applyClassInEvent(tx: Transaction, input: unknown, eventKe
                 id: crypto.randomUUID(),
                 studentId: lesson.studentId,
                 teacherId: lesson.teacherId,
-                date: new Date(parsed.actionTime * 1000).toISOString(),
+                date: new Date(parsed.actionTime * 1000 + 8 * 3_600_000)
+                  .toISOString()
+                  .slice(0, 10),
+                recordedAt: new Date(parsed.actionTime * 1000).toISOString(),
                 type: "网络报告待核实",
                 content: `ClassIn 检测到${roleLabel}本节课出现 ${issueCount} 次糟糕/掉线网络上报，请按需核实。`,
                 operator: "ClassIn 回调",
